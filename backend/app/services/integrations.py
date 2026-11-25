@@ -26,15 +26,23 @@ def _url_blocked(base_url):
     """SSRF guard at the point of USE for the sibling URL.
 
     Same policy Edibl already applies to the owner-supplied LLM base URL
-    (url_guard.llm_url_ok): block link-local (169.254.169.254) while allowing
+    (url_guard.assert_url_ok): block link-local (169.254.169.254) while allowing
     loopback/private LAN, where a sibling add-on legitimately runs. The myMeal
     URL is set by the same owner at the same trust level and also arrives via
     env / add-on options that bypass any save-time check, so it must be
     validated here — right before the bearer token is attached.
+
+    Returns True when the URL must not be reached (the caller degrades to a
+    {configured, reachable:false} envelope instead of raising). Blank URLs are
+    allowed by the policy; `_get` / `_write` short-circuit those before checking.
     """
-    from .url_guard import llm_url_ok
-    ok, _err = llm_url_ok(base_url or "")
-    return not ok
+    from .url_guard import assert_url_ok
+    try:
+        assert_url_ok(base_url or "", context="connected-app URL")
+    except ValueError:
+        # Graceful envelope at the call site: the sibling is unreachable, not fatal.
+        return True
+    return False
 
 
 def _get(base_url, token, path, params=None):
@@ -188,8 +196,12 @@ def _probe_mymeal(host, port):
     """Probe a candidate. Returns {reachable, status, error}. `reachable` is True
     on any status < 500 (a 401/403 still means 'something is there')."""
     import httpx
+    url = f"http://{host}:{port}{MYMEAL_HEALTH_PATH}"
+    if _url_blocked(url):
+        # Blocked by the SSRF policy (e.g. link-local) before any probe is made.
+        return {"reachable": False, "status": None, "error": "not allowed"}
     try:
-        r = httpx.get(f"http://{host}:{port}{MYMEAL_HEALTH_PATH}", timeout=_PROBE_TIMEOUT)
+        r = httpx.get(url, timeout=_PROBE_TIMEOUT)
         return {"reachable": r.status_code < 500, "status": r.status_code, "error": None}
     except Exception as e:  # noqa: BLE001 — absence is the normal case, not an error
         return {"reachable": False, "status": None, "error": type(e).__name__}

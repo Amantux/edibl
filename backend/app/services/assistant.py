@@ -1150,12 +1150,10 @@ def _assert_base_url_ok(cfg) -> None:
     options directly) and posted to it with the API key attached, never
     checking. An env/options link-local value therefore bypassed every other
     guard. Runs on every outbound call. Empty base_url (the homeassistant
-    provider uses the Supervisor) is allowed by llm_url_ok.
+    provider uses the Supervisor) is allowed by the policy.
     """
-    from .url_guard import llm_url_ok
-    ok, err = llm_url_ok(cfg.get("base_url") or "")
-    if not ok:
-        raise ValueError(f"refusing to reach that base URL: {err}")
+    from .url_guard import assert_url_ok
+    assert_url_ok(cfg.get("base_url") or "", context="base URL")
 
 
 def _cfg(gid=None):
@@ -1221,10 +1219,8 @@ def job_cfg(gid, kind, opts=None):
     if base_url:
         # Validated at the point of USE: this can also arrive through per-run
         # opts, which never pass the settings endpoint's guard.
-        from .url_guard import llm_url_ok
-        ok, err = llm_url_ok(base_url)
-        if not ok:
-            raise ValueError(f"the async AI server URL is not allowed: {err}")
+        from .url_guard import assert_url_ok
+        assert_url_ok(base_url, context="async AI server URL")
         cfg["base_url"] = base_url
     if api_key:
         cfg["api_key"] = api_key
@@ -1321,7 +1317,7 @@ def _fetch_models(cfg):
     """Query the provider for its available models. Best-effort; raises on error."""
     import httpx
 
-    from .url_guard import llm_url_ok
+    from .url_guard import assert_url_ok
 
     p = cfg["provider"]
     # Validate at the point of USE, before any HTTP client exists: the /assistant
@@ -1329,9 +1325,7 @@ def _fetch_models(cfg):
     # environment or the add-on options never passes through there. Loopback and
     # private LAN stay allowed (a self-hosted Ollama is the common case); only
     # link-local — the cloud metadata endpoint — is refused.
-    ok, err = llm_url_ok(cfg["base_url"])
-    if not ok:
-        raise ValueError(f"refusing to reach that base URL: {err}")
+    assert_url_ok(cfg["base_url"], context="base URL")
 
     with httpx.Client(timeout=min(cfg["timeout"], 15)) as client:
         if p == "ollama":
@@ -1908,6 +1902,8 @@ def _openai_tools():
 def _loop_openai_style(gid, user_messages, cfg, actions):
     import httpx
 
+    _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
+
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
     convo += [{"role": m["role"], "content": m.get("content", "")}
@@ -1954,6 +1950,8 @@ def _anthropic_tools():
 
 def _loop_anthropic(gid, user_messages, cfg, actions):
     import httpx
+
+    _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
 
     convo = [{"role": m["role"], "content": m.get("content", "")}
              for m in user_messages if m.get("role") in ("user", "assistant")]

@@ -127,9 +127,9 @@ def _from_off(code):
     """Open Food Facts — food-focused, no key. {name,brand,category,...} or None."""
     import httpx
 
-    url = f"https://world.openfoodfacts.org/api/v2/product/{code}.json"
     try:
-        r = httpx.get(url, timeout=6, headers={"User-Agent": "Edibl/1.0"})
+        r = httpx.get(f"https://world.openfoodfacts.org/api/v2/product/{code}.json",
+                     timeout=6, headers={"User-Agent": "Edibl/1.0"})
         r.raise_for_status()
         data = r.json()
     except Exception as exc:  # noqa: BLE001 — best-effort
@@ -155,6 +155,8 @@ def _from_product_db(code):
     base = current_app.config.get("BARCODE_DB_URL")
     if not base:
         return None
+    from .url_guard import assert_url_ok
+    assert_url_ok(base, context="barcode DB URL")
     key = current_app.config.get("BARCODE_DB_KEY")
     headers = {"user_key": key, "key_type": "3scale"} if key else {}
     try:

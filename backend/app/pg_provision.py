@@ -45,9 +45,10 @@ def _supervisor_get(path: str):
     if not token:
         return None
     try:
-        req = urllib.request.Request(
-            f"http://supervisor{path}", headers={"Authorization": f"Bearer {token}"})
-        with urllib.request.urlopen(req, timeout=SUPERVISOR_TIMEOUT) as r:
+        with urllib.request.urlopen(
+            urllib.request.Request(
+                f"http://supervisor{path}", headers={"Authorization": f"Bearer {token}"}),
+            timeout=SUPERVISOR_TIMEOUT) as r:
             return json.loads(r.read() or b"{}").get("data")
     except Exception as exc:  # noqa: BLE001 - discovery is best-effort
         _log(f"supervisor GET {path} failed: {exc}")
@@ -109,6 +110,10 @@ def _existing_sqlite_has_data() -> bool:
 
 
 def _provision(url: str, token: str):
+    from .url_guard import assert_url_ok
+    # SSRF: the provisioning endpoint is operator-configured (settings / Supervisor
+    # discovery), so it must pass the same policy as every other outbound URL.
+    assert_url_ok(url, context="provision URL")
     payload = json.dumps({"app": APP_NAME}).encode()
     req = urllib.request.Request(
         url, data=payload, method="POST",

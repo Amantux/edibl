@@ -69,3 +69,33 @@ def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
            "api_key": "k", "model": "x", "timeout": 5}
     assistant._complete(cfg, "sys", "user")
     assert called["url"].startswith("http://192.168.1.5:11434")
+
+
+def test_assert_base_url_ok_routes_through_the_module(monkeypatch):
+    """The point-of-use LLM guard must be url_guard.assert_url_ok — the same policy
+    the save path checks via llm_url_ok — not a local re-implementation."""
+    import pytest
+    from app.services import url_guard
+
+    calls = []
+    real = url_guard.assert_url_ok
+
+    def spy(url, *, context, allow_private=True):
+        calls.append((url, context, allow_private))
+        real(url, context=context, allow_private=allow_private)
+
+    monkeypatch.setattr(url_guard, "assert_url_ok", spy)
+
+    assistant._assert_base_url_ok({"base_url": "http://127.0.0.1:11434"})
+    assert calls == [("http://127.0.0.1:11434", "base URL", True)]
+
+    # A blocked URL propagates the module's error wording, not a local message.
+    with pytest.raises(ValueError, match="refusing to reach that base URL"):
+        assistant._assert_base_url_ok({"base_url": "http://169.254.169.254"})
+
+
+def test_assert_base_url_ok_allows_a_blank_url():
+    """Empty base_url (e.g. the homeassistant Supervisor provider) is allowed by the
+    policy — nothing configured, nothing to reach."""
+    assistant._assert_base_url_ok({"base_url": ""})
+    assistant._assert_base_url_ok({})

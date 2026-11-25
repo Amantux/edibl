@@ -30,6 +30,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest
           pytest -q
+      - name: Generated trust-boundary doc is in sync with the code
+        # docs/trust-boundary.md is a build artifact rendered from the DECLARATIVE
+        # BOUNDARIES mapping in tools/gen_trust_boundary_doc.py; CI regenerates and
+        # diffs it, so it cannot drift from the code silently.
+        run: python3 tools/gen_trust_boundary_doc.py --check
+      - name: Inbound trust-boundary tests (generated matrix)
+        working-directory: backend
+        # The generated boundary matrix: the inbound-boundary suite that turns red
+        # the moment any mapped guard is removed or widened.
+        run: python -m pytest -q tests/test_trust_boundaries.py
 
   config:
     name: Configuration contract

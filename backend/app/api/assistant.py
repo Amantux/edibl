@@ -97,10 +97,17 @@ def put_settings():
     if "provider" in data:
         kwargs["provider"] = str(data["provider"] or "")
     if "baseUrl" in data:
-        ok, err = _llm_url_ok(str(data["baseUrl"] or ""))
+        # A blank baseUrl means "fall back to the configured default" — check it too.
+        base = str(data.get("baseUrl") or "")
+        if not base:
+            if provider is not None:
+                base = assistant._provider_default(str(provider))
+            else:
+                base = assistant._cfg()["base_url"]
+        ok, err = _llm_url_ok(base)
         if not ok:
             return jsonify({"error": err}), 422
-        kwargs["base_url"] = str(data["baseUrl"] or "")
+        kwargs["base_url"] = str(data.get("baseUrl") or "")
     if "model" in data:
         kwargs["model"] = str(data["model"] or "")
     if "agentId" in data:
@@ -129,7 +136,8 @@ def list_models():
     provider = data.get("provider")
     if provider is not None and str(provider) not in assistant.PROVIDER_CHOICES:
         return jsonify({"error": "unknown provider"}), 422
-    ok, err = _llm_url_ok(data.get("baseUrl") or "")
+    base = str(data.get("baseUrl") or "")
+    ok, err = _llm_url_ok(base, default_url=base or assistant._cfg()["base_url"])
     if not ok:
         return jsonify({"error": err}), 422
     return jsonify(assistant.list_models(

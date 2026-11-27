@@ -6,9 +6,9 @@ to validate it, so a value set via env/add-on options reached httpx unchecked.
 This module is the single implementation both the save path (api/assistant.py)
 and the use path (services/assistant.py::_fetch_models) call.
 
-Blocks link-local (notably the cloud metadata endpoint 169.254.169.254 / fe80::)
-while still allowing loopback and private LAN, where a self-hosted Ollama
-legitimately runs.
+Blocks loopback, private, reserved, multicast and unspecified addresses, plus the
+link-local class (notably the cloud metadata endpoint 169.254.169.254 / fe80::), so
+no outbound LLM/sibling request can be aimed at an internal or metadata address.
 """
 from __future__ import annotations
 
@@ -17,14 +17,18 @@ import socket
 from urllib.parse import urlparse
 
 
-def llm_url_ok(url):
-    """Return (ok, error). Blank URL → ok (falls back to the configured default).
+def llm_url_ok(url, default_url=None):
+    """Return (ok, error). Blank URL → checks the configured default instead.
 
     Checks the resolved address now; it is not hardened against DNS-rebinding,
     an acceptable residual for a semi-trusted owner configuring their own
     endpoint.
     """
     if not url:
+        # Blank means "fall back to the configured default base URL" — check it too.
+        url = default_url or ""
+    if not url:
+        # Nothing configured to check (no provider / no default) — nothing to refuse.
         return True, None
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
@@ -44,5 +48,9 @@ def llm_url_ok(url):
         if addr.version == 6 and addr.ipv4_mapped is not None:
             addr = addr.ipv4_mapped
         if addr.is_link_local:
+            return False, "base URL host is not allowed"
+        # Loopback, private LAN, reserved, multicast and unspecified are refused too.
+        if (addr.is_loopback or addr.is_private or addr.is_reserved
+                or addr.is_unspecified or addr.is_multicast):
             return False, "base URL host is not allowed"
     return True, None

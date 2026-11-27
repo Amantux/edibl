@@ -26,11 +26,13 @@ def _url_blocked(base_url):
     """SSRF guard at the point of USE for the sibling URL.
 
     Same policy Edibl already applies to the owner-supplied LLM base URL
-    (url_guard.llm_url_ok): block link-local (169.254.169.254) while allowing
-    loopback/private LAN, where a sibling add-on legitimately runs. The myMeal
-    URL is set by the same owner at the same trust level and also arrives via
-    env / add-on options that bypass any save-time check, so it must be
-    validated here — right before the bearer token is attached.
+    (url_guard.llm_url_ok): block internal addresses — loopback, private LAN,
+    reserved, multicast and unspecified, plus the link-local class
+    (169.254.169.254 / fe80::) — so no outbound sibling request can be aimed at
+    an internal or metadata address. The myMeal URL is set by the same owner at
+    the same trust level and also arrives via env / add-on options that bypass any
+    save-time check, so it must be validated here — right before the bearer token
+    is attached.
     """
     from .url_guard import llm_url_ok
     ok, _err = llm_url_ok(base_url or "")

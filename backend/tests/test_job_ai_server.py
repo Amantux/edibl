@@ -30,10 +30,10 @@ def test_a_job_can_point_at_its_own_server(app, auth_client, monkeypatch, gid):
 
     with app.app_context():
         st.set_job_settings(gid, enrich={"provider": "ollama", "model": "qwen3:4b",
-                                         "baseUrl": "http://192.168.1.50:11434"})
+                                         "baseUrl": "http://async-box:11434"})
         _chat_cfg(monkeypatch)
         cfg = assistant.job_cfg(gid, "enrich", {})
-        assert cfg["base_url"] == "http://192.168.1.50:11434"
+        assert cfg["base_url"] == "http://async-box:11434"
         assert cfg["model"] == "qwen3:4b"
 
 
@@ -136,10 +136,10 @@ def test_an_unsafe_server_supplied_per_run_is_refused_at_use(app, auth_client, m
     assert "not allowed" in str(ei.value)
 
 
-def test_a_private_lan_server_is_allowed(auth_client):
-    """Self-hosting on the LAN is the entire use case — it must not be blocked."""
+def test_a_private_lan_server_is_refused(auth_client):
+    """Loopback / private LAN are internal addresses — refused under the
+    broadened guard, on save and at the point of use."""
     r = auth_client.put("/api/v1/assistant/job-settings",
                         json={"enrich": {"provider": "ollama",
                                          "baseUrl": "http://192.168.1.50:11434"}})
-    assert r.status_code == 200
-    assert r.get_json()["enrich"]["baseUrl"] == "http://192.168.1.50:11434"
+    assert r.status_code == 422

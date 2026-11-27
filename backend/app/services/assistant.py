@@ -1102,6 +1102,11 @@ _DEFAULTS = {
 }
 
 
+def _provider_default(provider):
+    """The provider-default base URL — the fallback a blank setting resolves to."""
+    return _DEFAULTS.get(provider or "", ("", ""))[0]
+
+
 def _llm_overrides(gid=None):
     """UI-set (persisted) overrides for a household. Pass ``gid`` explicitly from a
     background job — the worker has an app context but NO request, so there is no
@@ -1150,10 +1155,12 @@ def _assert_base_url_ok(cfg) -> None:
     options directly) and posted to it with the API key attached, never
     checking. An env/options link-local value therefore bypassed every other
     guard. Runs on every outbound call. Empty base_url (the homeassistant
-    provider uses the Supervisor) is allowed by llm_url_ok.
+    provider uses the Supervisor) is allowed by llm_url_ok; a BLANK value falls
+    back to the provider's configured default base URL, which is checked too.
     """
     from .url_guard import llm_url_ok
-    ok, err = llm_url_ok(cfg.get("base_url") or "")
+    base_url = cfg.get("base_url") or _provider_default(cfg.get("provider"))
+    ok, err = llm_url_ok(base_url)
     if not ok:
         raise ValueError(f"refusing to reach that base URL: {err}")
 
@@ -1324,28 +1331,29 @@ def _fetch_models(cfg):
     from .url_guard import llm_url_ok
 
     p = cfg["provider"]
+    base_url = cfg.get("base_url") or _provider_default(p)
     # Validate at the point of USE, before any HTTP client exists: the /assistant
     # settings endpoint guards what it saves, but a base URL supplied through the
-    # environment or the add-on options never passes through there. Loopback and
-    # private LAN stay allowed (a self-hosted Ollama is the common case); only
-    # link-local — the cloud metadata endpoint — is refused.
-    ok, err = llm_url_ok(cfg["base_url"])
+    # environment or the add-on options never passes through there. Loopback, private
+    # LAN, reserved, multicast and unspecified hosts are refused; only a BLANK value
+    # falls back to the provider's configured default base URL, which is checked too.
+    ok, err = llm_url_ok(base_url)
     if not ok:
         raise ValueError(f"refusing to reach that base URL: {err}")
 
     with httpx.Client(timeout=min(cfg["timeout"], 15)) as client:
         if p == "ollama":
-            r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
+            r = client.get(base_url + "/api/tags", headers=_ollama_headers(cfg))
             r.raise_for_status()
             return sorted(m["name"] for m in r.json().get("models", []) if m.get("name"))
         if p == "openai":
             h = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
-            r = client.get(cfg["base_url"] + "/models", headers=h)
+            r = client.get(base_url + "/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
         if p == "anthropic":
             h = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
-            r = client.get(cfg["base_url"] + "/v1/models", headers=h)
+            r = client.get(base_url + "/v1/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
     return []

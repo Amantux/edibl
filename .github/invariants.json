@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "invariants": [
+    {
+      "id": "auth-decorator-presence",
+      "description": "API routes are protected by an auth decorator; unauthenticated requests are rejected before the handler runs.",
+      "guard": {
+        "file": "backend/app/auth.py",
+        "symbol": "login_required"
+      },
+      "mutation": {
+        "file": "backend/app/auth.py",
+        "find": "def login_required(fn):",
+        "replace": "def login_required(fn):\n    return fn"
+      }
+    },
+    {
+      "id": "url-guard-blocking",
+      "description": "Owner-supplied LLM base URLs resolving to link-local addresses are refused before any outbound request is made.",
+      "guard": {
+        "file": "backend/app/services/url_guard.py",
+        "symbol": "llm_url_ok"
+      },
+      "mutation": {
+        "file": "backend/app/services/url_guard.py",
+        "find": "        if addr.is_link_local:",
+        "replace": "        if False:"
+      }
+    },
+    {
+      "id": "url-guard-blocks-private-ranges",
+      "description": "Owner-supplied LLM base URLs resolving to loopback, private, reserved, multicast or unspecified addresses are refused before any outbound request is made.",
+      "guard": {
+        "file": "backend/app/services/url_guard.py",
+        "symbol": "llm_url_ok"
+      },
+      "mutation": {
+        "file": "backend/app/services/url_guard.py",
+        "find": "        if (addr.is_loopback or addr.is_private or addr.is_reserved\n                or addr.is_unspecified or addr.is_multicast):",
+        "replace": "        if False:"
+      }
+    },
+    {
+      "id": "secret-scanning",
+      "description": "The gitleaks secret scan runs over the repository and fails on real credentials.",
+      "guard": {
+        "file": ".gitleaks.toml",
+        "symbol": "default_rules"
+      },
+      "mutation": {
+        "file": ".gitleaks.toml",
+        "find": "useDefault = true",
+        "replace": "useDefault = false"
+      }
+    },
+    {
+      "id": "serializer-output-bounds",
+      "description": "Serializer money coercion enforces output bounds: negative or out-of-range values are treated as absent rather than emitted.",
+      "guard": {
+        "file": "backend/app/schemas/serializers.py",
+        "symbol": "to_money"
+      },
+      "mutation": {
+        "file": "backend/app/schemas/serializers.py",
+        "find": "    if not v.is_finite() or v < 0 or v >= Decimal(\"100000000\"):",
+        "replace": "    if not v.is_finite():"
+      }
+    }
+  ]
+}

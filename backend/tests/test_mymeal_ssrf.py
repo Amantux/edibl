@@ -28,23 +28,25 @@ def test_link_local_mymeal_url_is_refused_before_the_request(monkeypatch):
     assert opened["n"] == 0
 
 
-def test_private_lan_mymeal_url_still_reaches_the_sibling(monkeypatch):
+def test_private_lan_mymeal_url_is_refused_before_the_request(monkeypatch):
+    """Internal addresses (loopback / private LAN / metadata) are refused before
+    the bearer-token request is built — the same broadened guard the LLM URL
+    uses now applies to the sibling URL too."""
     import httpx
 
-    class _Resp:
-        content = b"{}"
-        def raise_for_status(self): pass
-        def json(self): return {"ok": True}
+    opened = {"n": 0}
 
-    class _Client:
-        def __init__(self, *a, **k): pass
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
-        def get(self, path, params=None): return _Resp()
-        def request(self, *a, **k): return _Resp()
+    def spy(*a, **k):
+        opened["n"] += 1
+        raise AssertionError("httpx client built for a blocked URL")
 
-    monkeypatch.setattr(httpx, "Client", _Client)
+    monkeypatch.setattr(httpx, "Client", spy)
 
-    assert integrations._get("http://192.168.1.9:8099", "t", "/have")["reachable"] is True
-    assert integrations._write("POST", "http://10.0.0.5:8099", "t", "/x", {})["reachable"] is True
+    res = integrations._get("http://192.168.1.9:8099", "t", "/have")
+    assert res["reachable"] is False
+    assert opened["n"] == 0   # blocked before any token-bearing request
+
+    res2 = integrations._write("POST", "http://10.0.0.5:8099", "t", "/x", {})
+    assert res2["reachable"] is False
+    assert opened["n"] == 0
 

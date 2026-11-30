@@ -104,6 +104,32 @@ true streaming path.
   blocks link-local / cloud-metadata (169.254.x, IPv4-mapped, fe80::); allows
   loopback + LAN. Enforced on save and on the model-probe.
 
+### Residual risks & accepted limitations (outbound URL guard)
+
+The authoritative, code-adjacent list of accepted residuals lives in the
+`url_guard` module docstring (`backend/app/services/url_guard.py`). The
+operator-facing summary:
+
+- **DNS rebinding** — every check resolves the host afresh via `socket.getaddrinfo`,
+  so a name re-pointed at a link-local / loopback address after a check is caught by
+  the next check. Accepted residual: a rebinding landing between one check and the
+  following request is not fully mitigated without resolver pinning.
+- **Unresolvable hosts** — a host that cannot be resolved passes validation (there is
+  nothing to refuse) and the real request simply fails, which callers already surface
+  as a friendly "provider unreachable" error.
+- **Redirect hops** — outbound clients are built with redirect-following disabled
+  (`guarded_client`) and every redirect target is re-validated with
+  `allow_private=False` before being followed (`guarded_exchange`); the configured
+  base URL may itself be loopback / LAN, but a later hop may not move into loopback,
+  private LAN or link-local territory.
+- **Userinfo** — a base URL carrying userinfo (`http://user@host/`) is refused outright.
+- **IPv6** — IPv4-mapped IPv6 addresses (`::ffff:127.0.0.1`,
+  `::ffff:169.254.169.254`) are unwrapped before the loopback / link-local / private
+  checks run, so mapped forms are refused too.
+
+These are the deliberate, enumerated exceptions to the guard's refusal policy; no
+further case is intentionally left unfixed.
+
 ### The one variation to know
 
 - **HomeHoard: instance-global** config (an `AppSetting` KV store), editable only

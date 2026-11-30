@@ -8,6 +8,9 @@ from app.services import assistant
 
 
 class _FakeResp:
+    status_code = 200
+    headers = {}
+
     def __init__(self, data):
         self._d = data
 

@@ -8,6 +8,8 @@ from app.services import assistant
 
 
 class _FakeResp:
+    status_code = 200
+
     def __init__(self, data):
         self._d = data
 
@@ -31,10 +33,27 @@ class _FakeClient:
     def __exit__(self, *a):
         return False
 
+    def get(self, url, headers=None, params=None):
+        resp = self._script[self._i]
+        self._i += 1
+        return _FakeResp(resp)
+
     def post(self, url, headers=None, json=None):
         resp = self._script[self._i]
         self._i += 1
         return _FakeResp(resp)
+
+
+def _install_fake(monkeypatch, script):
+    """Install a fake ``httpx.Client`` factory.
+
+    The guarded helper (url_guard.guarded_request) builds a FRESH client per
+    request, so a provider loop that round-trips many model turns must share ONE
+    fake client — its script cursor has to advance across calls, not reset per
+    client instance.
+    """
+    client = _FakeClient(script)
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: client)
 
 
 def _configure(app, provider="ollama"):
@@ -64,7 +83,7 @@ def test_ollama_tool_loop_executes_add_stock(app, monkeypatch):
         # round 2: final answer
         {"message": {"role": "assistant", "content": "Added 3 kiwis."}},
     ]
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient(script))
+    _install_fake(monkeypatch, script)
 
     with app.app_context():
         g = Group(name="H")
@@ -102,7 +121,7 @@ def test_extract_items_parses_llm_json(app, monkeypatch):
              '[{"name":"Organic Milk","quantity":2,"unit":"l","category":"dairy"},'
              '{"name":"Bananas","quantity":6,"unit":"count"}]\n```')
     script = [{"message": {"role": "assistant", "content": reply}}]
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient(script))
+    _install_fake(monkeypatch, script)
     with app.app_context():
         res = assistant.extract_items("2 ORGANIC MILK 3.99\nBANANAS x6 2.10\nTOTAL 6.09")
     assert res["enabled"] is True and res["provider"] == "ollama"
@@ -122,7 +141,7 @@ def test_extract_photo_via_vision(app, monkeypatch):
     app.config["LLM_MODEL"] = "gpt-4o"
     script = [{"choices": [{"message": {
         "content": '[{"name":"Bread","quantity":1,"unit":"loaf"}]'}}]}]
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient(script))
+    _install_fake(monkeypatch, script)
     with app.app_context():
         res = assistant.extract_items(image="ZmFrZWltYWdl", media_type="image/png")
     assert res["items"] == [{"name": "Bread", "quantity": 1.0, "unit": "loaf"}]
@@ -148,7 +167,7 @@ def test_extract_endpoint(auth_client, monkeypatch):
     app.config["LLM_MODEL"] = "m"
     script = [{"message": {"role": "assistant",
                            "content": '[{"name":"Eggs","quantity":12,"unit":"count"}]'}}]
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient(script))
+    _install_fake(monkeypatch, script)
     r = auth_client.post("/api/v1/stock/extract", json={"text": "EGGS 12ct 4.50"})
     assert r.status_code == 200
     body = r.get_json()
@@ -168,7 +187,7 @@ def test_homeassistant_relay_chat(app, monkeypatch):
     app.config["LLM_PROVIDER"] = "homeassistant"
     app.config["LLM_API_KEY"] = "supervisor-token"
     ha_response = {"response": {"speech": {"plain": {"speech": "You have 2 litres of milk."}}}}
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient([ha_response]))
+    _install_fake(monkeypatch, [ha_response])
     with app.app_context():
         g = Group(name="H")
         db.session.add(g)

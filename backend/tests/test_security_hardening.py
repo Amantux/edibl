@@ -57,6 +57,7 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
     called = {}
 
     class _Resp:
+        status_code = 200
         def raise_for_status(self):
             pass
 
@@ -73,7 +74,7 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
         def __exit__(self, *a):
             return False
 
-        def get(self, url, headers=None):
+        def get(self, url, headers=None, params=None):
             called["url"] = url
             return _Resp()
 

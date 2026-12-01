@@ -4,8 +4,18 @@ llm_url_ok ran at save-time, in list_models, and in job opts — but NOT in the
 run_chat / _complete path, so an env/add-on-options base_url reached the actual
 LLM request with the API key attached. A link-local target must be refused
 before any outbound request.
+
+The guarded helper (url_guard.guarded_get / guarded_request) is the single outbound
+path: it pins the resolved address, disables auto-redirects and follows 3xx
+responses manually, re-validating every Location target before anything is sent.
 """
+import socket
+
+import httpx
+import pytest
+
 from app.services import assistant
+from app.services import url_guard
 
 
 def _cfg_linklocal(monkeypatch):
@@ -20,7 +30,6 @@ def test_run_chat_refuses_a_link_local_base_url(monkeypatch):
     # run_chat swallows every exception into a friendly provider-error, so
     # asserting on the reply is vacuous — count client OPENS instead. The guard
     # must block BEFORE any client is built.
-    import httpx
     opened = {"n": 0}
 
     def spy(*a, **k):
@@ -35,8 +44,6 @@ def test_run_chat_refuses_a_link_local_base_url(monkeypatch):
 
 
 def test_complete_refuses_a_link_local_base_url(monkeypatch):
-    import pytest
-    import httpx
     monkeypatch.setattr(httpx, "Client",
                         lambda *a, **k: (_ for _ in ()).throw(
                             AssertionError("opened for blocked URL")))
@@ -48,7 +55,6 @@ def test_complete_refuses_a_link_local_base_url(monkeypatch):
 
 def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
     """The guard must not break a self-hosted LAN LLM — the whole point."""
-    import httpx
     called = {}
 
     class _Resp:
@@ -69,3 +75,71 @@ def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
            "api_key": "k", "model": "x", "timeout": 5}
     assistant._complete(cfg, "sys", "user")
     assert called["url"].startswith("http://192.168.1.5:11434")
+
+
+# --- guarded helper: pinned address + manual, bounded redirect loop -------------
+
+
+def test_guarded_get_refuses_a_link_local_base_url_before_sending():
+    """The guarded GET fails closed on a blocked base URL — nothing is sent."""
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, json={"ok": True})
+
+    with pytest.raises(ValueError):
+        url_guard.guarded_get("http://169.254.169.254", transport=httpx.MockTransport(handler))
+    assert seen == [], "a blocked base URL was contacted"
+
+
+def test_guarded_get_refuses_a_redirect_to_a_link_local_target():
+    """A 30x pointing at the cloud metadata endpoint must be refused before any
+    request is sent to it."""
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
+
+    with pytest.raises(ValueError):
+        url_guard.guarded_get("http://192.168.1.9:8099", transport=httpx.MockTransport(handler))
+    assert len(seen) == 1, "the redirect was followed without re-validating the target"
+
+
+def test_guarded_get_follows_a_redirect_to_an_allowed_target():
+    """A 30x to a still-allowed host IS followed (and re-checked) — the loop works."""
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        if len(seen) == 1:
+            return httpx.Response(302, headers={"Location": "http://192.168.1.9:8099/api/next"})
+        return httpx.Response(200, json={"ok": True})
+
+    resp = url_guard.guarded_get("http://192.168.1.9:8099", transport=httpx.MockTransport(handler))
+    assert resp.status_code == 200
+    assert len(seen) == 2
+    assert seen[1].startswith("http://192.168.1.9:8099/api/next")
+
+
+def test_guarded_get_refuses_a_redirect_loop():
+    """A redirect loop is bounded and then refused."""
+    n = {"i": 0}
+
+    def handler(request):
+        n["i"] += 1
+        return httpx.Response(302, headers={"Location": "http://192.168.1.9:8099/api/loop"})
+
+    with pytest.raises(ValueError):
+        url_guard.guarded_get("http://192.168.1.9:8099", transport=httpx.MockTransport(handler))
+    assert n["i"] == url_guard.MAX_REDIRECTS + 1
+
+
+def test_guarded_request_pins_the_resolved_address(monkeypatch):
+    """The transport is pinned to the resolved address, not the hostname."""
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.7", port or 80)),
+    ])
+    transport = url_guard._pinned_transport("http://myollama.local:11434")
+    assert transport.host == "10.0.0.7"

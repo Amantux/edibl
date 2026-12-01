@@ -32,6 +32,7 @@ def test_private_lan_mymeal_url_still_reaches_the_sibling(monkeypatch):
     import httpx
 
     class _Resp:
+        status_code = 200
         content = b"{}"
         def raise_for_status(self): pass
         def json(self): return {"ok": True}
@@ -40,7 +41,8 @@ def test_private_lan_mymeal_url_still_reaches_the_sibling(monkeypatch):
         def __init__(self, *a, **k): pass
         def __enter__(self): return self
         def __exit__(self, *a): return False
-        def get(self, path, params=None): return _Resp()
+        def get(self, url, headers=None, params=None): return _Resp()
+        def post(self, url, headers=None, json=None): return _Resp()
         def request(self, *a, **k): return _Resp()
 
     monkeypatch.setattr(httpx, "Client", _Client)

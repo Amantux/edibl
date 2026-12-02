@@ -49,6 +49,7 @@ from ..services.inventory import (
     thaw_lot,
 )
 from .sanitize import safe_upstream_detail
+from .url_guard import llm_client, llm_url_ok
 
 _LOGGER = logging.getLogger("edibl.assistant")
 
@@ -1152,7 +1153,6 @@ def _assert_base_url_ok(cfg) -> None:
     guard. Runs on every outbound call. Empty base_url (the homeassistant
     provider uses the Supervisor) is allowed by llm_url_ok.
     """
-    from .url_guard import llm_url_ok
     ok, err = llm_url_ok(cfg.get("base_url") or "")
     if not ok:
         raise ValueError(f"refusing to reach that base URL: {err}")
@@ -1221,7 +1221,6 @@ def job_cfg(gid, kind, opts=None):
     if base_url:
         # Validated at the point of USE: this can also arrive through per-run
         # opts, which never pass the settings endpoint's guard.
-        from .url_guard import llm_url_ok
         ok, err = llm_url_ok(base_url)
         if not ok:
             raise ValueError(f"the async AI server URL is not allowed: {err}")
@@ -1319,10 +1318,6 @@ def reset_settings(gid):
 
 def _fetch_models(cfg):
     """Query the provider for its available models. Best-effort; raises on error."""
-    import httpx
-
-    from .url_guard import llm_url_ok
-
     p = cfg["provider"]
     # Validate at the point of USE, before any HTTP client exists: the /assistant
     # settings endpoint guards what it saves, but a base URL supplied through the
@@ -1333,7 +1328,7 @@ def _fetch_models(cfg):
     if not ok:
         raise ValueError(f"refusing to reach that base URL: {err}")
 
-    with httpx.Client(timeout=min(cfg["timeout"], 15)) as client:
+    with llm_client(timeout=min(cfg["timeout"], 15)) as client:
         if p == "ollama":
             r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
             r.raise_for_status()
@@ -1513,8 +1508,6 @@ def _stream_turn(client, url, headers, body, is_ollama):
 def _stream_openai_style(gid, user_messages, cfg, actions):
     """Streaming twin of :func:`_loop_openai_style` (OpenAI + Ollama). Yields text
     delta + tool events; RETURNS the final reply string."""
-    import httpx
-
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
     convo += [{"role": m["role"], "content": m.get("content", "")}
@@ -1524,7 +1517,7 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with llm_client(timeout=cfg["timeout"]) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools(), "stream": True}
@@ -1552,11 +1545,9 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
 # --------------------------------------------------------------------------- #
 def _complete(cfg, system, user):
     """Return the model's text for one system+user prompt (no tool calling)."""
-    import httpx
-
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
     provider = cfg["provider"]
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with llm_client(timeout=cfg["timeout"]) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1681,12 +1672,10 @@ _EXTRACT_IMAGE_USER = "Extract the food/grocery items from this receipt or order
 def _complete_vision(cfg, system, user, image_b64, media_type):
     """One completion where the user turn includes an image. Requires a vision
     model (gpt-4o / claude / llava). image_b64 is raw base64 (no data: prefix)."""
-    import httpx
-
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
 
     provider = cfg["provider"]
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with llm_client(timeout=cfg["timeout"]) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1906,8 +1895,6 @@ def _openai_tools():
 
 
 def _loop_openai_style(gid, user_messages, cfg, actions):
-    import httpx
-
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
     convo += [{"role": m["role"], "content": m.get("content", "")}
@@ -1917,7 +1904,7 @@ def _loop_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with llm_client(timeout=cfg["timeout"]) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools()}
@@ -1953,8 +1940,6 @@ def _anthropic_tools():
 
 
 def _loop_anthropic(gid, user_messages, cfg, actions):
-    import httpx
-
     convo = [{"role": m["role"], "content": m.get("content", "")}
              for m in user_messages if m.get("role") in ("user", "assistant")]
     headers = {"Content-Type": "application/json",
@@ -1962,7 +1947,7 @@ def _loop_anthropic(gid, user_messages, cfg, actions):
                "anthropic-version": "2023-06-01"}
     url = cfg["base_url"] + "/v1/messages"
 
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with llm_client(timeout=cfg["timeout"]) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "max_tokens": 1024,
                     "system": _system_prompt(), "tools": _anthropic_tools(),

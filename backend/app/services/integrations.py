@@ -25,16 +25,16 @@ def _client(base_url, token):
 def _url_blocked(base_url):
     """SSRF guard at the point of USE for the sibling URL.
 
-    Same policy Edibl already applies to the owner-supplied LLM base URL
-    (url_guard.llm_url_ok): block link-local (169.254.169.254) while allowing
-    loopback/private LAN, where a sibling add-on legitimately runs. The myMeal
-    URL is set by the same owner at the same trust level and also arrives via
-    env / add-on options that bypass any save-time check, so it must be
-    validated here — right before the bearer token is attached.
+    Same policy Edibl applies to the owner-supplied LLM base URL
+    (:func:`app.services.url_policy.resolve_and_pin`): block reserved / link-local
+    (169.254.169.254) addresses while allowing loopback/private LAN, where a sibling
+    add-on legitimately runs. The myMeal URL is set by the same owner at the same
+    trust level and also arrives via env / add-on options that bypass any save-time
+    check, so it must be validated here — right before the bearer token is attached.
     """
-    from .url_guard import llm_url_ok
-    ok, _err = llm_url_ok(base_url or "")
-    return not ok
+    from .url_policy import resolve_and_pin
+    _host, _ip, err = resolve_and_pin(base_url or "")
+    return err is not None
 
 
 def _get(base_url, token, path, params=None):

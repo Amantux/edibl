@@ -231,7 +231,7 @@ def set_mymeal_settings():
         # The point-of-use guard in integrations._get/_write is the real
         # boundary (env/options bypass this), but a save-time error is better
         # UX than a silent later failure.
-        from ..services.url_guard import llm_url_ok
+        from ..services.url_policy import llm_url_ok
 
         ok, err = llm_url_ok(url)
         if not ok:

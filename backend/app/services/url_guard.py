@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from urllib.parse import urlparse
+from urllib.parse import urlsplit, urlparse
 
 
 def llm_url_ok(url):
@@ -46,3 +46,70 @@ def llm_url_ok(url):
         if addr.is_link_local:
             return False, "base URL host is not allowed"
     return True, None
+
+
+# --- Per-hop redirect policy -------------------------------------------------
+#
+# The base URL is validated at the point of USE (llm_url_ok above, plus
+# _assert_base_url_ok / _fetch_models in the assistant), but the outbound request
+# can be answered with a redirect that moves to another origin. The per-hop policy
+# lives here, next to the guard, so the redirect-following path re-validates every
+# resolved target and drops credentials on an origin change — no duplicated guard.
+
+_RE_CREDENTIAL_HEADERS = frozenset(
+    {"authorization", "cookie", "proxy-authorization"}
+)
+_API_KEY_SUFFIX = "api-key"
+
+
+def _origin(url) -> tuple:
+    """(scheme, host, port) of a URL, with default ports normalised away."""
+    parts = urlsplit(str(url))
+    scheme = (parts.scheme or "").lower()
+    port = parts.port
+    if scheme == "http" and port == 80:
+        port = None
+    elif scheme == "https" and port == 443:
+        port = None
+    return (scheme, (parts.hostname or "").lower(), port)
+
+
+def same_origin(url_a, url_b) -> bool:
+    """True when two URLs share the same origin (scheme + host + port)."""
+    return _origin(url_a) == _origin(url_b)
+
+
+def is_credential_header(name) -> bool:
+    """True for Authorization / Cookie / Proxy-Authorization / X-Api-Key-style headers."""
+    key = (name or "").lower()
+    if key in _RE_CREDENTIAL_HEADERS:
+        return True
+    # X-Api-Key-style custom auth headers: `x-api-key`, `X-API-KEY`, `vendor-api-key`, ...
+    return key.endswith(_API_KEY_SUFFIX)
+
+
+def strip_credentials(request) -> None:
+    """Drop every credential-bearing header from an outbound hop, in place."""
+    for key in [k for k in list(request.headers) if is_credential_header(k)]:
+        del request.headers[key]
+
+
+def llm_hop_hook(base_url: str):
+    """Build the httpx ``request`` event hook enforcing the redirect policy.
+
+    httpx emits this hook once per hop of a followed redirect chain — the initial
+    request, then each resolved redirect target — immediately before the transport
+    is contacted, so the target is re-validated here right before connecting and
+    credentials are dropped when the hop changes origin. Raise to fail closed; a
+    same-origin hop forwards its headers unchanged.
+    """
+
+    def _hook(request) -> None:
+        url = str(request.url)
+        ok, err = llm_url_ok(url)
+        if not ok:
+            raise ValueError(f"refusing to reach that base URL: {err}")
+        if not same_origin(url, base_url):
+            strip_credentials(request)
+
+    return _hook

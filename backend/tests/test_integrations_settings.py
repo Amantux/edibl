@@ -1,7 +1,13 @@
 """myMeal connection is configurable + remembered from the UI (like the LLM)."""
+import socket
 
 
-def test_mymeal_persist_and_masked(auth_client):
+def test_mymeal_persist_and_masked(auth_client, monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda host, port, family=0, type=0, proto=0, flags=0: [
+                            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                             ("127.0.0.1", port or 80))
+                        ])
     g = auth_client.get("/api/v1/integrations/mymeal").get_json()
     assert g["source"] == "none" and g["url"] == "" and g["hasToken"] is False
     body = auth_client.put("/api/v1/integrations/mymeal",
@@ -14,7 +20,12 @@ def test_mymeal_persist_and_masked(auth_client):
     assert auth_client.get("/api/v1/integrations/mymeal").get_json()["hasToken"] is True
 
 
-def test_mymeal_override_env(auth_client):
+def test_mymeal_override_env(auth_client, monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda host, port, family=0, type=0, proto=0, flags=0: [
+                            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                             ("127.0.0.1", port or 80))
+                        ])
     auth_client.application.config["MYMEAL_URL"] = "http://env-mymeal:8000"
     assert auth_client.get("/api/v1/integrations/mymeal").get_json()["source"] == "addon"
     auth_client.put("/api/v1/integrations/mymeal", json={"url": "http://ui-mymeal:8000"})

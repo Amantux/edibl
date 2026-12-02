@@ -17,9 +17,11 @@ _PROBE_TIMEOUT = 1.5  # bounded probes during add-on discovery (matches myMeal)
 
 
 def _client(base_url, token):
-    import httpx
+    from .url_guard import llm_client
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return httpx.Client(base_url=base_url.rstrip("/"), headers=headers, timeout=_TIMEOUT)
+    # Guarded client: redirect hops re-validated at the hop, connect-time address
+    # re-checked (DNS-rebinding). The bearer token only ever rides a validated hop.
+    return llm_client(timeout=_TIMEOUT, base_url=base_url.rstrip("/"), headers=headers)
 
 
 def _url_blocked(base_url):

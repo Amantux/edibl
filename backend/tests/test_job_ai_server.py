@@ -5,6 +5,8 @@ chat, and a small local model on your own box for the slow async work. That need
 a per-area BASE URL, not just a provider — two Ollama servers are the common case
 and both would otherwise resolve the single shared base URL.
 """
+import socket
+
 import pytest
 
 from app.services import assistant
@@ -42,6 +44,11 @@ def test_the_async_server_does_not_leak_into_chat(app, auth_client, monkeypatch,
     interactive traffic onto the slow box."""
 
     with app.app_context():
+        monkeypatch.setattr(socket, "getaddrinfo",
+                            lambda host, port, family=0, type=0, proto=0, flags=0: [
+                                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                                 ("127.0.0.1", port or 80))
+                            ])
         st.set_job_settings(gid, enrich={"provider": "ollama",
                                          "baseUrl": "http://slow-box:11434"})
         _chat_cfg(monkeypatch)
@@ -53,6 +60,11 @@ def test_the_async_server_does_not_leak_into_chat(app, auth_client, monkeypatch,
 def test_the_two_job_areas_are_independent(app, auth_client, monkeypatch, gid):
 
     with app.app_context():
+        monkeypatch.setattr(socket, "getaddrinfo",
+                            lambda host, port, family=0, type=0, proto=0, flags=0: [
+                                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                                 ("127.0.0.1", port or 80))
+                            ])
         st.set_job_settings(gid,
                             enrich={"provider": "ollama", "baseUrl": "http://box-a:11434"},
                             organize={"provider": "ollama", "baseUrl": "http://box-b:11434"})
@@ -64,6 +76,11 @@ def test_the_two_job_areas_are_independent(app, auth_client, monkeypatch, gid):
 def test_a_per_run_option_beats_the_stored_server(app, auth_client, monkeypatch, gid):
 
     with app.app_context():
+        monkeypatch.setattr(socket, "getaddrinfo",
+                            lambda host, port, family=0, type=0, proto=0, flags=0: [
+                                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                                 ("127.0.0.1", port or 80))
+                            ])
         st.set_job_settings(gid, enrich={"provider": "ollama",
                                          "baseUrl": "http://stored:11434"})
         _chat_cfg(monkeypatch)

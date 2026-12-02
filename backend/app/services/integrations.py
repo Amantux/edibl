@@ -6,48 +6,29 @@ rather than an exception. Edibl is the source of truth for inventory; these are
 for pulling recipes/plans (myMeal) or cross-querying non-food items (HomeHoard).
 """
 from .sanitize import safe_upstream_detail
+from .url_guard import guarded_get, guarded_request
 import logging
 import os
 
 from flask import current_app
 
 _LOGGER = logging.getLogger("edibl.integrations")
-_TIMEOUT = 8.0        # real data fetches (recipes / plans)
 _PROBE_TIMEOUT = 1.5  # bounded probes during add-on discovery (matches myMeal)
 
 
-def _client(base_url, token):
-    import httpx
+def _bearer(token):
+    """Auth header for a sibling call — empty when the sibling takes none."""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return httpx.Client(base_url=base_url.rstrip("/"), headers=headers, timeout=_TIMEOUT)
-
-
-def _url_blocked(base_url):
-    """SSRF guard at the point of USE for the sibling URL.
-
-    Same policy Edibl already applies to the owner-supplied LLM base URL
-    (url_guard.llm_url_ok): block link-local (169.254.169.254) while allowing
-    loopback/private LAN, where a sibling add-on legitimately runs. The myMeal
-    URL is set by the same owner at the same trust level and also arrives via
-    env / add-on options that bypass any save-time check, so it must be
-    validated here — right before the bearer token is attached.
-    """
-    from .url_guard import llm_url_ok
-    ok, _err = llm_url_ok(base_url or "")
-    return not ok
+    return headers
 
 
 def _get(base_url, token, path, params=None):
     if not base_url:
         return {"configured": False, "reachable": False}
-    if _url_blocked(base_url):
-        return {"configured": True, "reachable": False,
-                "error": "connected-app URL is not allowed"}
     try:
-        with _client(base_url, token) as c:
-            r = c.get(path, params=params or {})
-            r.raise_for_status()
-            return {"configured": True, "reachable": True, "data": r.json()}
+        r = guarded_get(base_url.rstrip("/") + path, headers=_bearer(token), params=params or {})
+        r.raise_for_status()
+        return {"configured": True, "reachable": True, "data": r.json()}
     except Exception as e:  # noqa: BLE001 - bounded, best-effort
         _LOGGER.warning("integration GET %s%s failed: %s", base_url, path, e)
         return {"configured": True, "reachable": False,
@@ -59,15 +40,11 @@ def _write(method, base_url, token, path, payload=None):
     as `_get`; DELETE (204, no body) yields data=None."""
     if not base_url:
         return {"configured": False, "reachable": False}
-    if _url_blocked(base_url):
-        return {"configured": True, "reachable": False,
-                "error": "connected-app URL is not allowed"}
     try:
-        with _client(base_url, token) as c:
-            r = c.request(method, path, json=payload)
-            r.raise_for_status()
-            return {"configured": True, "reachable": True,
-                    "data": r.json() if r.content else None}
+        r = guarded_request(method, base_url.rstrip("/") + path, headers=_bearer(token), json=payload)
+        r.raise_for_status()
+        return {"configured": True, "reachable": True,
+                "data": r.json() if r.content else None}
     except Exception as e:  # noqa: BLE001 - bounded, best-effort
         _LOGGER.warning("integration %s %s%s failed: %s", method, base_url, path, e)
         return {"configured": True, "reachable": False,
@@ -154,14 +131,12 @@ def _supervisor_get(path):
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
         return None
-    import httpx
     try:
-        with httpx.Client(base_url="http://supervisor",
-                          headers={"Authorization": f"Bearer {token}"},
-                          timeout=_PROBE_TIMEOUT) as c:
-            r = c.get(path)
-            r.raise_for_status()
-            return r.json()
+        r = guarded_get(f"http://supervisor{path}",
+                        headers={"Authorization": f"Bearer {token}"},
+                        timeout=8.0)
+        r.raise_for_status()
+        return r.json()
     except Exception as e:  # noqa: BLE001 — best-effort
         _LOGGER.info("supervisor GET %s failed: %s", path, e)
         return None
@@ -187,9 +162,8 @@ MYMEAL_HEALTH_PATH = "/api/v1/status"  # public status endpoint on myMeal
 def _probe_mymeal(host, port):
     """Probe a candidate. Returns {reachable, status, error}. `reachable` is True
     on any status < 500 (a 401/403 still means 'something is there')."""
-    import httpx
     try:
-        r = httpx.get(f"http://{host}:{port}{MYMEAL_HEALTH_PATH}", timeout=_PROBE_TIMEOUT)
+        r = guarded_get(f"http://{host}:{port}{MYMEAL_HEALTH_PATH}", timeout=_PROBE_TIMEOUT)
         return {"reachable": r.status_code < 500, "status": r.status_code, "error": None}
     except Exception as e:  # noqa: BLE001 — absence is the normal case, not an error
         return {"reachable": False, "status": None, "error": type(e).__name__}

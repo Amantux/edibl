@@ -57,6 +57,9 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
     called = {}
 
     class _Resp:
+        status_code = 200
+        headers = {}
+
         def raise_for_status(self):
             pass
 

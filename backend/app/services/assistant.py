@@ -1319,9 +1319,7 @@ def reset_settings(gid):
 
 def _fetch_models(cfg):
     """Query the provider for its available models. Best-effort; raises on error."""
-    import httpx
-
-    from .url_guard import llm_url_ok
+    from .url_guard import guarded_client, guarded_exchange
 
     p = cfg["provider"]
     # Validate at the point of USE, before any HTTP client exists: the /assistant
@@ -1329,23 +1327,22 @@ def _fetch_models(cfg):
     # environment or the add-on options never passes through there. Loopback and
     # private LAN stay allowed (a self-hosted Ollama is the common case); only
     # link-local — the cloud metadata endpoint — is refused.
-    ok, err = llm_url_ok(cfg["base_url"])
-    if not ok:
-        raise ValueError(f"refusing to reach that base URL: {err}")
+    _assert_base_url_ok(cfg)
 
-    with httpx.Client(timeout=min(cfg["timeout"], 15)) as client:
+    with guarded_client(timeout=min(cfg["timeout"], 15)) as client:
         if p == "ollama":
-            r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
+            r = guarded_exchange(client, "GET", cfg["base_url"] + "/api/tags",
+                                 headers=_ollama_headers(cfg))
             r.raise_for_status()
             return sorted(m["name"] for m in r.json().get("models", []) if m.get("name"))
         if p == "openai":
             h = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
-            r = client.get(cfg["base_url"] + "/models", headers=h)
+            r = guarded_exchange(client, "GET", cfg["base_url"] + "/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
         if p == "anthropic":
             h = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
-            r = client.get(cfg["base_url"] + "/v1/models", headers=h)
+            r = guarded_exchange(client, "GET", cfg["base_url"] + "/v1/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
     return []
@@ -1453,8 +1450,15 @@ def _stream_turn(client, url, headers, body, is_ollama):
     """Consume ONE streamed model turn. Yields ``{"type":"delta","text"}`` as text
     arrives; RETURNS ``(content, tool_calls, assistant_msg)`` where assistant_msg is
     the message to append to the running conversation for the next round."""
+    from .url_guard import is_redirect
+
     content = ""
-    with client.stream("POST", url, headers=headers, json=body) as r:
+    with client.stream("POST", url, headers=headers, json=body,
+                       follow_redirects=False) as r:
+        if is_redirect(r):
+            # Never follow a redirect we have not re-validated: stop the turn and let
+            # the caller surface it as an unreachable provider.
+            raise ValueError(f"refusing to follow redirect to {r.headers.get('location')}")
         r.raise_for_status()
         if is_ollama:
             tool_calls = []
@@ -1513,7 +1517,7 @@ def _stream_turn(client, url, headers, body, is_ollama):
 def _stream_openai_style(gid, user_messages, cfg, actions):
     """Streaming twin of :func:`_loop_openai_style` (OpenAI + Ollama). Yields text
     delta + tool events; RETURNS the final reply string."""
-    import httpx
+    from .url_guard import guarded_client, is_redirect
 
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
@@ -1524,7 +1528,7 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with guarded_client(timeout=cfg["timeout"]) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools(), "stream": True}
@@ -1552,13 +1556,14 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
 # --------------------------------------------------------------------------- #
 def _complete(cfg, system, user):
     """Return the model's text for one system+user prompt (no tool calling)."""
-    import httpx
+    from .url_guard import guarded_client, guarded_exchange
 
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
     provider = cfg["provider"]
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with guarded_client(timeout=cfg["timeout"]) as client:
         if provider == "ollama":
-            r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
+            url = cfg["base_url"] + "/api/chat"
+            r = guarded_exchange(client, "POST", url, headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]})
@@ -1566,7 +1571,8 @@ def _complete(cfg, system, user):
             return r.json()["message"].get("content", "")
         if provider == "openai":
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
-            r = client.post(cfg["base_url"] + "/chat/completions", headers=headers, json={
+            url = cfg["base_url"] + "/chat/completions"
+            r = guarded_exchange(client, "POST", url, headers=headers, json={
                 "model": cfg["model"],
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]})
@@ -1574,7 +1580,7 @@ def _complete(cfg, system, user):
             return r.json()["choices"][0]["message"].get("content", "") or ""
         if provider == "anthropic":
             headers = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
-            r = client.post(cfg["base_url"] + "/v1/messages", headers=headers, json={
+            r = guarded_exchange(client, "POST", cfg["base_url"] + "/v1/messages", headers=headers, json={
                 "model": cfg["model"], "max_tokens": 2048, "system": system,
                 "messages": [{"role": "user", "content": user}]})
             r.raise_for_status()
@@ -1585,8 +1591,8 @@ def _complete(cfg, system, user):
             body = {"text": f"{system}\n\n{user}", "language": "en"}
             if cfg.get("agent_id"):  # target a specific HA conversation agent
                 body["agent_id"] = cfg["agent_id"]
-            r = client.post(cfg["base_url"] + "/api/conversation/process", headers=headers,
-                            json=body)
+            r = guarded_exchange(client, "POST", cfg["base_url"] + "/api/conversation/process",
+                                 headers=headers, json=body)
             r.raise_for_status()
             data = r.json()
             return (((data.get("response") or {}).get("speech") or {})
@@ -1681,14 +1687,14 @@ _EXTRACT_IMAGE_USER = "Extract the food/grocery items from this receipt or order
 def _complete_vision(cfg, system, user, image_b64, media_type):
     """One completion where the user turn includes an image. Requires a vision
     model (gpt-4o / claude / llava). image_b64 is raw base64 (no data: prefix)."""
-    import httpx
+    from .url_guard import guarded_client, guarded_exchange
 
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
 
     provider = cfg["provider"]
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with guarded_client(timeout=cfg["timeout"]) as client:
         if provider == "ollama":
-            r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
+            r = guarded_exchange(client, "POST", cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user, "images": [image_b64]}]})
@@ -1697,7 +1703,7 @@ def _complete_vision(cfg, system, user, image_b64, media_type):
         if provider == "openai":
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
             data_url = f"data:{media_type};base64,{image_b64}"
-            r = client.post(cfg["base_url"] + "/chat/completions", headers=headers, json={
+            r = guarded_exchange(client, "POST", cfg["base_url"] + "/chat/completions", headers=headers, json={
                 "model": cfg["model"],
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": [
@@ -1707,7 +1713,7 @@ def _complete_vision(cfg, system, user, image_b64, media_type):
             return r.json()["choices"][0]["message"].get("content", "") or ""
         if provider == "anthropic":
             headers = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
-            r = client.post(cfg["base_url"] + "/v1/messages", headers=headers, json={
+            r = guarded_exchange(client, "POST", cfg["base_url"] + "/v1/messages", headers=headers, json={
                 "model": cfg["model"], "max_tokens": 2048, "system": system,
                 "messages": [{"role": "user", "content": [
                     {"type": "image", "source": {"type": "base64",
@@ -1906,7 +1912,7 @@ def _openai_tools():
 
 
 def _loop_openai_style(gid, user_messages, cfg, actions):
-    import httpx
+    from .url_guard import guarded_client, guarded_exchange
 
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
@@ -1917,13 +1923,13 @@ def _loop_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with guarded_client(timeout=cfg["timeout"]) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools()}
             if is_ollama:
                 body["stream"] = False
-            r = client.post(url, headers=headers, json=body)
+            r = guarded_exchange(client, "POST", url, headers=headers, json=body)
             r.raise_for_status()
             data = r.json()
             msg = (data["message"] if is_ollama
@@ -1953,7 +1959,7 @@ def _anthropic_tools():
 
 
 def _loop_anthropic(gid, user_messages, cfg, actions):
-    import httpx
+    from .url_guard import guarded_client, guarded_exchange
 
     convo = [{"role": m["role"], "content": m.get("content", "")}
              for m in user_messages if m.get("role") in ("user", "assistant")]
@@ -1962,12 +1968,12 @@ def _loop_anthropic(gid, user_messages, cfg, actions):
                "anthropic-version": "2023-06-01"}
     url = cfg["base_url"] + "/v1/messages"
 
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with guarded_client(timeout=cfg["timeout"]) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "max_tokens": 1024,
                     "system": _system_prompt(), "tools": _anthropic_tools(),
                     "messages": convo}
-            r = client.post(url, headers=headers, json=body)
+            r = guarded_exchange(client, "POST", url, headers=headers, json=body)
             r.raise_for_status()
             data = r.json()
             blocks = data.get("content", [])

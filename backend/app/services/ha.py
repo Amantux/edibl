@@ -88,10 +88,10 @@ def push_notification(gid, *, title="Edibl kitchen"):
     msg = notification_message(snap)
     if not msg:
         return {"sent": False, "reason": "nothing to report"}
-    import httpx
+    from .url_guard import guarded_client
     try:
-        with httpx.Client(base_url="http://supervisor", timeout=8.0,
-                          headers={"Authorization": f"Bearer {token}"}) as c:
+        with guarded_client(base_url="http://supervisor", timeout=8.0,
+                             headers={"Authorization": f"Bearer {token}"}) as c:
             r = c.post("/core/api/services/persistent_notification/create",
                        json={"title": title, "message": msg, "notification_id": "edibl_kitchen"})
             r.raise_for_status()

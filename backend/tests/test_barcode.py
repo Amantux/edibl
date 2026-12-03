@@ -57,11 +57,20 @@ def test_product_db_parses_response(app, monkeypatch):
         app.config["BARCODE_LOOKUP"] = True
 
         class _R:
+            status_code = 200
             def raise_for_status(self): pass
             def json(self):
                 return {"items": [{"title": "DeWalt Drill", "brand": "DeWalt",
                                    "category": "Tools & Hardware"}]}
-        monkeypatch.setattr(httpx, "get", lambda *a, **k: _R())
+        class _Client:
+            # The product-DB lookup now goes through the SSRF-guarded client
+            # (guarded_client + guarded_exchange), so fake the client, not httpx.get.
+            def __init__(self, *a, **k): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def get(self, url, **k): return _R()
+
+        monkeypatch.setattr(httpx, "Client", _Client)
         r = barcode._from_product_db("012345678905")
         assert r["name"] == "DeWalt Drill" and r["brand"] == "DeWalt"
         assert r["source"] == "productdb" and r["barcode"] == "012345678905"

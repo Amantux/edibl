@@ -25,6 +25,7 @@ import sys
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+from app.services.url_guard import guarded_client, llm_url_ok
 from app.settings import load_settings
 
 # Resolved through the one registry, not raw os.environ: this is a separate
@@ -36,7 +37,10 @@ _SETTINGS = load_settings()
 API = _SETTINGS.mcp_api
 TOKEN = _SETTINGS.MCP_API_TOKEN or None
 _HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
-_HTTP = httpx.Client(base_url=API, headers=_HEADERS, timeout=10)
+# Outbound client with redirect-following disabled + the point-of-use SSRF guard
+# wired in (guarded_client disables redirects; each verb re-validates the target
+# with url_guard.llm_url_ok before the token-bearing client is used).
+_HTTP = guarded_client(base_url=API, headers=_HEADERS, timeout=10)
 
 _fastmcp_kwargs = {}
 try:  # relax DNS-rebinding host check so HA/myMeal can reach us by hostname
@@ -49,25 +53,53 @@ except ImportError:
 mcp = FastMCP("Edibl", **_fastmcp_kwargs)
 
 
+def _abs_url(path) -> str:
+    """The absolute outbound URL for an app-relative MCP path under the API base."""
+    p = str(path)
+    base = str(API).rstrip("/")
+    if "://" in p:  # already absolute (defensive; tools pass app-relative paths)
+        return p
+    return f"{base}/{p.lstrip('/')}"
+
+
+def _refuse_unsafe(path) -> None:
+    """SSRF guard at the point of USE for the MCP → Edibl REST API call.
+
+    The API base URL is operator-configured (env / add-on options), the same trust
+    level as the LLM base URL, so each outbound call re-validates the resolved
+    target with :func:`llm_url_ok` before the token-bearing client is used. The
+    client itself comes from :func:`guarded_client` (redirect-following off), so
+    the chain cannot move into internal territory without a fresh validation.
+    """
+    url = _abs_url(path)
+    ok, err = llm_url_ok(url)
+    if not ok:
+        raise ValueError(f"refusing to reach that base URL: {err}")
+
+
 def _get(path, params=None):
+    _refuse_unsafe(path)
     r = _HTTP.get(path, params=params or {})
     r.raise_for_status()
     return r.json()
 
 
 def _post(path, json=None):
+    _refuse_unsafe(path)
     r = _HTTP.post(path, json=json or {})
     r.raise_for_status()
     return r.json()
 
 
 def _put(path, json=None):
+    _refuse_unsafe(path)
     r = _HTTP.put(path, json=json or {})
     r.raise_for_status()
     return r.json()
 
 
 def _delete(path):
+    _refuse_unsafe(path)
     r = _HTTP.delete(path)
     r.raise_for_status()
     return True

@@ -1338,6 +1338,7 @@ def reset_settings(gid):
 
 def _fetch_models(cfg):
     """Query the provider for its available models. Best-effort; raises on error."""
+    from .pinned_transport import pinned_client
     from .url_guard import llm_url_ok
 
     p = cfg["provider"]
@@ -1350,19 +1351,25 @@ def _fetch_models(cfg):
     if not ok:
         raise ValueError(f"refusing to reach that base URL: {err}")
 
-    with _llm_client(min(cfg["timeout"], 15), cfg["base_url"]) as client:
+    # Pinned-IP egress (fail closed on an unresolvable host); the relative paths
+    # below resolve against the pinned base URL, so the request dials the resolved
+    # address while TLS still verifies the ORIGINAL hostname. No redirect policy
+    # hook here: the pinned client does not follow redirects, so there is no
+    # followed hop to re-validate (and a relative URL merged onto the pinned IP
+    # would read as a different origin than the configured hostname).
+    with pinned_client(cfg["base_url"], timeout=min(cfg["timeout"], 15)) as client:
         if p == "ollama":
-            r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
+            r = client.get("/api/tags", headers=_ollama_headers(cfg))
             r.raise_for_status()
             return sorted(m["name"] for m in r.json().get("models", []) if m.get("name"))
         if p == "openai":
             h = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
-            r = client.get(cfg["base_url"] + "/models", headers=h)
+            r = client.get("/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
         if p == "anthropic":
             h = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
-            r = client.get(cfg["base_url"] + "/v1/models", headers=h)
+            r = client.get("/v1/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
     return []
@@ -1530,6 +1537,9 @@ def _stream_turn(client, url, headers, body, is_ollama):
 def _stream_openai_style(gid, user_messages, cfg, actions):
     """Streaming twin of :func:`_loop_openai_style` (OpenAI + Ollama). Yields text
     delta + tool events; RETURNS the final reply string."""
+    from .pinned_transport import pinned_client
+    from .url_guard import llm_hop_hook
+
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
     convo += [{"role": m["role"], "content": m.get("content", "")}
@@ -1539,7 +1549,14 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with _llm_client(cfg["timeout"], cfg["base_url"]) as client:
+    # Both invariants hold on this path: the PINNED transport (fail closed on an
+    # unresolvable host; TLS verifies the ORIGINAL hostname) AND the per-hop
+    # redirect policy (every followed hop re-validated, credentials dropped on an
+    # origin change). The request URLs stay on the configured hostname, so the
+    # policy hook compares like with like.
+    with pinned_client(cfg["base_url"], timeout=cfg["timeout"],
+                       follow_redirects=True,
+                       event_hooks={"request": [llm_hop_hook(cfg["base_url"])]}) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools(), "stream": True}

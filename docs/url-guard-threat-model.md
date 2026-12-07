@@ -1,6 +1,6 @@
 # ADR-0007: Threat model — the URL guard (SSRF) for user-influenced outbound URLs
 
-**Status:** accepted · **Date:** 2026-11-27 · **Type:** threat-model ADR (documentation-only — no guard code changed, no hardening added, idea 18 not implemented)
+**Status:** accepted · **Date:** 2026-11-27 · **Type:** threat-model ADR (documentation-only companion to the pinned-IP egress fix — no guard code changed by this ADR; idea 18 not implemented)
 
 ## Context
 
@@ -27,6 +27,10 @@ The threat modelled here is **server-side request forgery (SSRF)**: the server m
 to be pointed at an internal / unauthorised target — most importantly the cloud metadata endpoint
 `169.254.169.254` / `fe80::` — while still being able to reach endpoints the owner legitimately
 configured (a self-hosted Ollama on loopback/LAN, a companion add-on on the private LAN).
+
+The same boundary is where the **pinned-IP egress** design decision is recorded: the outbound
+client resolves the configured host and connects to the resolved address, so the TCP leg is
+pinned, and the TLS leg must still prove which host it is talking to.
 
 ## Decision
 
@@ -92,6 +96,32 @@ documentation-only: no guard code changed, no hardening added, idea 18 not imple
 - **Sibling HomeHoard URL (C3):** same shape as C2 through `_get` / `_write`.
 - **Barcode DB URL (C4):** controller = operator (env / options) · real attacker = owner via env · accepted residual = no guard yet; accepted bypass = n/a (no guard).
 
+### D1 — Outbound egress: pinned address, TLS verified against the original hostname
+
+The outbound client for a validated base URL is the pinned transport
+(`backend/app/services/pinned_transport.py`): `pin_base_url` resolves the configured host and
+returns `(pinned_url, original_host)` — the scheme + resolved address + port, and the configured
+hostname — and the pinned transport's TLS layer uses that original host as the TLS servername / SNI
+and as the expected hostname for the certificate-chain check.
+
+**TLS verification happens against the original URL's hostname at connect time, never against the
+pinned IP.** The pinned IP is the address that is dialed; the original URL hostname is the identity
+that is verified. The requirement is **explicit, not implied**, and it holds for every outbound call
+routed through the pinned transport:
+
+- a certificate-chain mismatch against the original hostname **refuses the connection**
+  (**fail closed**);
+- an unresolvable / malformed host raises at connect time (**fail closed**) rather than silently
+  permitting the connection.
+
+### D2 — The guard's verdict is not an authorization
+
+`backend/app/services/url_guard.py::llm_url_ok` keeps a fail-open posture on an unresolvable host:
+it returns `(True, None)` so the real request can surface a clean error rather than a 500. That is a
+guard-time decision and is **not** an authorization of the outbound connection. The connect-time
+pinned transport is the **sole point of enforcement** and fails closed there, so a guard-time
+`(True, None)` on an unresolvable host never authorizes a pinned connection.
+
 ## Idea 18 reconciliation — private/loopback blocking
 
 **Question:** is idea 18 (blocking private/loopback ranges in addition to link-local) in scope
@@ -108,6 +138,14 @@ only** and to allow **loopback + private LAN**, and that policy is mirrored by t
   policy unless a per-callsite decision says otherwise. If idea 18 is ever acted on, it is scoped
   per-callsite rather than applied uniformly across the LLM and sibling callsites.
 
+## Accepted residuals
+
+1. **DNS rebinding** — the guard resolves the host at check time; a name re-bound between the check
+   and the request is not re-validated. Accepted residual.
+2. **Redirect following** — accepted residual for the outbound posture; no post-redirect re-validation
+   is performed by the pinned transport.
+3. **IPv6 / IPv4-mapped address handling** — accepted residual (documented in the guard).
+
 ## Kill criterion
 
 If the threat model is confirmed as **“owner configures their own endpoint”**, further hardening
@@ -122,3 +160,20 @@ that evidence exists.
   the unguarded barcode-DB callsite (C4) remain as recorded.
 - Accepted env/options bypass: the guard runs at the point of use, not only at save time.
 - No guard code changed, no hardening added, idea 18 not implemented — as required by this ADR.
+- **+** A pinned-IP connection still proves which host it is talking to: the certificate chain is
+  checked against the original hostname, never the bare pinned IP, and a mismatch refuses the
+  connection.
+- **+** An unresolvable host fails closed at connect time rather than being authorized by the
+  guard.
+- **−** The pinned transport resolves the host itself at connect time; the guard's resolution is
+  not shared with the dial path.
+
+## References
+
+- `backend/app/services/pinned_transport.py`
+- `backend/app/services/url_guard.py`
+- `backend/app/services/assistant.py`
+- `backend/app/services/integrations.py`
+- `backend/tests/test_pinned_tls.py`
+- `backend/tests/test_url_guard.py`
+- `docs/adr/0001-url-guard-risk-acceptance.md`

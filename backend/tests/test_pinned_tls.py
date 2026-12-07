@@ -68,11 +68,15 @@ def tls_server(tmp_path_factory):
     thread.join(timeout=10)
 
 
-def test_pinned_connection_with_matching_hostname_succeeds(tls_server):
+def test_pinned_connection_with_matching_hostname_succeeds(tls_server, monkeypatch):
     """Positive control: the pinned transport DOES verify — against the original
     hostname — when the certificate matches. Without this the refusal test below
     could pass vacuously."""
     port, _server, verify_ctx = tls_server
+    # Pin resolution to the address the test server actually listens on, so the
+    # runner's localhost order (::1 before or after 127.0.0.1) cannot decide the
+    # outcome — the TLS semantics under test are the hostname-against-cert check.
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_resolve_127)
     with pinned_client(f"https://localhost:{port}", timeout=10, verify=verify_ctx) as client:
         r = client.get("/api/tags")
         r.raise_for_status()
@@ -97,3 +101,19 @@ def test_unresolvable_host_fails_closed():
     """An unresolvable host must never yield a silent permit — fail closed at connect."""
     with pytest.raises(ValueError):
         pinned_client("http://edibl-unresolvable.invalid:8080", timeout=5)
+
+
+def test_pin_base_url_brackets_ipv6_addresses(monkeypatch):
+    """Regression: a host resolving to an IPv6 address must yield a BRACKETED,
+    parseable pinned URL. Unbracketed, httpx reads the port as ':1:39113' and
+    raises InvalidURL — the CI failure this test pins down.
+    """
+    def fake_resolve_v6(host, port, type=None, proto=0, flags=0):
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::1", port or 443, 0, 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_resolve_v6)
+    pinned_url, original_host = pin_base_url("https://ollama.example:11434")
+    assert pinned_url == "https://[2001:db8::1]:11434"
+    assert original_host == "ollama.example"
+    # httpx must be able to parse the pinned URL (it could not before the fix).
+    assert httpx.URL(pinned_url).port == 11434

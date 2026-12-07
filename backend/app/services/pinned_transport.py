@@ -48,6 +48,11 @@ def pin_base_url(url):
     addr = ipaddress.ip_address(infos[0][4][0])
     if addr.version == 6 and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
+    if addr.version == 6:
+        # An IPv6 literal must be bracketed in a URL authority, or the port
+        # delimiter makes the URL unparseable: https://[::1]:443, never
+        # https://::1:443 (which httpx reads as port ':1:443' → InvalidURL).
+        return f"{parsed.scheme}://[{addr}]:{port}", host
     return f"{parsed.scheme}://{addr}:{port}", host
 
 
@@ -67,9 +72,15 @@ class _PinnedHTTPTransport(httpx.BaseTransport):
         self._inner.close()
 
 
-def pinned_client(url, *, timeout=15.0, headers=None, verify=True):
+def pinned_client(url, *, timeout=15.0, headers=None, verify=True,
+                  follow_redirects=False, event_hooks=None):
     """httpx.Client that connects to the PINNED IP of ``url`` but TLS-verifies the
-    ORIGINAL hostname. Fails closed (raises) on an unresolvable host."""
+    ORIGINAL hostname. Fails closed (raises) on an unresolvable host.
+
+    ``follow_redirects`` / ``event_hooks`` pass through to the httpx client so a
+    pinned client can also carry the per-hop redirect policy
+    (:func:`app.services.url_guard.llm_hop_hook`); both default to the plain
+    no-redirect behaviour."""
     pinned_url, original_host = pin_base_url(url)
     transport = _PinnedHTTPTransport(pinned_url=pinned_url, original_host=original_host, verify=verify)
     return httpx.Client(
@@ -78,4 +89,6 @@ def pinned_client(url, *, timeout=15.0, headers=None, verify=True):
         headers=headers or {},
         timeout=timeout,
         verify=verify,
+        follow_redirects=follow_redirects,
+        event_hooks=event_hooks or {},
     )

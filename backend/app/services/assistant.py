@@ -1158,6 +1158,25 @@ def _assert_base_url_ok(cfg) -> None:
         raise ValueError(f"refusing to reach that base URL: {err}")
 
 
+def _llm_client(timeout, base_url):
+    """httpx client for the LLM endpoints, under the consolidated redirect policy.
+
+    Redirects are followed (a provider may answer with a 3xx to another path or
+    host), and the policy hook re-runs the URL guard + drops credential headers on
+    every hop — see app/services/url_guard.llm_hop_hook. The initial hop is the
+    configured base URL; each followed hop is re-validated against it.
+    """
+    import httpx
+
+    from .url_guard import llm_hop_hook
+
+    return httpx.Client(
+        timeout=timeout,
+        follow_redirects=True,
+        event_hooks={"request": [llm_hop_hook(base_url)]},
+    )
+
+
 def _cfg(gid=None):
     """Effective config: UI overrides > add-on/env > provider default. Pass ``gid``
     from a background job so it honours that group's UI-configured provider (the
@@ -1332,6 +1351,12 @@ def _fetch_models(cfg):
     if not ok:
         raise ValueError(f"refusing to reach that base URL: {err}")
 
+    # Pinned-IP egress (fail closed on an unresolvable host); the relative paths
+    # below resolve against the pinned base URL, so the request dials the resolved
+    # address while TLS still verifies the ORIGINAL hostname. No redirect policy
+    # hook here: the pinned client does not follow redirects, so there is no
+    # followed hop to re-validate (and a relative URL merged onto the pinned IP
+    # would read as a different origin than the configured hostname).
     with pinned_client(cfg["base_url"], timeout=min(cfg["timeout"], 15)) as client:
         if p == "ollama":
             r = client.get("/api/tags", headers=_ollama_headers(cfg))
@@ -1513,6 +1538,7 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
     """Streaming twin of :func:`_loop_openai_style` (OpenAI + Ollama). Yields text
     delta + tool events; RETURNS the final reply string."""
     from .pinned_transport import pinned_client
+    from .url_guard import llm_hop_hook
 
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
@@ -1523,7 +1549,14 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with pinned_client(cfg["base_url"], timeout=cfg["timeout"]) as client:
+    # Both invariants hold on this path: the PINNED transport (fail closed on an
+    # unresolvable host; TLS verifies the ORIGINAL hostname) AND the per-hop
+    # redirect policy (every followed hop re-validated, credentials dropped on an
+    # origin change). The request URLs stay on the configured hostname, so the
+    # policy hook compares like with like.
+    with pinned_client(cfg["base_url"], timeout=cfg["timeout"],
+                       follow_redirects=True,
+                       event_hooks={"request": [llm_hop_hook(cfg["base_url"])]}) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools(), "stream": True}
@@ -1551,11 +1584,9 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
 # --------------------------------------------------------------------------- #
 def _complete(cfg, system, user):
     """Return the model's text for one system+user prompt (no tool calling)."""
-    import httpx
-
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
     provider = cfg["provider"]
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"]) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1680,12 +1711,10 @@ _EXTRACT_IMAGE_USER = "Extract the food/grocery items from this receipt or order
 def _complete_vision(cfg, system, user, image_b64, media_type):
     """One completion where the user turn includes an image. Requires a vision
     model (gpt-4o / claude / llava). image_b64 is raw base64 (no data: prefix)."""
-    import httpx
-
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
 
     provider = cfg["provider"]
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"]) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1905,8 +1934,6 @@ def _openai_tools():
 
 
 def _loop_openai_style(gid, user_messages, cfg, actions):
-    import httpx
-
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
     convo += [{"role": m["role"], "content": m.get("content", "")}
@@ -1916,7 +1943,7 @@ def _loop_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"]) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools()}
@@ -1952,8 +1979,6 @@ def _anthropic_tools():
 
 
 def _loop_anthropic(gid, user_messages, cfg, actions):
-    import httpx
-
     convo = [{"role": m["role"], "content": m.get("content", "")}
              for m in user_messages if m.get("role") in ("user", "assistant")]
     headers = {"Content-Type": "application/json",
@@ -1961,7 +1986,7 @@ def _loop_anthropic(gid, user_messages, cfg, actions):
                "anthropic-version": "2023-06-01"}
     url = cfg["base_url"] + "/v1/messages"
 
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"]) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "max_tokens": 1024,
                     "system": _system_prompt(), "tools": _anthropic_tools(),

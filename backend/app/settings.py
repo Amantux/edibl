@@ -327,6 +327,12 @@ FIELDS: tuple[Field, ...] = (
           "Base URL of the LLM server (local Ollama, an OpenAI-compatible "
           "gateway, or blank for the provider default).",
           ha_option="llm_base_url"),
+    Field("LLM_ALLOW_INSECURE_LAN", parse_bool, False,
+          "Owner opt-in: allow a plain-HTTP LLM base URL on the private LAN "
+          "(10/8, 172.16/12, 192.168/16). Off by default — HTTPS is required "
+          "for non-loopback hosts, and link-local (cloud metadata) is always "
+          "refused.",
+          ha_option="llm_allow_insecure_lan"),
     Field("LLM_API_KEY", as_str, "", "API key for the configured LLM provider.",
           secret=True, supports_file=True, ha_option="llm_api_key"),
     Field("LLM_MODEL", as_str, "", "Model name for the configured LLM provider.",

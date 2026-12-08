@@ -2,7 +2,7 @@
 actions the MCP server exposes, available from a widget on every screen."""
 import json
 
-from flask import Blueprint, Response, jsonify, request, stream_with_context
+from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
 
 from ..auth import current_group, login_required, owner_required
 from ..extensions import db, limiter
@@ -69,7 +69,9 @@ def put_job_settings_endpoint():
         # makes the mistake visible while the user is looking at the field,
         # rather than days later in a failed job.
         if blk.get("baseUrl"):
-            ok, err = llm_url_ok(str(blk["baseUrl"]).strip())
+            ok, err = llm_url_ok(str(blk["baseUrl"]).strip(),
+                                 allow_insecure_lan=current_app.config.get(
+                                     "LLM_ALLOW_INSECURE_LAN", False))
             if not ok:
                 return jsonify({"error": f"{area}: {err}"}), 422
     set_job_settings(current_group().id, enrich=data.get("enrich"), organize=data.get("organize"))
@@ -97,7 +99,9 @@ def put_settings():
     if "provider" in data:
         kwargs["provider"] = str(data["provider"] or "")
     if "baseUrl" in data:
-        ok, err = _llm_url_ok(str(data["baseUrl"] or ""))
+        ok, err = _llm_url_ok(str(data["baseUrl"] or ""),
+                              allow_insecure_lan=current_app.config.get(
+                                  "LLM_ALLOW_INSECURE_LAN", False))
         if not ok:
             return jsonify({"error": err}), 422
         kwargs["base_url"] = str(data["baseUrl"] or "")
@@ -129,7 +133,9 @@ def list_models():
     provider = data.get("provider")
     if provider is not None and str(provider) not in assistant.PROVIDER_CHOICES:
         return jsonify({"error": "unknown provider"}), 422
-    ok, err = _llm_url_ok(data.get("baseUrl") or "")
+    ok, err = _llm_url_ok(data.get("baseUrl") or "",
+                          allow_insecure_lan=current_app.config.get(
+                              "LLM_ALLOW_INSECURE_LAN", False))
     if not ok:
         return jsonify({"error": err}), 422
     return jsonify(assistant.list_models(

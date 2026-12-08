@@ -57,6 +57,7 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
     called = {}
 
     class _Resp:
+        status_code = 200
         def raise_for_status(self):
             pass
 
@@ -76,6 +77,14 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
         def get(self, url, headers=None):
             called["url"] = url
             return _Resp()
+
+        def request(self, method, url, headers=None, params=None, json=None):
+            # The guarded helper (url_guard.guarded_request) sends via client.request.
+            called["url"] = url
+            return _Resp()
+
+        def close(self):
+            return None
 
     import httpx
     monkeypatch.setattr(httpx, "Client", _Client)

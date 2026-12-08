@@ -28,6 +28,7 @@ def test_mymeal_test_when_unconfigured(auth_client):
     assert r["configured"] is False and r["reachable"] is False
 
 
+import socket  # noqa: E402
 import httpx  # noqa: E402
 
 
@@ -56,6 +57,7 @@ def test_mymeal_discover_finds_addon_via_supervisor(auth_client, monkeypatch):
     monkeypatch.setenv("SUPERVISOR_TOKEN", "faketoken")
 
     class _R:
+        status_code = 200
         def __init__(self, d):
             self._d = d
         def raise_for_status(self):
@@ -70,16 +72,27 @@ def test_mymeal_discover_finds_addon_via_supervisor(auth_client, monkeypatch):
             return self
         def __exit__(self, *a):
             return False
-        def get(self, url, params=None):
-            if url == "/addons":
+        def request(self, method, url, headers=None, params=None, json=None):
+            # The guarded helper sends through a client pinned to the validated
+            # address (client.request) — full URL, not a base_url-relative path.
+            path = url.split("http://supervisor", 1)[1] if url.startswith("http://supervisor") else url
+            if path == "/addons":
                 return _R({"data": {"addons": [
                     {"slug": "local_mymeal", "name": "myMeal", "state": "started"},
                     {"slug": "local_grafana", "name": "Grafana", "state": "started"}]}})
-            if url == "/addons/local_mymeal/info":
+            if path == "/addons/local_mymeal/info":
                 return _R({"data": {"hostname": "local-mymeal", "ingress_port": 8000}})
             return _R({"data": {}})
 
+        def close(self):
+            return None
+
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: _Cli())
+    # The guarded helper resolves (and pins) the target host before sending, so the
+    # Supervisor hostname must resolve for the fake transport to receive the call.
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda host, port, *a, **k: [
+                            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 80))])
     # Only the Supervisor-reported host answers the probe.
     monkeypatch.setattr(integ, "_mymeal_reachable",
                         lambda host, port: (host, port) == ("local-mymeal", 8000))

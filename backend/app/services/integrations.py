@@ -16,10 +16,9 @@ _TIMEOUT = 8.0        # real data fetches (recipes / plans)
 _PROBE_TIMEOUT = 1.5  # bounded probes during add-on discovery (matches myMeal)
 
 
-def _client(base_url, token):
-    import httpx
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return httpx.Client(base_url=base_url.rstrip("/"), headers=headers, timeout=_TIMEOUT)
+def _bearer(token):
+    # The bearer header for a sibling token, attached only when one is set.
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 
 def _url_blocked(base_url):
@@ -44,10 +43,11 @@ def _get(base_url, token, path, params=None):
         return {"configured": True, "reachable": False,
                 "error": "connected-app URL is not allowed"}
     try:
-        with _client(base_url, token) as c:
-            r = c.get(path, params=params or {})
-            r.raise_for_status()
-            return {"configured": True, "reachable": True, "data": r.json()}
+        from .url_guard import guarded_request
+        r = guarded_request("GET", f"{base_url.rstrip('/')}{path}",
+                            headers=_bearer(token), params=params or {}, timeout=_TIMEOUT)
+        r.raise_for_status()
+        return {"configured": True, "reachable": True, "data": r.json()}
     except Exception as e:  # noqa: BLE001 - bounded, best-effort
         _LOGGER.warning("integration GET %s%s failed: %s", base_url, path, e)
         return {"configured": True, "reachable": False,
@@ -63,11 +63,12 @@ def _write(method, base_url, token, path, payload=None):
         return {"configured": True, "reachable": False,
                 "error": "connected-app URL is not allowed"}
     try:
-        with _client(base_url, token) as c:
-            r = c.request(method, path, json=payload)
-            r.raise_for_status()
-            return {"configured": True, "reachable": True,
-                    "data": r.json() if r.content else None}
+        from .url_guard import guarded_request
+        r = guarded_request(method, f"{base_url.rstrip('/')}{path}",
+                            headers=_bearer(token), json=payload, timeout=_TIMEOUT)
+        r.raise_for_status()
+        return {"configured": True, "reachable": True,
+                "data": r.json() if r.content else None}
     except Exception as e:  # noqa: BLE001 - bounded, best-effort
         _LOGGER.warning("integration %s %s%s failed: %s", method, base_url, path, e)
         return {"configured": True, "reachable": False,
@@ -154,14 +155,13 @@ def _supervisor_get(path):
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
         return None
-    import httpx
     try:
-        with httpx.Client(base_url="http://supervisor",
-                          headers={"Authorization": f"Bearer {token}"},
-                          timeout=_PROBE_TIMEOUT) as c:
-            r = c.get(path)
-            r.raise_for_status()
-            return r.json()
+        from .url_guard import guarded_get
+        r = guarded_get(f"http://supervisor{path}",
+                       headers={"Authorization": f"Bearer {token}"},
+                       timeout=_PROBE_TIMEOUT)
+        r.raise_for_status()
+        return r.json()
     except Exception as e:  # noqa: BLE001 — best-effort
         _LOGGER.info("supervisor GET %s failed: %s", path, e)
         return None
@@ -187,9 +187,9 @@ MYMEAL_HEALTH_PATH = "/api/v1/status"  # public status endpoint on myMeal
 def _probe_mymeal(host, port):
     """Probe a candidate. Returns {reachable, status, error}. `reachable` is True
     on any status < 500 (a 401/403 still means 'something is there')."""
-    import httpx
+    from .url_guard import guarded_get
     try:
-        r = httpx.get(f"http://{host}:{port}{MYMEAL_HEALTH_PATH}", timeout=_PROBE_TIMEOUT)
+        r = guarded_get(f"http://{host}:{port}{MYMEAL_HEALTH_PATH}", timeout=_PROBE_TIMEOUT)
         return {"reachable": r.status_code < 500, "status": r.status_code, "error": None}
     except Exception as e:  # noqa: BLE001 — absence is the normal case, not an error
         return {"reachable": False, "status": None, "error": type(e).__name__}

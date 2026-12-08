@@ -12,7 +12,6 @@ import json
 import logging
 from urllib.parse import urlparse
 
-import httpx
 from flask import current_app
 
 _LOGGER = logging.getLogger("edibl.enrich")
@@ -32,9 +31,10 @@ def enabled() -> bool:
 
 
 def web_search(query, *, key, max_results=3):
+    from .url_guard import guarded_request
     try:
-        r = httpx.post(_SEARCH_URL, headers={"Authorization": f"Bearer {key}"},
-                       json={"query": query, "max_results": max_results}, timeout=_TIMEOUT)
+        r = guarded_request("POST", _SEARCH_URL, headers={"Authorization": f"Bearer {key}"},
+                             json={"query": query, "max_results": max_results}, timeout=_TIMEOUT)
         r.raise_for_status()
         return (r.json() or {}).get("results") or []
     except Exception as exc:  # noqa: BLE001

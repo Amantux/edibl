@@ -35,13 +35,19 @@ def mcp_api(app, monkeypatch):
                 json={"email": "r@t.com", "password": "password", "name": "R"})
     token = client.post("/api/v1/users/login",
                         json={"email": "r@t.com", "password": "password"}).get_json()["token"]
-    http = httpx.Client(transport=httpx.WSGITransport(app=app),
-                        base_url="http://testserver/api/v1",
-                        headers={"Authorization": token}, timeout=15)
-    monkeypatch.setattr(edibl_mcp, "_HTTP", http)
+    monkeypatch.setattr(edibl_mcp, "_HEADERS", {"Authorization": token})
+    real_client = httpx.Client
+
+    def _fake_client(*a, **k):
+        # The guarded helper sends through a client pinned to the validated address
+        # (httpx.Client with follow_redirects=False) — here the WSGI transport stands
+        # in for the real network.
+        return real_client(transport=httpx.WSGITransport(app=app), follow_redirects=False,
+                           timeout=k.get("timeout") or 15)
+
+    monkeypatch.setattr(httpx, "Client", _fake_client)
     client.environ_base["HTTP_AUTHORIZATION"] = token
     yield client
-    http.close()
 
 
 def _add(client, name, **kw):

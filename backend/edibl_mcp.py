@@ -25,6 +25,7 @@ import sys
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+from app.services.url_guard import guarded_request
 from app.settings import load_settings
 
 # Resolved through the one registry, not raw os.environ: this is a separate
@@ -36,7 +37,7 @@ _SETTINGS = load_settings()
 API = _SETTINGS.mcp_api
 TOKEN = _SETTINGS.MCP_API_TOKEN or None
 _HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
-_HTTP = httpx.Client(base_url=API, headers=_HEADERS, timeout=10)
+_API_TIMEOUT = 10
 
 _fastmcp_kwargs = {}
 try:  # relax DNS-rebinding host check so HA/myMeal can reach us by hostname
@@ -49,26 +50,37 @@ except ImportError:
 mcp = FastMCP("Edibl", **_fastmcp_kwargs)
 
 
+def _api_url(path):
+    # The MCP server -> Edibl REST API base URL is operator-configured (the same
+    # trust level as the LLM base URL), so it goes through the same guarded helper:
+    # pinned resolved address, no auto-redirects, per-hop re-validation.
+    return f"{API.rstrip('/')}{path}"
+
+
 def _get(path, params=None):
-    r = _HTTP.get(path, params=params or {})
+    r = guarded_request("GET", _api_url(path), headers=_HEADERS,
+                       params=params or {}, timeout=_API_TIMEOUT)
     r.raise_for_status()
     return r.json()
 
 
 def _post(path, json=None):
-    r = _HTTP.post(path, json=json or {})
+    r = guarded_request("POST", _api_url(path), headers=_HEADERS,
+                       json=json or {}, timeout=_API_TIMEOUT)
     r.raise_for_status()
     return r.json()
 
 
 def _put(path, json=None):
-    r = _HTTP.put(path, json=json or {})
+    r = guarded_request("PUT", _api_url(path), headers=_HEADERS,
+                       json=json or {}, timeout=_API_TIMEOUT)
     r.raise_for_status()
     return r.json()
 
 
 def _delete(path):
-    r = _HTTP.delete(path)
+    r = guarded_request("DELETE", _api_url(path), headers=_HEADERS,
+                       timeout=_API_TIMEOUT)
     r.raise_for_status()
     return True
 

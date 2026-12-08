@@ -8,6 +8,8 @@ from app.services import assistant
 
 
 class _FakeResp:
+    status_code = 200
+
     def __init__(self, data):
         self._d = data
 
@@ -36,10 +38,17 @@ class _FakeClient:
         self._i += 1
         return _FakeResp(resp)
 
+    def request(self, method, url, headers=None, json=None, params=None):
+        # The guarded helper (url_guard.guarded_request) sends via client.request.
+        return self.post(url, headers=headers, json=json)
+
+    def close(self):
+        return None
+
 
 def _configure(app, provider="ollama"):
     app.config["LLM_PROVIDER"] = provider
-    app.config["LLM_BASE_URL"] = "http://llm.test"
+    app.config["LLM_BASE_URL"] = "http://127.0.0.1:11434"
     app.config["LLM_API_KEY"] = "k"
     app.config["LLM_MODEL"] = "test-model"
     app.config["LLM_TIMEOUT"] = 5
@@ -64,7 +73,9 @@ def test_ollama_tool_loop_executes_add_stock(app, monkeypatch):
         # round 2: final answer
         {"message": {"role": "assistant", "content": "Added 3 kiwis."}},
     ]
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient(script))
+    # One shared fake client across rounds (the guarded helper builds a client per hop).
+    fake_client = _FakeClient(script)
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: fake_client)
 
     with app.app_context():
         g = Group(name="H")
@@ -144,7 +155,7 @@ def test_parse_items_handles_garbage(app):
 def test_extract_endpoint(auth_client, monkeypatch):
     app = auth_client.application
     app.config["LLM_PROVIDER"] = "ollama"
-    app.config["LLM_BASE_URL"] = "http://x"
+    app.config["LLM_BASE_URL"] = "http://127.0.0.1:11434"
     app.config["LLM_MODEL"] = "m"
     script = [{"message": {"role": "assistant",
                            "content": '[{"name":"Eggs","quantity":12,"unit":"count"}]'}}]
@@ -169,6 +180,9 @@ def test_homeassistant_relay_chat(app, monkeypatch):
     app.config["LLM_API_KEY"] = "supervisor-token"
     ha_response = {"response": {"speech": {"plain": {"speech": "You have 2 litres of milk."}}}}
     monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient([ha_response]))
+    # The guarded helper fail-closes on unresolvable hosts, so the HA relay base
+    # URL must be a resolvable (loopback) address in tests.
+    monkeypatch.setitem(assistant._DEFAULTS, "homeassistant", ("http://127.0.0.1:11434", ""))
     with app.app_context():
         g = Group(name="H")
         db.session.add(g)
@@ -296,6 +310,13 @@ class _FakeGetClient:
     def get(self, url, headers=None, params=None):
         return _FakeResp(self._d)
 
+    def request(self, method, url, headers=None, params=None, json=None):
+        # The guarded helper (url_guard.guarded_request) sends via client.request.
+        return self.get(url, headers=headers, params=params)
+
+    def close(self):
+        return None
+
 
 def test_ollama_headers_include_key():
     assert assistant._ollama_headers({"api_key": "tok"})["Authorization"] == "Bearer tok"
@@ -307,7 +328,7 @@ def test_list_models_ollama(auth_client, monkeypatch):
         httpx, "Client",
         lambda *a, **k: _FakeGetClient({"models": [{"name": "llama3.1"}, {"name": "mistral"}]}))
     auth_client.put("/api/v1/assistant/settings",
-                    json={"provider": "ollama", "baseUrl": "http://ha:11434"})
+                    json={"provider": "ollama", "baseUrl": "http://127.0.0.1:11434"})
     r = auth_client.post("/api/v1/assistant/models", json={})
     body = r.get_json()
     assert body["provider"] == "ollama" and body["models"] == ["llama3.1", "mistral"]

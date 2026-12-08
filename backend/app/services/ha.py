@@ -88,13 +88,15 @@ def push_notification(gid, *, title="Edibl kitchen"):
     msg = notification_message(snap)
     if not msg:
         return {"sent": False, "reason": "nothing to report"}
-    import httpx
+    from .url_guard import guarded_request
     try:
-        with httpx.Client(base_url="http://supervisor", timeout=8.0,
-                          headers={"Authorization": f"Bearer {token}"}) as c:
-            r = c.post("/core/api/services/persistent_notification/create",
-                       json={"title": title, "message": msg, "notification_id": "edibl_kitchen"})
-            r.raise_for_status()
+        r = guarded_request(
+            "POST",
+            "http://supervisor/core/api/services/persistent_notification/create",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"title": title, "message": msg, "notification_id": "edibl_kitchen"},
+            timeout=8.0)
+        r.raise_for_status()
         return {"sent": True, "message": msg}
     except Exception as e:  # noqa: BLE001 — best-effort
         _LOGGER.warning("HA notify failed: %s", e)

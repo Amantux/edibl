@@ -56,12 +56,30 @@ def test_product_db_parses_response(app, monkeypatch):
     with app.app_context():
         app.config["BARCODE_LOOKUP"] = True
 
+        class _FakeCli:
+            # The guarded helper sends through an httpx client (client.request).
+            def __init__(self, resp):
+                self._r = resp
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def request(self, method, url, headers=None, json=None, params=None):
+                return self._r
+
+            def close(self):
+                return None
+
         class _R:
+            status_code = 200
             def raise_for_status(self): pass
             def json(self):
                 return {"items": [{"title": "DeWalt Drill", "brand": "DeWalt",
                                    "category": "Tools & Hardware"}]}
-        monkeypatch.setattr(httpx, "get", lambda *a, **k: _R())
+        monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeCli(_R()))
         r = barcode._from_product_db("012345678905")
         assert r["name"] == "DeWalt Drill" and r["brand"] == "DeWalt"
         assert r["source"] == "productdb" and r["barcode"] == "012345678905"

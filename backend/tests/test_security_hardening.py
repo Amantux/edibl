@@ -51,7 +51,9 @@ def test_link_local_base_url_is_refused_without_a_request(monkeypatch):
 
 
 def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
-    """The guard must NOT break a self-hosted Ollama on the LAN/loopback."""
+    """The guard must NOT break a self-hosted Ollama on the LAN/loopback —
+    plain HTTP on the LAN now requires the owner opt-in (LLM_ALLOW_INSECURE_LAN);
+    the flag-off refusal is pinned in test_url_guard_lan.py."""
     from app.services import assistant as svc
 
     called = {}
@@ -81,18 +83,28 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
     monkeypatch.setattr(httpx, "Client", _Client)
     monkeypatch.setattr(svc, "_ollama_headers", lambda cfg: {})
 
-    assert svc._fetch_models(_cfg("http://192.168.1.50:11434")) == ["llama3", "mistral"]
+    cfg = _cfg("http://192.168.1.50:11434")
+    cfg["allow_insecure_lan"] = True
+    assert svc._fetch_models(cfg) == ["llama3", "mistral"]
     assert called["url"] == "http://192.168.1.50:11434/api/tags"
 
 
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:11434",        # loopback — the single-box install
-    "http://192.168.1.50:11434",     # private LAN — a NAS running Ollama
     "https://api.openai.com/v1",     # public provider
 ])
 def test_guard_allows_legitimate_hosts(url):
     ok, err = llm_url_ok(url)
     assert ok, err
+
+
+def test_guard_allows_plain_http_lan_only_with_the_opt_in():
+    # A NAS running Ollama on the private LAN: refused by default, allowed once
+    # the owner opts in. The refusal names the switch so a 422 is actionable.
+    ok, err = llm_url_ok("http://192.168.1.50:11434")
+    assert not ok
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in err
+    assert llm_url_ok("http://192.168.1.50:11434", allow_insecure_lan=True) == (True, None)
 
 
 @pytest.mark.parametrize("url", [

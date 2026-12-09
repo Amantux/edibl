@@ -1153,18 +1153,21 @@ def _assert_base_url_ok(cfg) -> None:
     provider uses the Supervisor) is allowed by llm_url_ok.
     """
     from .url_guard import llm_url_ok
-    ok, err = llm_url_ok(cfg.get("base_url") or "")
+    ok, err = llm_url_ok(cfg.get("base_url") or "",
+                         allow_insecure_lan=cfg.get("allow_insecure_lan", False))
     if not ok:
         raise ValueError(f"refusing to reach that base URL: {err}")
 
 
-def _llm_client(timeout, base_url):
+def _llm_client(timeout, base_url, allow_insecure_lan=False):
     """httpx client for the LLM endpoints, under the consolidated redirect policy.
 
     Redirects are followed (a provider may answer with a 3xx to another path or
     host), and the policy hook re-runs the URL guard + drops credential headers on
     every hop — see app/services/url_guard.llm_hop_hook. The initial hop is the
-    configured base URL; each followed hop is re-validated against it.
+    configured base URL; each followed hop is re-validated against it. The owner
+    opt-in the base URL was checked with is carried through, so an allowed
+    plain-HTTP LAN base URL is not refused by its own hop check.
     """
     import httpx
 
@@ -1173,7 +1176,8 @@ def _llm_client(timeout, base_url):
     return httpx.Client(
         timeout=timeout,
         follow_redirects=True,
-        event_hooks={"request": [llm_hop_hook(base_url)]},
+        event_hooks={"request": [llm_hop_hook(base_url,
+                                              allow_insecure_lan=allow_insecure_lan)]},
     )
 
 
@@ -1197,6 +1201,11 @@ def _cfg(gid=None):
         "agent_id": ov.get("llm_agent_id") or c.get("LLM_AGENT_ID") or "",
         "timeout": c.get("LLM_TIMEOUT", 60),
         "max_steps": c.get("LLM_MAX_STEPS", 6),
+        # Owner opt-in for plain-HTTP LAN base URLs. Carried on the cfg so every
+        # guard site (assert/job_cfg/_fetch_models) reads it the same way it
+        # reads the base URL — current_app.config works in worker threads too
+        # (app context, no request).
+        "allow_insecure_lan": c.get("LLM_ALLOW_INSECURE_LAN", False),
     }
 
 
@@ -1239,9 +1248,11 @@ def job_cfg(gid, kind, opts=None):
     # stays on something faster.
     if base_url:
         # Validated at the point of USE: this can also arrive through per-run
-        # opts, which never pass the settings endpoint's guard.
+        # opts, which never pass the settings endpoint's guard. The owner
+        # opt-in comes from the chat cfg (_cfg()), not from the per-run opts.
         from .url_guard import llm_url_ok
-        ok, err = llm_url_ok(base_url)
+        ok, err = llm_url_ok(base_url,
+                             allow_insecure_lan=cfg.get("allow_insecure_lan", False))
         if not ok:
             raise ValueError(f"the async AI server URL is not allowed: {err}")
         cfg["base_url"] = base_url
@@ -1301,6 +1312,10 @@ def settings_public():
     return {
         "provider": cfg["provider"] or "",
         "baseUrl": ov.get("llm_base_url", ""),
+        # Owner-level opt-in for plain-HTTP LAN base URLs (Data.vue's AI card
+        # shows it next to the base URL field). Not a UI-editable setting: it
+        # is an env/add-on option, read-only here.
+        "allowInsecureLan": bool(current_app.config.get("LLM_ALLOW_INSECURE_LAN", False)),
         "model": ov.get("llm_model", ""),
         # Show the effective agent id so an add-on/env value is visible in the UI
         # (not only a UI override) — the two config surfaces then agree.
@@ -1343,14 +1358,17 @@ def _fetch_models(cfg):
     p = cfg["provider"]
     # Validate at the point of USE, before any HTTP client exists: the /assistant
     # settings endpoint guards what it saves, but a base URL supplied through the
-    # environment or the add-on options never passes through there. Loopback and
-    # private LAN stay allowed (a self-hosted Ollama is the common case); only
-    # link-local — the cloud metadata endpoint — is refused.
-    ok, err = llm_url_ok(cfg["base_url"])
+    # environment or the add-on options never passes through there. HTTPS stays
+    # the secure default; loopback is the single-box install; a plain-HTTP
+    # private-LAN server (the common self-hosted Ollama case) needs the owner
+    # opt-in; link-local — the cloud metadata endpoint — is always refused.
+    ok, err = llm_url_ok(cfg["base_url"],
+                         allow_insecure_lan=cfg.get("allow_insecure_lan", False))
     if not ok:
         raise ValueError(f"refusing to reach that base URL: {err}")
 
-    with _llm_client(min(cfg["timeout"], 15), cfg["base_url"]) as client:
+    with _llm_client(min(cfg["timeout"], 15), cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         if p == "ollama":
             r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
             r.raise_for_status()
@@ -1385,6 +1403,7 @@ def list_models(provider=None, base_url=None, api_key=None):
         "api_key": api_key or (saved["api_key"] if same
                                else _job_key(_llm_overrides(), current_app.config, provider)),
         "timeout": saved["timeout"],
+        "allow_insecure_lan": saved.get("allow_insecure_lan", False),
     }
     if provider == "homeassistant":
         return {"models": [], "provider": provider,
@@ -1539,7 +1558,8 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with _llm_client(cfg["timeout"], cfg["base_url"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools(), "stream": True}
@@ -1569,7 +1589,8 @@ def _complete(cfg, system, user):
     """Return the model's text for one system+user prompt (no tool calling)."""
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
     provider = cfg["provider"]
-    with _llm_client(cfg["timeout"], cfg["base_url"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1697,7 +1718,8 @@ def _complete_vision(cfg, system, user, image_b64, media_type):
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
 
     provider = cfg["provider"]
-    with _llm_client(cfg["timeout"], cfg["base_url"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1926,7 +1948,8 @@ def _loop_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with _llm_client(cfg["timeout"], cfg["base_url"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools()}
@@ -1969,7 +1992,8 @@ def _loop_anthropic(gid, user_messages, cfg, actions):
                "anthropic-version": "2023-06-01"}
     url = cfg["base_url"] + "/v1/messages"
 
-    with _llm_client(cfg["timeout"], cfg["base_url"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "max_tokens": 1024,
                     "system": _system_prompt(), "tools": _anthropic_tools(),

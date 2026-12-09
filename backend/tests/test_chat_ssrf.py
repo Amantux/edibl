@@ -47,7 +47,9 @@ def test_complete_refuses_a_link_local_base_url(monkeypatch):
 
 
 def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
-    """The guard must not break a self-hosted LAN LLM — the whole point."""
+    """The guard must not break a self-hosted LAN LLM — the whole point — but
+    plain HTTP on the LAN now requires the owner opt-in (LLM_ALLOW_INSECURE_LAN).
+    Flag-off refusal is pinned in test_url_guard_lan.py."""
     import httpx
     called = {}
 
@@ -66,7 +68,8 @@ def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
 
     monkeypatch.setattr(httpx, "Client", _Client)
     cfg = {"provider": "ollama", "base_url": "http://192.168.1.5:11434",
-           "api_key": "k", "model": "x", "timeout": 5}
+           "api_key": "k", "model": "x", "timeout": 5,
+           "allow_insecure_lan": True}
     assistant._complete(cfg, "sys", "user")
     assert called["url"].startswith("http://192.168.1.5:11434")
 

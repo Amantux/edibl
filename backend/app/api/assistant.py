@@ -142,6 +142,25 @@ def list_models():
         provider=provider, base_url=data.get("baseUrl"), api_key=data.get("apiKey")))
 
 
+@bp.post("/assistant/test")
+@owner_required
+@limiter.limit("30/minute")
+def test_connection():
+    """Test-connection verdict for the Settings AI form: whether the provider is
+    configured, its base URL passes the SSRF guard, and it answers with its model
+    list — BEFORE anything is saved. Body: { provider?, baseUrl?, apiKey? }, the
+    same shape as /assistant/models. Returns {configured, guard_ok, guard_reason,
+    reachable, model_count, provider, hint}; the api_key never appears in the
+    result. Unlike /assistant/models this does NOT 422 on a bad base URL: the
+    verdict carries guard_ok/guard_reason so the UI can show what is wrong."""
+    data = request.get_json(silent=True) or {}
+    provider = data.get("provider")
+    if provider is not None and str(provider) not in assistant.PROVIDER_CHOICES:
+        return jsonify({"error": "unknown provider"}), 422
+    return jsonify(assistant.test_connection(
+        provider=provider, base_url=data.get("baseUrl"), api_key=data.get("apiKey")))
+
+
 @bp.get("/assistant/metrics")
 @login_required
 def chat_metrics():

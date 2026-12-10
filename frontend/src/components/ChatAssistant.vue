@@ -4,6 +4,7 @@ import { api, streamPost } from '../api'
 import { chatOpen, chatPrefill, openBugReport } from '../chat'
 import { hideMarker, finalizeReply } from '../utils/bugMarker'
 import { dataChanged } from '../live'
+import AiSetupNotice from './AiSetupNotice.vue'
 
 const open = ref(false)
 const cfg = ref({ enabled: false, provider: 'rules', model: null, stream: false })
@@ -138,15 +139,13 @@ async function undoAction(a) {
       </div>
 
       <div ref="body" class="pbody">
-        <div v-if="!cfg.enabled" class="hello">
-          <p class="muted">🔌 The assistant needs an LLM. Set a provider in the Edibl add-on options (or <code>EDIBL_LLM_PROVIDER</code>):</p>
-          <ul class="setup">
-            <li><strong>Ollama</strong> (local): base URL <code>http://homeassistant.local:11434</code>, model <code>llama3.1</code></li>
-            <li><strong>OpenAI</strong>: API key + model <code>gpt-4o-mini</code></li>
-            <li><strong>Anthropic</strong>: API key + model <code>claude-opus-4-8</code></li>
-          </ul>
-          <p class="muted tiny">Then it can look things up and add / update / remove stock and your shopping list by chat.</p>
-        </div>
+        <!-- First run (AI disabled): guidance + a one-tap deep link to the real
+             configuration surface (Settings → AI), never a rebuilt provider form.
+             The notice self-gates on `enabled`; the parent v-if here keeps the
+             suggestions v-else-if chain below correct. Guidance copy is the
+             backend's SETUP_MESSAGE (cfg.setup), so it cannot drift from the chat
+             error replies that point at the same Settings → AI surface. -->
+        <AiSetupNotice v-if="!cfg.enabled" :setup="cfg.setup" :enabled="cfg.enabled" />
         <div v-else-if="!msgs.length" class="hello">
           <p class="muted">Ask about your kitchen — what you have, what's expiring, what you tend to waste — or tell me what you bought, ate, or want to change.</p>
           <div class="chips">
@@ -213,8 +212,6 @@ async function undoAction(a) {
 .tag.off { background: var(--surface-2); color: var(--muted); }
 .pbody { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .hello { display: flex; flex-direction: column; gap: 10px; }
-.setup { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: .82rem; }
-.setup code { font-size: .76rem; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip-btn {
   border: 1px solid var(--border); background: var(--surface-2);
@@ -249,9 +246,7 @@ async function undoAction(a) {
 .pfoot { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--border); }
 .pfoot input { flex: 1; border-radius: 999px; }
 .pfoot button { border-radius: 50%; width: 38px; height: 38px; padding: 0; flex: none; }
-.tiny { font-size: .72rem; }
 .muted { color: var(--muted); }
-code { font-size: .78rem; }
 
 @media (max-width: 560px) {
   .asst { right: 14px; bottom: 14px; }

@@ -40,7 +40,7 @@ Where a setting differs per app, substitute the env prefix and UI location from 
 - **Symptom:** Chat returns HTTP **503** "No AI provider configured"; `POST /jobs/<kind>` finishes with `status:"error"`, `error:"No AI provider configured…"`; enrichment does nothing.
 - **Apps:** all.
 - **Cause:** `AI_PROVIDER` (HomeHoard/myMeal) or `llm_provider` (Edibl) is blank.
-- **Fix:** Set a provider in the UI — HomeHoard **Tools → AI provider**, Edibl/myMeal **Settings** — or via the add-on option / env var (`<PREFIX>_AI_PROVIDER` = `ollama` | `openai` | `claude`; Edibl uses `<PREFIX>_LLM_PROVIDER`, and also accepts `anthropic`/`homeassistant`).
+- **Fix:** Set a provider in the UI — HomeHoard **Tools → AI provider**, Edibl/myMeal **Settings → AI** — or via the add-on option / env var (`<PREFIX>_AI_PROVIDER` = `ollama` | `openai` | `claude`; Edibl uses `<PREFIX>_LLM_PROVIDER`, and also accepts `anthropic`/`homeassistant`).
 - **Verify:** `GET /settings/ai` (HomeHoard) shows a non-empty `provider`; re-run the job → `status:"done"`.
 
 ### T-02 — Provider selected but "not fully configured"
@@ -179,7 +179,7 @@ Where a setting differs per app, substitute the env prefix and UI location from 
 - **Symptom:** Chat panel shows a setup message or 503.
 - **Apps:** HomeHoard, Edibl, myMeal (all have chat).
 - **Cause:** Same as **T-01**.
-- **Fix:** Configure a provider.
+- **Fix:** Configure a provider in the app UI first — Edibl/myMeal **Settings → AI**, HomeHoard **Tools → AI provider** — or via the add-on option / env var (see **T-01**).
 - **Verify:** Chat answers.
 
 ### T-41 — Chat answers but never looks anything up / won't act

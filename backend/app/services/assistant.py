@@ -1276,9 +1276,17 @@ _PROVIDERS = ("ollama", "openai", "anthropic", "homeassistant")
 _TOOL_PROVIDERS = ("ollama", "openai", "anthropic")
 
 SETUP_MESSAGE = (
-    "The chat assistant needs an LLM. In the Edibl add-on options (or via "
-    "EDIBL_LLM_PROVIDER) set a provider — ollama, openai, or anthropic — e.g. a "
-    "local Ollama at http://homeassistant.local:11434 with model llama3.1."
+    "The chat assistant needs an LLM. Open Settings → AI and set a provider — "
+    "ollama, openai, or anthropic — with its base URL, key, and model (e.g. a "
+    "local Ollama at http://homeassistant.local:11434 with model llama3.1). "
+    "Headless installs can use the add-on options or EDIBL_LLM_PROVIDER instead."
+)
+
+# Shared tail for provider-error replies (run_chat / run_chat_stream): point at
+# the in-app Settings → AI surface first so the two call sites cannot drift.
+_PROVIDER_ERROR_HINT = (
+    "Check the base URL and model in Settings → AI, or in the add-on options "
+    "for headless setups."
 )
 
 
@@ -1386,18 +1394,18 @@ def _fetch_models(cfg):
     return []
 
 
-def list_models(provider=None, base_url=None, api_key=None):
-    """List models available on the (optionally overridden) provider — lets the UI
-    populate a model picker before saving. Returns {models, provider, error?}."""
-    saved = _cfg()
-    provider = provider or saved["provider"]
-    if provider not in _PROVIDERS:
-        return {"models": [], "provider": provider or "none", "error": "no provider set"}
+def _resolve_llm_cfg(provider, base_url, api_key, saved):
+    """Effective config for an explicitly requested provider/base URL/key — the
+    Settings-form resolution shared by list_models and test_connection, so the
+    Test-connection verdict probes exactly what the model picker would reach.
+    Args win; otherwise the saved chat config (``saved`` = _cfg(): UI overrides >
+    add-on/env > default) when it is the active provider, else that provider's
+    OWN stored key (per-provider storage) and default base URL."""
     b, _m = _DEFAULTS.get(provider, ("", ""))
     same = provider == saved["provider"]
     # For a provider that isn't the active chat one, use ITS own stored key
     # (per-provider storage), so listing models for a background-task provider works.
-    cfg = {
+    return {
         "provider": provider,
         "base_url": base_url or (saved["base_url"] if same else "") or b,
         "api_key": api_key or (saved["api_key"] if same
@@ -1405,6 +1413,16 @@ def list_models(provider=None, base_url=None, api_key=None):
         "timeout": saved["timeout"],
         "allow_insecure_lan": saved.get("allow_insecure_lan", False),
     }
+
+
+def list_models(provider=None, base_url=None, api_key=None):
+    """List models available on the (optionally overridden) provider — lets the UI
+    populate a model picker before saving. Returns {models, provider, error?}."""
+    saved = _cfg()
+    provider = provider or saved["provider"]
+    if provider not in _PROVIDERS:
+        return {"models": [], "provider": provider or "none", "error": "no provider set"}
+    cfg = _resolve_llm_cfg(provider, base_url, api_key, saved)
     if provider == "homeassistant":
         return {"models": [], "provider": provider,
                 "error": "Models are managed in Home Assistant's Ollama integration."}
@@ -1413,6 +1431,51 @@ def list_models(provider=None, base_url=None, api_key=None):
     except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
         return {"models": [], "provider": provider,
                 "error": safe_upstream_detail(exc)}
+
+
+def test_connection(provider=None, base_url=None, api_key=None):
+    """Structured verdict for the Settings 'Test connection' action, COMPOSED
+    from the existing pieces — no guard or HTTP logic duplicated here: the SSRF
+    guard (url_guard.llm_url_ok, the same call _fetch_models makes) and the
+    provider ping (_fetch_models), on the same config resolution as list_models.
+
+    Returns {configured, guard_ok, guard_reason, reachable, model_count,
+    provider, hint}. The api_key argument is used for the ping but NEVER appears
+    in the result."""
+    from .url_guard import llm_url_ok
+
+    saved = _cfg()
+    provider = provider or saved["provider"]
+    cfg = _resolve_llm_cfg(provider, base_url, api_key, saved)
+    # The EXISTING structured guard, before any ping: a blocked base URL (notably
+    # link-local / cloud-metadata) must not be probed at all.
+    guard_ok, guard_reason = llm_url_ok(cfg["base_url"],
+                                        allow_insecure_lan=cfg["allow_insecure_lan"])
+    verdict = {"configured": provider in _PROVIDERS,
+               "guard_ok": guard_ok, "guard_reason": guard_reason,
+               "reachable": False, "model_count": 0,
+               "provider": provider or "none", "hint": None}
+    if not verdict["configured"]:
+        verdict["hint"] = ("Choose an AI provider (ollama, openai, or anthropic) "
+                           "in Settings -> AI.")
+        return verdict
+    if not guard_ok:
+        verdict["hint"] = guard_reason
+        return verdict
+    if provider == "homeassistant":
+        # Same handling as list_models: models are managed in Home Assistant's
+        # Ollama integration, so there is no model list to fetch and nothing to
+        # ping — the verdict reports that instead of claiming a connection.
+        verdict["hint"] = "Models are managed in Home Assistant's Ollama integration."
+        return verdict
+    try:
+        models = _fetch_models(cfg)
+    except Exception as exc:  # noqa: BLE001 — the verdict carries the detail
+        verdict["hint"] = safe_upstream_detail(exc)
+        return verdict
+    verdict["reachable"] = True
+    verdict["model_count"] = len(models)
+    return verdict
 
 
 def run_chat(gid, messages):
@@ -1436,8 +1499,7 @@ def run_chat(gid, messages):
     except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
         _LOGGER.warning("assistant provider '%s' failed: %s", provider, exc)
         return {"reply": f"The '{provider}' assistant is unreachable "
-                f"({safe_upstream_detail(exc)}). "
-                "Check the base URL and model in the add-on options.",
+                f"({safe_upstream_detail(exc)}). {_PROVIDER_ERROR_HINT}",
                 "actions": actions, "provider": f"{provider}:error",
                 "model": cfg["model"], "enabled": True}
     return {"reply": reply, "actions": actions, "provider": provider,
@@ -1476,8 +1538,7 @@ def run_chat_stream(gid, messages):
         _LOGGER.warning("assistant stream provider '%s' failed: %s", provider, exc)
         yield {"type": "done",
                "reply": f"The '{provider}' assistant is unreachable "
-                        f"({safe_upstream_detail(exc)}). "
-                        "Check the base URL and model in the add-on options.",
+                        f"({safe_upstream_detail(exc)}). {_PROVIDER_ERROR_HINT}",
                "actions": actions, "provider": f"{provider}:error",
                "model": cfg["model"], "enabled": True}
         return

@@ -46,6 +46,32 @@ def test_complete_refuses_a_link_local_base_url(monkeypatch):
         assistant._complete(cfg, "sys", "user")
 
 
+def test_test_connection_refuses_a_link_local_base_url(monkeypatch):
+    """The Test-connection verdict must run the SAME guard as the chat path:
+    a link-local base URL gets guard_ok False + a guard_reason, and — since the
+    button probes an owner-entered URL — must not open a client either."""
+    import httpx
+    opened = {"n": 0}
+
+    def spy(*a, **k):
+        opened["n"] += 1
+        raise AssertionError("client opened for blocked URL")
+
+    monkeypatch.setattr(httpx, "Client", spy)
+    _cfg_linklocal(monkeypatch)
+
+    verdict = assistant.test_connection()
+    assert verdict["configured"] is True
+    assert verdict["guard_ok"] is False and verdict["guard_reason"]
+    assert verdict["reachable"] is False and verdict["model_count"] == 0
+    assert verdict["hint"], "a blocked URL needs a hint for the UI"
+    # Same verdict when the URL arrives as an explicit argument — the Settings
+    # form path that tests a base URL before it is saved.
+    verdict2 = assistant.test_connection(base_url="http://169.254.169.254")
+    assert verdict2["guard_ok"] is False and verdict2["reachable"] is False
+    assert opened["n"] == 0, "test_connection reached the network for a blocked base URL"
+
+
 def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
     """The guard must not break a self-hosted LAN LLM — the whole point — but
     plain HTTP on the LAN now requires the owner opt-in (LLM_ALLOW_INSECURE_LAN).

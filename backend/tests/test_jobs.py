@@ -5,6 +5,8 @@ functions directly. No live vendor calls (enrich.describe is stubbed).
 """
 from datetime import timedelta
 
+import pytest
+
 from app.extensions import db
 from app.models import Group, Job, Product, utcnow
 from app.services import jobs
@@ -109,3 +111,76 @@ def test_job_get_cross_group_404(auth_client, app):
         db.session.commit()
         jid = j.id
     assert auth_client.get(f"/api/v1/jobs/{jid}").status_code == 404
+
+
+# --- daily AI budget gate ---------------------------------------------------- #
+# The household's daily token budget pauses NEW jobs at enqueue (advisory — a
+# pause, not a quota; see jobs._assert_ai_budget). Chat never goes through the
+# queue, so it keeps working while jobs are refused.
+
+def _set_budget_and_spend(app, gid, budget, spent):
+    """Set the household's daily budget and meter ``spent`` tokens today."""
+    from app.services import ai_usage, settings as settings_svc
+    with app.app_context():
+        settings_svc.set_ai_budget(gid, budget)
+        ai_usage.record(gid, "chat", "openai", "test-model", spent, 0)
+
+
+@pytest.mark.parametrize("kind", ["enrich", "categorize", "cluster", "reprocess"])
+def test_budget_reached_refuses_every_kind(auth_client, app, gid, kind):
+    _set_budget_and_spend(app, gid, 100, 120)
+    r = auth_client.post(f"/api/v1/jobs/{kind}")
+    assert r.status_code == 400
+    assert "daily AI budget reached" in r.get_json()["error"]
+    with app.app_context():  # refused, not queued
+        assert db.session.query(Job).filter_by(group_id=gid).count() == 0
+
+
+def test_enqueue_raises_the_exact_budget_message(app, gid):
+    """The acceptance-criterion string, and the >= boundary: tokens exactly AT
+    the budget are already 'reached'."""
+    _set_budget_and_spend(app, gid, 100, 100)
+    with app.app_context():
+        with pytest.raises(jobs.JobError) as exc:
+            jobs.enqueue("enrich", gid)
+        assert str(exc.value) == "daily AI budget reached"
+
+
+def test_tokens_under_budget_still_enqueue(auth_client, app, gid):
+    _set_budget_and_spend(app, gid, 1000, 500)
+    assert auth_client.post("/api/v1/jobs/enrich").status_code == 202
+
+
+def test_chat_still_served_while_jobs_refused(auth_client, app, gid, monkeypatch):
+    from app.services import assistant
+    _set_budget_and_spend(app, gid, 100, 120)
+    monkeypatch.setattr(assistant, "run_chat", lambda g, msgs: {
+        "reply": "hi", "actions": [], "provider": "ollama", "model": "m",
+        "enabled": True})
+    assert auth_client.post("/api/v1/assistant/chat",
+                            json={"message": "hi"}).status_code == 200
+    assert auth_client.post("/api/v1/jobs/enrich").status_code == 400
+
+
+def test_clearing_budget_reopens_enqueue(auth_client, app, gid):
+    _set_budget_and_spend(app, gid, 100, 120)
+    assert auth_client.post("/api/v1/jobs/enrich").status_code == 400
+    r = auth_client.put("/api/v1/assistant/settings", json={"dailyBudgetTokens": ""})
+    assert r.status_code == 200
+    assert r.get_json()["dailyBudgetTokens"] is None
+    assert auth_client.post("/api/v1/jobs/enrich").status_code == 202
+
+
+def test_other_groups_budget_does_not_block_this_group(auth_client, app, gid):
+    from app.services import ai_usage, settings as settings_svc
+    with app.app_context():
+        other = Group(name="Spender")
+        db.session.add(other)
+        db.session.commit()
+        other_id = other.id
+        settings_svc.set_ai_budget(other_id, 10)
+        ai_usage.record(other_id, "chat", "openai", "test-model", 500, 0)
+        with pytest.raises(jobs.JobError):  # the over-budget household is refused
+            jobs.enqueue("enrich", other_id)
+    # ...but this household's own queue is untouched by the other's budget.
+    assert auth_client.post("/api/v1/jobs/enrich").status_code == 202

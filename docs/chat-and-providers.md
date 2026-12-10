@@ -232,7 +232,65 @@ and live-append deltas; otherwise the existing `api.post('/chat', …)`.
 
 ---
 
-## 8. Reuse checklist (adding this to a new app)
+## 8. AI usage ledger, cost estimates, and the daily budget
+
+Every AI call — every chat turn and every background job — is metered into a
+per-household ledger (`services/ai_usage.py`, table `ai_usage_daily`): one row
+per **(household, day, purpose, provider, model)**, holding **per-day
+aggregates** (calls, prompt/completion tokens). There are no per-call logs,
+and `record()` never raises or breaks the call it measures (own session,
+atomic upsert, swallow-and-log) — metering is diagnostic, never load-bearing.
+Purposes cover every AI surface: `chat`, `chat-stream`, `enrich`, `categorize`,
+`cluster`, `reprocess`, `extract`, `vision-extract`, `classify`,
+`disambiguate`, `placement`, `describe-area`, `unit-reconcile`.
+
+### `GET /assistant/usage`
+
+`login_required`, scoped to `current_group()` — a household only ever sees its
+own numbers. Query: `?days=1..365` (default 30; clamped, non-numeric falls
+back to 30).
+
+```json
+{
+  "days": [
+    { "day": "2026-12-10", "calls": 3, "promptTokens": 230000,
+      "completionTokens": 120000, "tokens": 350000, "costUsd": 0.1065,
+      "byPurpose": {
+        "chat":   { "calls": 2, "tokens": 300000, "costUsd": 0.09 },
+        "enrich": { "calls": 1, "tokens": 50000,  "costUsd": 0.0165 } } }
+  ],
+  "budgetTokens": 500000,
+  "prices": { "openai": { "in": 0.15, "out": 0.6 } }
+}
+```
+
+Days are newest-first and zero-filled across the window, so the Data page's
+usage panel derives its today/7d/30d cards from the array alone. `costUsd` is
+`null` wherever nothing is priced — an unpriced setup sees tokens only, never
+a fabricated $0 — and the response echoes the household's `budgetTokens` and
+`prices` so the panel loads in one round trip.
+
+### Budget and prices live in household settings
+
+Two fields ride the existing `PUT /assistant/settings` (owner) /
+`GET /assistant/settings` (any member) flow, stored as `ai_budget` /
+`ai_prices` rows:
+
+| Field | Shape | What it does |
+|---|---|---|
+| `dailyBudgetTokens` | whole tokens ≥ 0; empty/null/0 clears | When today's metered tokens **reach** it, `enqueue()` refuses every job kind (all four are LLM-driven) with `JobError("daily AI budget reached")` → HTTP 400. A pause, not a quota: the gate reads without locking, jobs already queued run to completion, and **chat is never paused** — it never goes through the job queue. |
+| `tokenPrices` | `{provider: {"in": x, "out": y}}`, dollars per 1M prompt/completion tokens; empty/`{}` clears | Non-negative **numbers only** — a mistyped secret can't land in a table that's served back to the UI. A missing rate means *unknown*, never $0. |
+
+An omitted field leaves the stored value alone (the provider form saves often
+and must not clobber usage settings); `DELETE /assistant/settings` clears only
+provider overrides — budget and prices survive the reset.
+
+**Costs are estimates, not billing data** — `(tokens / 1M) × rate` from the
+editable price table. Your provider's invoice is the source of truth.
+
+---
+
+## 9. Reuse checklist (adding this to a new app)
 
 1. **Provider layer** — copy `services/ai/{base,registry,provider_config,url_guard,
    ollama,openai,claude}.py`. Decide instance-global vs per-group config and wire

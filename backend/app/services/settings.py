@@ -4,6 +4,8 @@ Used for the chat LLM provider: values set here override the add-on / env
 defaults, so a provider can be configured in Home Assistant *or* in the Edibl UI
 and is remembered either way.
 """
+import json
+
 from flask import current_app
 
 from ..extensions import db
@@ -168,6 +170,54 @@ def clear_llm(gid):
     (db.session.query(Setting)
      .filter(Setting.group_id == gid, Setting.key.in_(LLM_KEYS))
      .delete(synchronize_session=False))
+    db.session.commit()
+
+
+# --- AI usage: daily token budget + per-provider price table ------------------
+# Budget: str(int) tokens per day; missing or empty means no budget. Prices: a
+# JSON object {provider: {"in": $/1M prompt tokens, "out": $/1M completion
+# tokens}}; a missing provider or rate means unknown, so consumers show tokens
+# only and never a fabricated $0 (ai_usage.estimate_cost enforces that).
+# Neither value is ever a secret — the settings API accepts numbers only.
+AI_BUDGET_KEY = "ai_budget"
+AI_PRICES_KEY = "ai_prices"
+
+
+def get_ai_budget(gid):
+    """This household's daily AI token budget, or None when unset. A corrupt or
+    negative stored value also reads as no budget: the enqueue gate must never
+    be poisoned by hand-edited data (a negative budget would block everything)."""
+    try:
+        raw = (_all(gid).get(AI_BUDGET_KEY) or "").strip()
+        n = int(raw) if raw else None
+    except Exception:  # noqa: BLE001 — best-effort read, never break the caller
+        return None
+    return n if n is not None and n >= 0 else None
+
+
+def set_ai_budget(gid, n):
+    """Set the daily AI token budget, or clear it with None. The API layer
+    validates the value (whole number >= 0) before it gets here."""
+    _set(gid, AI_BUDGET_KEY, "" if n is None else str(int(n)))
+    db.session.commit()
+
+
+def get_ai_prices(gid):
+    """The household's per-provider AI token price table:
+    {provider: {"in": x, "out": y}} in $/1M tokens. A missing provider or rate
+    means unknown. Absent or corrupt row -> {} (best-effort read)."""
+    try:
+        raw = (_all(gid).get(AI_PRICES_KEY) or "").strip()
+        data = json.loads(raw) if raw else {}
+    except Exception:  # noqa: BLE001 — best-effort read, never break the caller
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def set_ai_prices(gid, prices):
+    """Store the price table ({} clears). The API layer validates the shape
+    (object of non-negative numeric in/out rates) before it gets here."""
+    _set(gid, AI_PRICES_KEY, json.dumps(prices or {}, sort_keys=True))
     db.session.commit()
 
 

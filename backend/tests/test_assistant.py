@@ -330,6 +330,133 @@ def test_settings_persist_agent_id(auth_client):
     assert auth_client.get("/api/v1/assistant/settings").get_json()["agentId"] == "conversation.ollama"
 
 
+# --- daily AI budget + per-provider token prices (AI usage settings) ---------
+def test_ai_budget_and_prices_default_unset(auth_client):
+    g = auth_client.get("/api/v1/assistant/settings").get_json()
+    assert g["dailyBudgetTokens"] is None
+    assert g["tokenPrices"] == {}
+
+
+def test_ai_budget_and_prices_round_trip(auth_client):
+    body = auth_client.put("/api/v1/assistant/settings", json={
+        "dailyBudgetTokens": 500000,
+        "tokenPrices": {"openai": {"in": 0.15, "out": 0.6},
+                        "ollama": {"in": 0, "out": 0}}}).get_json()
+    assert body["dailyBudgetTokens"] == 500000
+    assert body["tokenPrices"] == {"openai": {"in": 0.15, "out": 0.6},
+                                   "ollama": {"in": 0, "out": 0}}
+    # The public GET serves the same values back so the usage panel can load them.
+    g = auth_client.get("/api/v1/assistant/settings").get_json()
+    assert g["dailyBudgetTokens"] == 500000
+    assert g["tokenPrices"]["openai"]["in"] == 0.15
+
+
+def test_ai_usage_settings_survive_an_unrelated_provider_save(auth_client):
+    """The provider form saves often; it must not clobber the usage settings
+    (same rule as the masked API key)."""
+    auth_client.put("/api/v1/assistant/settings",
+                    json={"dailyBudgetTokens": 1000,
+                          "tokenPrices": {"openai": {"in": 1.0, "out": 2.0}}})
+    auth_client.put("/api/v1/assistant/settings", json={"provider": "ollama"})
+    g = auth_client.get("/api/v1/assistant/settings").get_json()
+    assert g["dailyBudgetTokens"] == 1000
+    assert g["tokenPrices"] == {"openai": {"in": 1.0, "out": 2.0}}
+
+
+def test_ai_budget_rejects_bad_values(auth_client):
+    for bad in (-1, -0.5, 1.5, "abc", "12.5", True, [], {}):
+        r = auth_client.put("/api/v1/assistant/settings",
+                            json={"dailyBudgetTokens": bad})
+        assert r.status_code == 422, bad
+    # A rejected value changes nothing.
+    assert auth_client.get("/api/v1/assistant/settings").get_json()["dailyBudgetTokens"] is None
+
+
+def test_ai_prices_reject_bad_values(auth_client):
+    for bad in ({"openai": {"in": -0.1, "out": 1.0}},          # negative rate
+                {"openai": {"in": "sk-secret", "out": 1.0}},    # string = secret vector
+                {"openai": {"in": True, "out": 1.0}},           # bool is not a number
+                {"openai": 0.15},                               # entry not an object
+                [1, 2],                                         # table not an object
+                "openai"):                                      # table not an object
+        r = auth_client.put("/api/v1/assistant/settings", json={"tokenPrices": bad})
+        assert r.status_code == 422, bad
+    # Nothing was stored — and a mistyped secret never reached the table.
+    assert auth_client.get("/api/v1/assistant/settings").get_json()["tokenPrices"] == {}
+
+
+def test_ai_prices_accept_partial_and_zero_entries(auth_client):
+    """A missing rate means unknown (estimate_cost -> None, never $0), so a
+    provider may carry only one side of its price; 0 is a real (free) rate."""
+    body = auth_client.put("/api/v1/assistant/settings",
+                           json={"tokenPrices": {"openai": {"in": 0.15},
+                                                 "ollama": {"in": 0, "out": 0}}}).get_json()
+    assert body["tokenPrices"] == {"openai": {"in": 0.15},
+                                   "ollama": {"in": 0, "out": 0}}
+
+
+def test_ai_budget_and_prices_clear(auth_client):
+    set_both = {"dailyBudgetTokens": 1000,
+                "tokenPrices": {"openai": {"in": 1.0, "out": 2.0}}}
+    auth_client.put("/api/v1/assistant/settings", json=set_both)
+    # 0 clears the budget; {} clears the table.
+    auth_client.put("/api/v1/assistant/settings",
+                    json={"dailyBudgetTokens": 0, "tokenPrices": {}})
+    g = auth_client.get("/api/v1/assistant/settings").get_json()
+    assert g["dailyBudgetTokens"] is None and g["tokenPrices"] == {}
+    # null/empty strings clear too.
+    auth_client.put("/api/v1/assistant/settings", json=set_both)
+    auth_client.put("/api/v1/assistant/settings",
+                    json={"dailyBudgetTokens": "", "tokenPrices": ""})
+    g = auth_client.get("/api/v1/assistant/settings").get_json()
+    assert g["dailyBudgetTokens"] is None and g["tokenPrices"] == {}
+
+
+def test_ai_usage_settings_are_per_household(auth_client, second_client):
+    auth_client.put("/api/v1/assistant/settings",
+                    json={"dailyBudgetTokens": 4242,
+                          "tokenPrices": {"openai": {"in": 1.0, "out": 2.0}}})
+    second_client.put("/api/v1/assistant/settings",
+                      json={"dailyBudgetTokens": 77,
+                            "tokenPrices": {"anthropic": {"in": 3.0, "out": 15.0}}})
+    a = auth_client.get("/api/v1/assistant/settings").get_json()
+    b = second_client.get("/api/v1/assistant/settings").get_json()
+    assert a["dailyBudgetTokens"] == 4242
+    assert a["tokenPrices"] == {"openai": {"in": 1.0, "out": 2.0}}
+    assert b["dailyBudgetTokens"] == 77
+    assert b["tokenPrices"] == {"anthropic": {"in": 3.0, "out": 15.0}}
+
+
+def test_ai_usage_settings_survive_a_provider_reset(auth_client, app):
+    """'Reset to add-on default' clears the provider overrides, not the usage
+    settings — a budget reset would be a surprising data loss."""
+    app.config["LLM_PROVIDER"] = ""  # no add-on provider configured
+    auth_client.put("/api/v1/assistant/settings",
+                    json={"provider": "ollama", "dailyBudgetTokens": 1000,
+                          "tokenPrices": {"openai": {"in": 1.0, "out": 2.0}}})
+    r = auth_client.delete("/api/v1/assistant/settings").get_json()
+    assert r["source"] == "none"                    # provider overrides gone
+    assert r["dailyBudgetTokens"] == 1000           # usage settings kept
+    assert r["tokenPrices"] == {"openai": {"in": 1.0, "out": 2.0}}
+
+
+def test_ai_budget_service_round_trip(app, gid):
+    """The service layer the enqueue gate (jobs) and the usage endpoint read
+    from: budget as int|None, prices as a dict, clears both ways."""
+    from app.services import settings as settings_svc
+    with app.app_context():
+        assert settings_svc.get_ai_budget(gid) is None
+        settings_svc.set_ai_budget(gid, 5000)
+        assert settings_svc.get_ai_budget(gid) == 5000
+        settings_svc.set_ai_budget(gid, None)
+        assert settings_svc.get_ai_budget(gid) is None
+        assert settings_svc.get_ai_prices(gid) == {}
+        settings_svc.set_ai_prices(gid, {"openai": {"in": 0.15, "out": 0.6}})
+        assert settings_svc.get_ai_prices(gid) == {"openai": {"in": 0.15, "out": 0.6}}
+        settings_svc.set_ai_prices(gid, {})
+        assert settings_svc.get_ai_prices(gid) == {}
+
+
 # --------------------------------------------------------------------------- #
 # myMeal bridge — gated on a myMeal connection, so standalone Edibl is unchanged.
 # --------------------------------------------------------------------------- #

@@ -1,2 +1,7 @@
+# The journeys drive the REAL app (e2e/conftest.py boots backend/run.py and serves
+# the built SPA), so this file has to bring the app's own requirements with it:
+# `pip install -r e2e/requirements.txt` is then the one install step, exactly as
+# e2e/README.md says. CI installs both files; the overlap is deduplicated by pip.
+-r ../backend/requirements.txt
 playwright>=1.62.0
 pytest>=9.1.1

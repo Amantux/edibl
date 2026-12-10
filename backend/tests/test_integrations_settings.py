@@ -56,7 +56,6 @@ def test_mymeal_discover_finds_addon_via_supervisor(auth_client, monkeypatch):
     monkeypatch.setenv("SUPERVISOR_TOKEN", "faketoken")
 
     class _R:
-        status_code = 200
         def __init__(self, d):
             self._d = d
         def raise_for_status(self):
@@ -71,12 +70,12 @@ def test_mymeal_discover_finds_addon_via_supervisor(auth_client, monkeypatch):
             return self
         def __exit__(self, *a):
             return False
-        def get(self, url, headers=None, params=None):
-            if url == "http://supervisor/addons":
+        def get(self, url, params=None):
+            if url == "/addons":
                 return _R({"data": {"addons": [
                     {"slug": "local_mymeal", "name": "myMeal", "state": "started"},
                     {"slug": "local_grafana", "name": "Grafana", "state": "started"}]}})
-            if url == "http://supervisor/addons/local_mymeal/info":
+            if url == "/addons/local_mymeal/info":
                 return _R({"data": {"hostname": "local-mymeal", "ingress_port": 8000}})
             return _R({"data": {}})
 

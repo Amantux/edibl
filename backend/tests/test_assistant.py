@@ -8,8 +8,6 @@ from app.services import assistant
 
 
 class _FakeResp:
-    status_code = 200
-
     def __init__(self, data):
         self._d = data
 
@@ -33,27 +31,10 @@ class _FakeClient:
     def __exit__(self, *a):
         return False
 
-    def get(self, url, headers=None, params=None):
-        resp = self._script[self._i]
-        self._i += 1
-        return _FakeResp(resp)
-
     def post(self, url, headers=None, json=None):
         resp = self._script[self._i]
         self._i += 1
         return _FakeResp(resp)
-
-
-def _install_fake(monkeypatch, script):
-    """Install a fake ``httpx.Client`` factory.
-
-    The guarded helper (url_guard.guarded_request) builds a FRESH client per
-    request, so a provider loop that round-trips many model turns must share ONE
-    fake client — its script cursor has to advance across calls, not reset per
-    client instance.
-    """
-    client = _FakeClient(script)
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: client)
 
 
 def _configure(app, provider="ollama"):
@@ -83,7 +64,7 @@ def test_ollama_tool_loop_executes_add_stock(app, monkeypatch):
         # round 2: final answer
         {"message": {"role": "assistant", "content": "Added 3 kiwis."}},
     ]
-    _install_fake(monkeypatch, script)
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient(script))
 
     with app.app_context():
         g = Group(name="H")
@@ -112,6 +93,37 @@ def test_provider_error_does_not_500(app, monkeypatch):
         db.session.flush()
         result = assistant.run_chat(g.id, [{"role": "user", "content": "hi"}])
     assert result["provider"] == "openai:error" and "unreachable" in result["reply"]
+    # The error must point at the in-app Settings → AI surface, not only the
+    # add-on options — the user is already inside the app when this fires.
+    assert "Settings" in result["reply"]
+
+
+def test_unreachable_stream_reply_points_to_settings(app, monkeypatch):
+    """Same guidance on the streaming path (run_chat_stream's done event)."""
+    _configure(app, "openai")
+
+    def _boom(*a, **k):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(httpx, "Client", _boom)
+    with app.app_context():
+        g = Group(name="H")
+        db.session.add(g)
+        db.session.flush()
+        events = list(assistant.run_chat_stream(g.id, [{"role": "user", "content": "hi"}]))
+    done = events[-1]
+    assert done["type"] == "done" and done["provider"] == "openai:error"
+    assert "unreachable" in done["reply"] and "Settings" in done["reply"]
+
+
+def test_setup_message_points_to_in_app_settings(app):
+    """First-run guidance leads with the in-app Settings → AI surface; the
+    add-on options / EDIBL_LLM_PROVIDER env stay as the headless alternative."""
+    with app.app_context():
+        cfg = assistant.config_public()
+    assert cfg["enabled"] is False and cfg["setup"] == assistant.SETUP_MESSAGE
+    assert "Settings" in assistant.SETUP_MESSAGE and "AI" in assistant.SETUP_MESSAGE
+    assert "add-on options" in assistant.SETUP_MESSAGE
 
 
 # --- receipt / order extraction ---------------------------------------------
@@ -121,7 +133,7 @@ def test_extract_items_parses_llm_json(app, monkeypatch):
              '[{"name":"Organic Milk","quantity":2,"unit":"l","category":"dairy"},'
              '{"name":"Bananas","quantity":6,"unit":"count"}]\n```')
     script = [{"message": {"role": "assistant", "content": reply}}]
-    _install_fake(monkeypatch, script)
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient(script))
     with app.app_context():
         res = assistant.extract_items("2 ORGANIC MILK 3.99\nBANANAS x6 2.10\nTOTAL 6.09")
     assert res["enabled"] is True and res["provider"] == "ollama"
@@ -141,7 +153,7 @@ def test_extract_photo_via_vision(app, monkeypatch):
     app.config["LLM_MODEL"] = "gpt-4o"
     script = [{"choices": [{"message": {
         "content": '[{"name":"Bread","quantity":1,"unit":"loaf"}]'}}]}]
-    _install_fake(monkeypatch, script)
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient(script))
     with app.app_context():
         res = assistant.extract_items(image="ZmFrZWltYWdl", media_type="image/png")
     assert res["items"] == [{"name": "Bread", "quantity": 1.0, "unit": "loaf"}]
@@ -167,7 +179,7 @@ def test_extract_endpoint(auth_client, monkeypatch):
     app.config["LLM_MODEL"] = "m"
     script = [{"message": {"role": "assistant",
                            "content": '[{"name":"Eggs","quantity":12,"unit":"count"}]'}}]
-    _install_fake(monkeypatch, script)
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient(script))
     r = auth_client.post("/api/v1/stock/extract", json={"text": "EGGS 12ct 4.50"})
     assert r.status_code == 200
     body = r.get_json()
@@ -187,7 +199,7 @@ def test_homeassistant_relay_chat(app, monkeypatch):
     app.config["LLM_PROVIDER"] = "homeassistant"
     app.config["LLM_API_KEY"] = "supervisor-token"
     ha_response = {"response": {"speech": {"plain": {"speech": "You have 2 litres of milk."}}}}
-    _install_fake(monkeypatch, [ha_response])
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient([ha_response]))
     with app.app_context():
         g = Group(name="H")
         db.session.add(g)
@@ -341,6 +353,82 @@ def test_list_models_homeassistant_unsupported(auth_client):
 def test_list_models_rejects_unknown_provider(auth_client):
     assert auth_client.post("/api/v1/assistant/models",
                             json={"provider": "grok"}).status_code == 422
+
+
+# --- Test-connection verdict (POST /assistant/test) --------------------------
+def test_test_connection_not_configured(app):
+    app.config["LLM_PROVIDER"] = ""
+    with app.app_context():
+        verdict = assistant.test_connection()
+    assert verdict["configured"] is False
+    assert verdict["reachable"] is False and verdict["model_count"] == 0
+    assert "Choose an AI provider" in verdict["hint"]
+
+
+def test_test_connection_reachable_counts_models(app, monkeypatch):
+    """A good loopback URL with a provider that answers: the verdict reuses the
+    existing _fetch_models ping and counts its models."""
+    app.config["LLM_PROVIDER"] = "ollama"
+    app.config["LLM_BASE_URL"] = "http://127.0.0.1:11434"
+    monkeypatch.setattr(
+        httpx, "Client",
+        lambda *a, **k: _FakeGetClient(
+            {"models": [{"name": "llama3.1"}, {"name": "mistral"}]}))
+    with app.app_context():
+        verdict = assistant.test_connection()
+    assert verdict["configured"] is True and verdict["guard_ok"] is True
+    assert verdict["reachable"] is True and verdict["model_count"] == 2
+    assert verdict["provider"] == "ollama"
+
+
+def test_test_connection_unreachable_reports_detail(app, monkeypatch):
+    """A provider that refuses: reachable False with the sanitized failure as
+    the hint — never a stack trace, never the key."""
+    app.config["LLM_PROVIDER"] = "ollama"
+    app.config["LLM_BASE_URL"] = "http://127.0.0.1:11434"
+
+    def _boom(*a, **k):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(httpx, "Client", _boom)
+    with app.app_context():
+        verdict = assistant.test_connection()
+    assert verdict["guard_ok"] is True
+    assert verdict["reachable"] is False and verdict["model_count"] == 0
+    assert "ConnectError" in verdict["hint"]
+
+
+def test_test_connection_homeassistant_has_no_model_list(app):
+    """Same handling as list_models: no model list to fetch, so nothing is
+    pinged — the verdict says so instead of claiming a connection."""
+    app.config["LLM_PROVIDER"] = "homeassistant"
+    with app.app_context():
+        verdict = assistant.test_connection()
+    assert verdict["configured"] is True
+    assert verdict["reachable"] is False and verdict["model_count"] == 0
+    assert "Home Assistant" in verdict["hint"]
+
+
+def test_test_connection_requires_auth(client):
+    assert client.post("/api/v1/assistant/test", json={}).status_code == 401
+
+
+def test_test_connection_rejects_unknown_provider(auth_client):
+    assert auth_client.post("/api/v1/assistant/test",
+                            json={"provider": "grok"}).status_code == 422
+
+
+def test_test_connection_endpoint_never_returns_the_key(auth_client, monkeypatch):
+    monkeypatch.setattr(
+        httpx, "Client",
+        lambda *a, **k: _FakeGetClient({"models": [{"name": "llama3.1"}]}))
+    r = auth_client.post("/api/v1/assistant/test", json={
+        "provider": "ollama", "baseUrl": "http://127.0.0.1:11434",
+        "apiKey": "sk-secret-test-key"})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["reachable"] is True and body["model_count"] == 1
+    assert "sk-secret-test-key" not in r.get_data(as_text=True)
 
 
 def test_settings_persist_agent_id(auth_client):

@@ -3,6 +3,8 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { api } from '../api'
 import { useJobRunner } from '../composables/useJobRunner'
 import { ui } from '../ui'
+import { verdictMessage } from '../utils/testVerdict'
+import InsecureLanNotice from '../components/InsecureLanNotice.vue'
 
 const s = ref(null)                       // /assistant/settings view
 const form = ref({ provider: '', baseUrl: '', model: '', apiKey: '', agentId: '' })
@@ -360,11 +362,14 @@ function setForm(v) {
   form.value = { provider: v.provider, baseUrl: v.baseUrl, model: v.model, apiKey: '', agentId: v.agentId || '' }
 }
 const def = computed(() => (s.value?.defaults || {})[form.value.provider] || {})
+// Owner-level plain-HTTP LAN opt-in, read-only here (env/add-on option). False
+// when the field is absent (older backend, or a failed settings load).
+const allowInsecureLan = computed(() => !!s.value?.allowInsecureLan)
 const needsKey = computed(() => (s.value?.needsKey || {})[form.value.provider])
 const showKey = computed(() => ['ollama', 'openai', 'anthropic'].includes(form.value.provider))
 const canList = computed(() => (s.value?.canListModels || {})[form.value.provider])
 
-watch(() => form.value.provider, () => { models.value = []; modelsMsg.value = ''; if (canList.value) loadModels() })
+watch(() => form.value.provider, () => { models.value = []; modelsMsg.value = ''; testMsg.value = ''; if (canList.value) loadModels() })
 
 async function loadModels() {
   if (!canList.value) return
@@ -390,6 +395,29 @@ async function save() {
     setForm(s.value)
     saved.value = '✓ Saved — the chat assistant will use this.'
   } catch (e) { saved.value = '⚠️ ' + (e.message || 'save failed') } finally { saving.value = false }
+}
+
+// Test connection: verify the form's CURRENT values against the provider BEFORE
+// saving — a blank key field means "the saved key", exactly like Load models, so
+// the verdict probes what the model picker / chat would actually reach. The
+// verdict is inline state (green/red); ui.* carries the transient toast. The
+// api_key goes out in the request body only — it is never rendered or logged.
+const testing = ref(false)
+const testMsg = ref('')
+const testOk = ref(false)
+async function testConnection() {
+  testing.value = true; testOk.value = false; testMsg.value = 'Testing…'
+  try {
+    const body = { provider: form.value.provider, baseUrl: form.value.baseUrl }
+    if (form.value.apiKey) body.apiKey = form.value.apiKey
+    const m = verdictMessage(await api.post('/assistant/test', body))
+    testOk.value = m.ok
+    testMsg.value = m.text
+    if (m.ok) ui.success(m.text); else ui.error(m.text)
+  } catch (e) {
+    testMsg.value = '⚠️ ' + (e.message || 'test failed')
+    ui.error(testMsg.value)
+  } finally { testing.value = false }
 }
 
 async function resetSettings() {
@@ -419,6 +447,10 @@ async function resetSettings() {
         <span class="badge" :class="s.enabled ? 'fresh' : 'expired'">{{ s.enabled ? 'connected' : 'not configured' }}</span>
         <span v-if="s.enabled" class="chip">{{ s.tools ? 'full chat CRUD' : 'completion-only' }}</span>
       </div>
+
+      <!-- Shown whenever the owner opted into plain-HTTP LAN base URLs, whatever
+           the provider or saved URL is. -->
+      <InsecureLanNotice :allow-insecure-lan="allowInsecureLan" />
 
       <label class="row" style="gap:8px;align-items:center;margin-bottom:12px">
         <input type="checkbox" style="width:auto" :checked="chatStreamDefault" :disabled="chatSaving"
@@ -458,10 +490,14 @@ async function resetSettings() {
 
       <div class="row" style="justify-content:flex-end;align-items:center;gap:10px;margin-top:6px">
         <span v-if="saved" class="muted" style="font-size:.85rem">{{ saved }}</span>
+        <button v-if="form.provider && form.provider !== 'homeassistant'" class="secondary sm"
+          :disabled="testing" @click="testConnection">{{ testing ? 'Testing…' : 'Test connection' }}</button>
         <button v-if="s.source==='ui'" class="ghost sm" :disabled="saving" @click="resetSettings"
           title="Discard the value set here and use the add-on / env config">↩ Reset to add-on default</button>
         <button :disabled="saving" @click="save">{{ saving ? 'Saving…' : 'Save' }}</button>
       </div>
+      <p v-if="testMsg" :class="testing ? 'muted' : (testOk ? 'verdict-ok' : 'verdict-err')"
+        style="font-size:.85rem;margin:8px 0 0">{{ testMsg }}</p>
     </div>
     <div v-else class="muted">Loading…</div>
   </div>
@@ -635,4 +671,7 @@ async function resetSettings() {
   max-width: 520px;
 }
 .card label.field > span { color: var(--text); font-size: .84rem; }
+/* Test-connection verdict: green once the provider answered, red with the fix. */
+.verdict-ok { color: var(--success); }
+.verdict-err { color: var(--danger); }
 </style>

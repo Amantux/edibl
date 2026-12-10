@@ -2,7 +2,7 @@
 actions the MCP server exposes, available from a widget on every screen."""
 import json
 
-from flask import Blueprint, Response, jsonify, request, stream_with_context
+from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
 
 from ..auth import current_group, login_required, owner_required
 from ..extensions import db, limiter
@@ -69,7 +69,9 @@ def put_job_settings_endpoint():
         # makes the mistake visible while the user is looking at the field,
         # rather than days later in a failed job.
         if blk.get("baseUrl"):
-            ok, err = llm_url_ok(str(blk["baseUrl"]).strip())
+            ok, err = llm_url_ok(str(blk["baseUrl"]).strip(),
+                                 allow_insecure_lan=current_app.config.get(
+                                     "LLM_ALLOW_INSECURE_LAN", False))
             if not ok:
                 return jsonify({"error": f"{area}: {err}"}), 422
     set_job_settings(current_group().id, enrich=data.get("enrich"), organize=data.get("organize"))
@@ -97,7 +99,9 @@ def put_settings():
     if "provider" in data:
         kwargs["provider"] = str(data["provider"] or "")
     if "baseUrl" in data:
-        ok, err = _llm_url_ok(str(data["baseUrl"] or ""))
+        ok, err = _llm_url_ok(str(data["baseUrl"] or ""),
+                              allow_insecure_lan=current_app.config.get(
+                                  "LLM_ALLOW_INSECURE_LAN", False))
         if not ok:
             return jsonify({"error": err}), 422
         kwargs["base_url"] = str(data["baseUrl"] or "")
@@ -129,10 +133,31 @@ def list_models():
     provider = data.get("provider")
     if provider is not None and str(provider) not in assistant.PROVIDER_CHOICES:
         return jsonify({"error": "unknown provider"}), 422
-    ok, err = _llm_url_ok(data.get("baseUrl") or "")
+    ok, err = _llm_url_ok(data.get("baseUrl") or "",
+                          allow_insecure_lan=current_app.config.get(
+                              "LLM_ALLOW_INSECURE_LAN", False))
     if not ok:
         return jsonify({"error": err}), 422
     return jsonify(assistant.list_models(
+        provider=provider, base_url=data.get("baseUrl"), api_key=data.get("apiKey")))
+
+
+@bp.post("/assistant/test")
+@owner_required
+@limiter.limit("30/minute")
+def test_connection():
+    """Test-connection verdict for the Settings AI form: whether the provider is
+    configured, its base URL passes the SSRF guard, and it answers with its model
+    list — BEFORE anything is saved. Body: { provider?, baseUrl?, apiKey? }, the
+    same shape as /assistant/models. Returns {configured, guard_ok, guard_reason,
+    reachable, model_count, provider, hint}; the api_key never appears in the
+    result. Unlike /assistant/models this does NOT 422 on a bad base URL: the
+    verdict carries guard_ok/guard_reason so the UI can show what is wrong."""
+    data = request.get_json(silent=True) or {}
+    provider = data.get("provider")
+    if provider is not None and str(provider) not in assistant.PROVIDER_CHOICES:
+        return jsonify({"error": "unknown provider"}), 422
+    return jsonify(assistant.test_connection(
         provider=provider, base_url=data.get("baseUrl"), api_key=data.get("apiKey")))
 
 

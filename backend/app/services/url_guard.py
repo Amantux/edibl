@@ -6,55 +6,43 @@ to validate it, so a value set via env/add-on options reached httpx unchecked.
 This module is the single implementation both the save path (api/assistant.py)
 and the use path (services/assistant.py::_fetch_models) call.
 
-Blocks link-local (notably the cloud metadata endpoint 169.254.169.254 / fe80::)
-while still allowing loopback and private LAN, where a self-hosted Ollama
-legitimately runs.
-
-Outbound calls against such a URL go through :func:`guarded_request` /
-:func:`guarded_stream` / :func:`guarded_get`: the host is resolved once, the
-resolved addresses are checked against the same policy, the request is sent over a
-transport pinned to that address (no re-resolve at connect time), and redirects are
-followed manually — each ``Location`` is resolved and re-validated before anything is
-sent to it, and the loop is bounded. ``llm_url_ok`` remains the single policy gate.
+HTTPS is allowed anywhere; plain HTTP only on loopback, or — with the owner
+opt-in (LLM_ALLOW_INSECURE_LAN) — on the RFC1918 private LAN, where a
+self-hosted Ollama legitimately runs without a certificate. Link-local (notably
+the cloud metadata endpoint 169.254.169.254 / fe80::) is always refused, and
+the opt-in never relaxes it.
 """
 from __future__ import annotations
 
 import ipaddress
+import logging
 import socket
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlsplit, urlparse
 
-import httpx
+# The ranges the owner opt-in (LLM_ALLOW_INSECURE_LAN) admits for plain HTTP:
+# the RFC1918 private LAN set. Deliberately not ipaddress.is_private, which is
+# too broad (it also covers 100.64/10 carrier-grade NAT and friends).
+_PRIVATE_LAN = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
 
-MAX_REDIRECTS = 5
-_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-
-
-def _is_link_local(addr) -> bool:
-    """True when ``addr`` is link-local (the cloud metadata endpoint). An IPv4-mapped
-    IPv6 address (::ffff:169.254.169.254) connects to the real IPv4 on a dual-stack
-    host, so test the mapped v4, not the v6 wrapper."""
-    addr = addr.ipv4_mapped if addr.version == 6 and addr.ipv4_mapped is not None else addr
-    return addr.is_link_local
+_LOGGER = logging.getLogger(__name__)
 
 
-def _host_blocked(host) -> bool:
-    """True when any address ``host`` resolves to is link-local.
-
-    An unresolvable host is not blocked here — the real request fails on its own.
-    """
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except (OSError, UnicodeError):
-        return False
-    return any(_is_link_local(ipaddress.ip_address(info[4][0])) for info in infos)
-
-
-def llm_url_ok(url):
+def llm_url_ok(url, allow_insecure_lan=False):
     """Return (ok, error). Blank URL → ok (falls back to the configured default).
 
-    Checks the resolved address now; the guarded request path pins the resolved
-    address for the duration of the call (see :func:`guarded_request`), so the
-    check cannot be dodged by a re-resolve mid-flight.
+    Checks the resolved address now; it is not hardened against DNS-rebinding,
+    an acceptable residual for a semi-trusted owner configuring their own
+    endpoint.
+
+    Policy: https anywhere; plain HTTP only when every resolved address is
+    loopback, or — with *allow_insecure_lan*, the owner opt-in — when every
+    resolved address is in the RFC1918 private LAN. Link-local wins over
+    everything and is never relaxed, opt-in or not. A plain-HTTP refusal names
+    the opt-in, so the save-time 422 tells the owner what to flip.
     """
     if not url:
         return True, None
@@ -64,153 +52,110 @@ def llm_url_ok(url):
     host = parsed.hostname
     if not host:
         return False, "base URL has no host"
-    if _host_blocked(host):
-        return False, "base URL host is not allowed"
-    return True, None
-
-
-class _PinnedAddressTransport(httpx.BaseTransport):
-    """httpx transport that connects to ONE resolved address — never re-resolving.
-
-    The Host header / TLS SNI keep the original hostname (the headers travel with
-    the request untouched); only the socket destination is pinned to ``host``.
-    """
-
-    def __init__(self, host: str, verify: bool = True):
-        self._host = host
-        self._inner = httpx.HTTPTransport(verify=verify)
-
-    @property
-    def host(self) -> str:
-        return self._host
-
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
-        url = request.url.copy_with(host=self._host)
-        return self._inner.handle_request(
-            httpx.Request(request.method, url, headers=request.headers, stream=request.stream)
-        )
-
-
-def _pinned_address(url) -> str:
-    """The single address ``url`` will connect to: its first resolved, allowed one.
-
-    Resolved once per call; link-local (or worse) addresses are refused. An
-    unresolvable host is returned as-is so the real request fails naturally.
-    """
-    host = urlparse(url).hostname or ""
     try:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError):
-        return host
+        # Unresolvable / malformed host: let the real request fail rather than 500.
+        return True, None
+    addrs = []
     for info in infos:
         addr = ipaddress.ip_address(info[4][0])
+        # An IPv4-mapped IPv6 address (::ffff:169.254.169.254) connects to the real
+        # IPv4 on a dual-stack host, so test the mapped v4, not the v6 wrapper.
         if addr.version == 6 and addr.ipv4_mapped is not None:
             addr = addr.ipv4_mapped
-        if not addr.is_link_local:
-            return str(addr)
-    raise ValueError("refusing to reach that base URL: base URL host is not allowed")
-
-
-def _pinned_transport(url) -> httpx.BaseTransport:
-    """Transport for ``url``, connected to the address it was checked against."""
-    return _PinnedAddressTransport(_pinned_address(url))
-
-
-def _guarded_client(url, timeout=None, transport=None) -> httpx.Client:
-    """Fail-closed httpx client for ``url``: the resolved address is pinned (see
-    :func:`_pinned_transport`) and redirects are never auto-followed."""
-    return httpx.Client(
-        transport=transport if transport is not None else _pinned_transport(url),
-        follow_redirects=False,
-        timeout=timeout,
+        addrs.append(addr)
+    # Link-local first, never relaxed: cloud-metadata services answer on this
+    # range, and no owner opt-in may reach it.
+    for addr in addrs:
+        if addr.is_link_local:
+            return False, "base URL host is not allowed"
+    if parsed.scheme == "https":
+        return True, None
+    # Plain HTTP. Loopback is the single-box install; the opt-in admits the
+    # private LAN. Fail closed: one disallowed address refuses the whole URL,
+    # so a name resolving to both a LAN and a public address cannot smuggle
+    # traffic out.
+    if all(addr.is_loopback for addr in addrs):
+        return True, None
+    if allow_insecure_lan and all(
+            any(addr in net for net in _PRIVATE_LAN) for addr in addrs):
+        # Host only in the log line — never the path, query or userinfo.
+        _LOGGER.debug("plain-HTTP LLM base URL allowed on local network: %s", host)
+        return True, None
+    return False, (
+        "plain HTTP base URLs are only allowed on loopback/private LAN networks; "
+        "enable the owner option EDIBL_LLM_ALLOW_INSECURE_LAN (add-on option "
+        "llm_allow_insecure_lan) to allow plain HTTP on your local network"
     )
 
 
-def _send(client, method, url, headers, json, params):
-    """One request through ``client`` (the client is built with ``follow_redirects``
-    disabled; redirects are followed by hand in the guarded loops)."""
-    if method == "GET":
-        return client.get(url, headers=headers, params=params)
-    if method == "POST":
-        return client.post(url, headers=headers, json=json)
-    if method == "PUT":
-        return client.put(url, headers=headers, json=json)
-    return client.request(method, url, headers=headers, json=json, params=params)
+# --- Per-hop redirect policy -------------------------------------------------
+#
+# The base URL is validated at the point of USE (llm_url_ok above, plus
+# _assert_base_url_ok / _fetch_models in the assistant), but the outbound request
+# can be answered with a redirect that moves to another origin. The per-hop policy
+# lives here, next to the guard, so the redirect-following path re-validates every
+# resolved target and drops credentials on an origin change — no duplicated guard.
+
+_RE_CREDENTIAL_HEADERS = frozenset(
+    {"authorization", "cookie", "proxy-authorization"}
+)
+_API_KEY_SUFFIX = "api-key"
 
 
-def guarded_request(method, url, headers=None, json=None, params=None, timeout=None,
-                    transport=None) -> httpx.Response:
-    """Send one request against an owner-supplied LLM URL, following redirects manually.
+def _origin(url) -> tuple:
+    """(scheme, host, port) of a URL, with default ports normalised away."""
+    parts = urlsplit(str(url))
+    scheme = (parts.scheme or "").lower()
+    port = parts.port
+    if scheme == "http" and port == 80:
+        port = None
+    elif scheme == "https" and port == 443:
+        port = None
+    return (scheme, (parts.hostname or "").lower(), port)
 
-    Fail closed through :func:`llm_url_ok` (the single policy gate), then send with
-    ``follow_redirects`` disabled and follow 3xx responses by hand: the ``Location``
-    target is resolved and re-validated before anything is sent to it, and the loop
-    is bounded by :data:`MAX_REDIRECTS`.
+
+def same_origin(url_a, url_b) -> bool:
+    """True when two URLs share the same origin (scheme + host + port)."""
+    return _origin(url_a) == _origin(url_b)
+
+
+def is_credential_header(name) -> bool:
+    """True for Authorization / Cookie / Proxy-Authorization / X-Api-Key-style headers."""
+    key = (name or "").lower()
+    if key in _RE_CREDENTIAL_HEADERS:
+        return True
+    # X-Api-Key-style custom auth headers: `x-api-key`, `X-API-KEY`, `vendor-api-key`, ...
+    return key.endswith(_API_KEY_SUFFIX)
+
+
+def strip_credentials(request) -> None:
+    """Drop every credential-bearing header from an outbound hop, in place."""
+    for key in [k for k in list(request.headers) if is_credential_header(k)]:
+        del request.headers[key]
+
+
+def llm_hop_hook(base_url: str, allow_insecure_lan: bool = False):
+    """Build the httpx ``request`` event hook enforcing the redirect policy.
+
+    httpx emits this hook once per hop of a followed redirect chain — the initial
+    request, then each resolved redirect target — immediately before the transport
+    is contacted, so the target is re-validated here right before connecting and
+    credentials are dropped when the hop changes origin. Raise to fail closed; a
+    same-origin hop forwards its headers unchanged.
+
+    *allow_insecure_lan* is the owner opt-in the base URL was checked with; every
+    hop is held to the same policy, so an allowed plain-HTTP LAN base URL does
+    not have its own first hop refused.
     """
-    ok, err = llm_url_ok(url)
-    if not ok:
-        raise ValueError(f"refusing to reach that base URL: {err}")
 
-    with _guarded_client(url, timeout=timeout, transport=transport) as client:
-        current, method_, body_, params_, followed = url, method, json, params, 0
-        while True:
-            resp = _send(client, method_, current, headers, body_, params_)
-            if resp.status_code not in _REDIRECT_STATUSES:
-                return resp
-            if followed >= MAX_REDIRECTS:
-                raise ValueError(f"refusing to follow redirect from {current}: too many redirects")
-            location = resp.headers.get("location")
-            if not location:
-                raise ValueError(f"refusing to follow redirect from {current}: no Location")
-            target = urljoin(current, location)
-            ok_t, err_t = llm_url_ok(target)
-            if not ok_t:
-                raise ValueError(f"refusing to follow redirect to {target}: {err_t}")
-            followed += 1
-            current = target
-            # 301/302/303 answer to a new GET; 307/308 replay the method + body.
-            if resp.status_code in (301, 302, 303):
-                method_, body_, params_ = "GET", None, None
+    def _hook(request) -> None:
+        url = str(request.url)
+        ok, err = llm_url_ok(url, allow_insecure_lan=allow_insecure_lan)
+        if not ok:
+            raise ValueError(f"refusing to reach that base URL: {err}")
+        if not same_origin(url, base_url):
+            strip_credentials(request)
 
-
-def guarded_stream(method, url, headers=None, json=None, params=None, timeout=None,
-                   transport=None) -> httpx.Response:
-    """Streaming variant of :func:`guarded_request` — same fail-closed policy, pinned
-    address and manual redirect loop, but the response body is STREAMED (the chat SSE
-    path) instead of buffered. ``follow_redirects`` stays off; every ``Location`` is
-    resolved + re-validated before anything is sent to it, and the loop is bounded."""
-    ok, err = llm_url_ok(url)
-    if not ok:
-        raise ValueError(f"refusing to reach that base URL: {err}")
-
-    with _guarded_client(url, timeout=timeout, transport=transport) as client:
-        current, method_, body_, params_, followed = url, method, json, params, 0
-        while True:
-            resp = client.send(
-                client.build_request(method_, current, headers=headers, json=body_, params=params_),
-                stream=True,
-            )
-            status = resp.status_code
-            if status not in _REDIRECT_STATUSES:
-                return resp
-            location = resp.headers.get("location")
-            resp.close()
-            if followed >= MAX_REDIRECTS:
-                raise ValueError(f"refusing to follow redirect from {current}: too many redirects")
-            if not location:
-                raise ValueError(f"refusing to follow redirect from {current}: no Location")
-            target = urljoin(current, location)
-            ok_t, err_t = llm_url_ok(target)
-            if not ok_t:
-                raise ValueError(f"refusing to follow redirect to {target}: {err_t}")
-            followed += 1
-            current = target
-            # 301/302/303 answer to a new GET; 307/308 replay the method + body.
-            if status in (301, 302, 303):
-                method_, body_, params_ = "GET", None, None
-
-
-def guarded_get(url, headers=None, params=None, timeout=None, transport=None) -> httpx.Response:
-    """GET against an owner-supplied LLM URL, policy-guarded + manually redirected."""
-    return guarded_request("GET", url, headers=headers, params=params, timeout=timeout,
-                           transport=transport, json=None)
+    return _hook

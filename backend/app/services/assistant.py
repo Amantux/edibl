@@ -49,8 +49,6 @@ from ..services.inventory import (
     thaw_lot,
 )
 from .sanitize import safe_upstream_detail
-from .url_guard import (guarded_client, guarded_redirect_target, guarded_send,
-                       llm_url_ok, MAX_REDIRECTS)
 
 _LOGGER = logging.getLogger("edibl.assistant")
 
@@ -1144,24 +1142,50 @@ def _job_key(ov, c, provider):
     return ""
 
 
-def _assert_base_url_ok(cfg, base_url=None, refused="refusing to reach that base URL") -> None:
-    """SSRF guard at the point of USE for the LLM base URL — the single guarded
-    egress path for every outbound LLM call.
+def _assert_base_url_ok(cfg, base_url=None,
+                        refused="refusing to reach that base URL") -> None:
+    """SSRF guard at the point of USE for the LLM base URL.
 
     The decision itself lives in url_guard.llm_url_ok; this helper applies it and
     raises when the host is refused. llm_url_ok runs at save-time, in list_models
-    and in job opts — but the chat and completion paths built cfg via _cfg() (which
-    reads LLM_BASE_URL / add-on options directly) and posted to it with the API key
-    attached, never checking. An env/options link-local value therefore bypassed
-    every other guard. Runs on every outbound call. Empty base_url (the
-    homeassistant provider uses the Supervisor) is allowed by llm_url_ok.
+    and in job opts — but the chat and completion paths built cfg via _cfg()
+    (which reads LLM_BASE_URL / add-on options directly) and posted to it with
+    the API key attached, never checking. An env/options link-local value
+    therefore bypassed every other guard. Runs on every outbound call. Empty
+    base_url (the homeassistant provider uses the Supervisor) is allowed by
+    llm_url_ok.
 
     ``base_url`` overrides ``cfg["base_url"]`` (the async per-run AI server opt);
     ``refused`` names the refused target in the error, for that context.
     """
-    ok, err = llm_url_ok(base_url if base_url is not None else (cfg.get("base_url") or ""))
+    from .url_guard import llm_url_ok
+    url = base_url if base_url is not None else (cfg.get("base_url") or "")
+    ok, err = llm_url_ok(url,
+                         allow_insecure_lan=cfg.get("allow_insecure_lan", False))
     if not ok:
         raise ValueError(f"{refused}: {err}")
+
+
+def _llm_client(timeout, base_url, allow_insecure_lan=False):
+    """httpx client for the LLM endpoints, under the consolidated redirect policy.
+
+    Redirects are followed (a provider may answer with a 3xx to another path or
+    host), and the policy hook re-runs the URL guard + drops credential headers on
+    every hop — see app/services/url_guard.llm_hop_hook. The initial hop is the
+    configured base URL; each followed hop is re-validated against it. The owner
+    opt-in the base URL was checked with is carried through, so an allowed
+    plain-HTTP LAN base URL is not refused by its own hop check.
+    """
+    import httpx
+
+    from .url_guard import llm_hop_hook
+
+    return httpx.Client(
+        timeout=timeout,
+        follow_redirects=True,
+        event_hooks={"request": [llm_hop_hook(base_url,
+                                              allow_insecure_lan=allow_insecure_lan)]},
+    )
 
 
 def _cfg(gid=None):
@@ -1184,6 +1208,11 @@ def _cfg(gid=None):
         "agent_id": ov.get("llm_agent_id") or c.get("LLM_AGENT_ID") or "",
         "timeout": c.get("LLM_TIMEOUT", 60),
         "max_steps": c.get("LLM_MAX_STEPS", 6),
+        # Owner opt-in for plain-HTTP LAN base URLs. Carried on the cfg so every
+        # guard site (assert/job_cfg/_fetch_models) reads it the same way it
+        # reads the base URL — current_app.config works in worker threads too
+        # (app context, no request).
+        "allow_insecure_lan": c.get("LLM_ALLOW_INSECURE_LAN", False),
     }
 
 
@@ -1225,9 +1254,9 @@ def job_cfg(gid, kind, opts=None):
     # above. This is what lets the slow async work run on a local box while chat
     # stays on something faster.
     if base_url:
-        # Validated at the point of USE via the single guarded egress path: this
-        # can also arrive through per-run opts, which never pass the settings
-        # endpoint's guard.
+        # Validated at the point of USE: this can also arrive through per-run
+        # opts, which never pass the settings endpoint's guard. The owner
+        # opt-in comes from the chat cfg (_cfg()), not from the per-run opts.
         _assert_base_url_ok(cfg, base_url=base_url,
                             refused="the async AI server URL is not allowed")
         cfg["base_url"] = base_url
@@ -1287,6 +1316,10 @@ def settings_public():
     return {
         "provider": cfg["provider"] or "",
         "baseUrl": ov.get("llm_base_url", ""),
+        # Owner-level opt-in for plain-HTTP LAN base URLs (Data.vue's AI card
+        # shows it next to the base URL field). Not a UI-editable setting: it
+        # is an env/add-on option, read-only here.
+        "allowInsecureLan": bool(current_app.config.get("LLM_ALLOW_INSECURE_LAN", False)),
         "model": ov.get("llm_model", ""),
         # Show the effective agent id so an add-on/env value is visible in the UI
         # (not only a UI override) — the two config surfaces then agree.
@@ -1324,28 +1357,29 @@ def reset_settings(gid):
 
 def _fetch_models(cfg):
     """Query the provider for its available models. Best-effort; raises on error."""
-    # Validate at the point of USE, before any HTTP client exists, via the single
-    # guarded egress path: the /assistant settings endpoint guards what it saves,
-    # but a base URL supplied through the environment or the add-on options never
-    # passes through there. Non-public targets — loopback, private LAN, link-local,
-    # reserved, multicast — are refused; only globally-routable hosts are allowed.
+    p = cfg["provider"]
+    # Validate at the point of USE, before any HTTP client exists: the /assistant
+    # settings endpoint guards what it saves, but a base URL supplied through the
+    # environment or the add-on options never passes through there. HTTPS stays
+    # the secure default; loopback is the single-box install; a plain-HTTP
+    # private-LAN server (the common self-hosted Ollama case) needs the owner
+    # opt-in; link-local — the cloud metadata endpoint — is always refused.
     _assert_base_url_ok(cfg)
 
-    p = cfg["provider"]
-    with guarded_client(timeout=min(cfg["timeout"], 15)) as client:
+    with _llm_client(min(cfg["timeout"], 15), cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         if p == "ollama":
-            r = guarded_send(client, "get", cfg["base_url"] + "/api/tags",
-                            headers=_ollama_headers(cfg))
+            r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
             r.raise_for_status()
             return sorted(m["name"] for m in r.json().get("models", []) if m.get("name"))
         if p == "openai":
             h = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
-            r = guarded_send(client, "get", cfg["base_url"] + "/models", headers=h)
+            r = client.get(cfg["base_url"] + "/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
         if p == "anthropic":
             h = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
-            r = guarded_send(client, "get", cfg["base_url"] + "/v1/models", headers=h)
+            r = client.get(cfg["base_url"] + "/v1/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
     return []
@@ -1368,6 +1402,7 @@ def list_models(provider=None, base_url=None, api_key=None):
         "api_key": api_key or (saved["api_key"] if same
                                else _job_key(_llm_overrides(), current_app.config, provider)),
         "timeout": saved["timeout"],
+        "allow_insecure_lan": saved.get("allow_insecure_lan", False),
     }
     if provider == "homeassistant":
         return {"models": [], "provider": provider,
@@ -1452,76 +1487,62 @@ def run_chat_stream(gid, messages):
 def _stream_turn(client, url, headers, body, is_ollama):
     """Consume ONE streamed model turn. Yields ``{"type":"delta","text"}`` as text
     arrives; RETURNS ``(content, tool_calls, assistant_msg)`` where assistant_msg is
-    the message to append to the running conversation for the next round.
-
-    Redirects are followed hop by hop — each target re-validated through
-    url_guard.llm_url_ok — because the client never follows blindly
-    (``follow_redirects=False``) and a rebound-to-blocked host must abort the turn.
-    """
+    the message to append to the running conversation for the next round."""
     content = ""
-    followed = 0
-    while True:
-        with client.stream("POST", url, headers=headers, json=body) as r:
-            next_req = guarded_redirect_target(r)
-            if next_req is not None:
-                if followed >= MAX_REDIRECTS:
-                    raise ValueError("exceeded the maximum number of redirects")
-                followed += 1
-                url = str(next_req.url)
-                continue
-            r.raise_for_status()
-            if is_ollama:
-                tool_calls = []
-                for line in r.iter_lines():
-                    if not line:
-                        continue
-                    obj = json.loads(line)
-                    msg = obj.get("message") or {}
-                    piece = msg.get("content") or ""
-                    if piece:
-                        content += piece
-                        yield {"type": "delta", "text": piece}
-                    tool_calls.extend(msg.get("tool_calls") or [])
-                    if obj.get("done"):
-                        break
-                assistant_msg = {"role": "assistant", "content": content}
-                if tool_calls:
-                    assistant_msg["tool_calls"] = tool_calls
-                return content, tool_calls, assistant_msg
-            # OpenAI-compatible SSE: `data: {json}` lines, `data: [DONE]` terminates.
-            frags = {}
+    with client.stream("POST", url, headers=headers, json=body) as r:
+        r.raise_for_status()
+        if is_ollama:
+            tool_calls = []
             for line in r.iter_lines():
-                if not line or not line.startswith("data:"):
+                if not line:
                     continue
-                payload = line[len("data:"):].strip()
-                if payload == "[DONE]":
+                obj = json.loads(line)
+                msg = obj.get("message") or {}
+                piece = msg.get("content") or ""
+                if piece:
+                    content += piece
+                    yield {"type": "delta", "text": piece}
+                tool_calls.extend(msg.get("tool_calls") or [])
+                if obj.get("done"):
                     break
-                chunk = json.loads(payload)
-                choices = chunk.get("choices") or []
-                if not choices:
-                    continue
-                delta = choices[0].get("delta") or {}
-                if delta.get("content"):
-                    content += delta["content"]
-                    yield {"type": "delta", "text": delta["content"]}
-                for tc in delta.get("tool_calls") or []:
-                    slot = frags.setdefault(tc.get("index", 0), {"id": "", "name": "", "args": ""})
-                    if tc.get("id"):
-                        slot["id"] = tc["id"]
-                    fn = tc.get("function") or {}
-                    if fn.get("name"):
-                        slot["name"] = fn["name"]
-                    if fn.get("arguments"):
-                        slot["args"] += fn["arguments"]
-            tool_calls = [
-                {"id": frags[i]["id"] or f"call_{i}", "type": "function",
-                 "function": {"name": frags[i]["name"], "arguments": frags[i]["args"]}}
-                for i in sorted(frags)
-            ]
-            assistant_msg = {"role": "assistant", "content": content or None}
+            assistant_msg = {"role": "assistant", "content": content}
             if tool_calls:
                 assistant_msg["tool_calls"] = tool_calls
             return content, tool_calls, assistant_msg
+        # OpenAI-compatible SSE: `data: {json}` lines, `data: [DONE]` terminates.
+        frags = {}
+        for line in r.iter_lines():
+            if not line or not line.startswith("data:"):
+                continue
+            payload = line[len("data:"):].strip()
+            if payload == "[DONE]":
+                break
+            chunk = json.loads(payload)
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            if delta.get("content"):
+                content += delta["content"]
+                yield {"type": "delta", "text": delta["content"]}
+            for tc in delta.get("tool_calls") or []:
+                slot = frags.setdefault(tc.get("index", 0), {"id": "", "name": "", "args": ""})
+                if tc.get("id"):
+                    slot["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    slot["name"] = fn["name"]
+                if fn.get("arguments"):
+                    slot["args"] += fn["arguments"]
+        tool_calls = [
+            {"id": frags[i]["id"] or f"call_{i}", "type": "function",
+             "function": {"name": frags[i]["name"], "arguments": frags[i]["args"]}}
+            for i in sorted(frags)
+        ]
+        assistant_msg = {"role": "assistant", "content": content or None}
+        if tool_calls:
+            assistant_msg["tool_calls"] = tool_calls
+        return content, tool_calls, assistant_msg
 
 
 def _stream_openai_style(gid, user_messages, cfg, actions):
@@ -1536,7 +1557,8 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with guarded_client(timeout=cfg["timeout"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools(), "stream": True}
@@ -1566,10 +1588,10 @@ def _complete(cfg, system, user):
     """Return the model's text for one system+user prompt (no tool calling)."""
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
     provider = cfg["provider"]
-    with guarded_client(timeout=cfg["timeout"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         if provider == "ollama":
-            r = guarded_send(client, "post", cfg["base_url"] + "/api/chat",
-                            headers=_ollama_headers(cfg), json={
+            r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]})
@@ -1577,7 +1599,7 @@ def _complete(cfg, system, user):
             return r.json()["message"].get("content", "")
         if provider == "openai":
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
-            r = guarded_send(client, "post", cfg["base_url"] + "/chat/completions", headers=headers, json={
+            r = client.post(cfg["base_url"] + "/chat/completions", headers=headers, json={
                 "model": cfg["model"],
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]})
@@ -1585,7 +1607,7 @@ def _complete(cfg, system, user):
             return r.json()["choices"][0]["message"].get("content", "") or ""
         if provider == "anthropic":
             headers = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
-            r = guarded_send(client, "post", cfg["base_url"] + "/v1/messages", headers=headers, json={
+            r = client.post(cfg["base_url"] + "/v1/messages", headers=headers, json={
                 "model": cfg["model"], "max_tokens": 2048, "system": system,
                 "messages": [{"role": "user", "content": user}]})
             r.raise_for_status()
@@ -1596,8 +1618,8 @@ def _complete(cfg, system, user):
             body = {"text": f"{system}\n\n{user}", "language": "en"}
             if cfg.get("agent_id"):  # target a specific HA conversation agent
                 body["agent_id"] = cfg["agent_id"]
-            r = guarded_send(client, "post", cfg["base_url"] + "/api/conversation/process",
-                            headers=headers, json=body)
+            r = client.post(cfg["base_url"] + "/api/conversation/process", headers=headers,
+                            json=body)
             r.raise_for_status()
             data = r.json()
             return (((data.get("response") or {}).get("speech") or {})
@@ -1695,10 +1717,10 @@ def _complete_vision(cfg, system, user, image_b64, media_type):
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
 
     provider = cfg["provider"]
-    with guarded_client(timeout=cfg["timeout"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         if provider == "ollama":
-            r = guarded_send(client, "post", cfg["base_url"] + "/api/chat",
-                            headers=_ollama_headers(cfg), json={
+            r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user, "images": [image_b64]}]})
@@ -1707,7 +1729,7 @@ def _complete_vision(cfg, system, user, image_b64, media_type):
         if provider == "openai":
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
             data_url = f"data:{media_type};base64,{image_b64}"
-            r = guarded_send(client, "post", cfg["base_url"] + "/chat/completions", headers=headers, json={
+            r = client.post(cfg["base_url"] + "/chat/completions", headers=headers, json={
                 "model": cfg["model"],
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": [
@@ -1717,7 +1739,7 @@ def _complete_vision(cfg, system, user, image_b64, media_type):
             return r.json()["choices"][0]["message"].get("content", "") or ""
         if provider == "anthropic":
             headers = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
-            r = guarded_send(client, "post", cfg["base_url"] + "/v1/messages", headers=headers, json={
+            r = client.post(cfg["base_url"] + "/v1/messages", headers=headers, json={
                 "model": cfg["model"], "max_tokens": 2048, "system": system,
                 "messages": [{"role": "user", "content": [
                     {"type": "image", "source": {"type": "base64",
@@ -1925,13 +1947,14 @@ def _loop_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with guarded_client(timeout=cfg["timeout"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools()}
             if is_ollama:
                 body["stream"] = False
-            r = guarded_send(client, "post", url, headers=headers, json=body)
+            r = client.post(url, headers=headers, json=body)
             r.raise_for_status()
             data = r.json()
             msg = (data["message"] if is_ollama
@@ -1968,12 +1991,13 @@ def _loop_anthropic(gid, user_messages, cfg, actions):
                "anthropic-version": "2023-06-01"}
     url = cfg["base_url"] + "/v1/messages"
 
-    with guarded_client(timeout=cfg["timeout"]) as client:
+    with _llm_client(cfg["timeout"], cfg["base_url"],
+                     cfg.get("allow_insecure_lan", False)) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "max_tokens": 1024,
                     "system": _system_prompt(), "tools": _anthropic_tools(),
                     "messages": convo}
-            r = guarded_send(client, "post", url, headers=headers, json=body)
+            r = client.post(url, headers=headers, json=body)
             r.raise_for_status()
             data = r.json()
             blocks = data.get("content", [])

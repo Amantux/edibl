@@ -6,27 +6,43 @@ to validate it, so a value set via env/add-on options reached httpx unchecked.
 This module is the single implementation both the save path (api/assistant.py)
 and the use path (services/assistant.py::_fetch_models) call.
 
-Blocks non-public addresses — link-local (notably the cloud metadata endpoint
-169.254.169.254 / fe80::), loopback, private LAN, reserved, and multicast — while
-still allowing globally-routable hosts, which is what a hosted endpoint uses.
+HTTPS is allowed anywhere; plain HTTP only on loopback, or — with the owner
+opt-in (LLM_ALLOW_INSECURE_LAN) — on the RFC1918 private LAN, where a
+self-hosted Ollama legitimately runs without a certificate. Link-local (notably
+the cloud metadata endpoint 169.254.169.254 / fe80::) is always refused, and
+the opt-in never relaxes it.
 """
 from __future__ import annotations
 
 import ipaddress
+import logging
 import socket
-from urllib.parse import urlparse
+from urllib.parse import urlsplit, urlparse
+
+# The ranges the owner opt-in (LLM_ALLOW_INSECURE_LAN) admits for plain HTTP:
+# the RFC1918 private LAN set. Deliberately not ipaddress.is_private, which is
+# too broad (it also covers 100.64/10 carrier-grade NAT and friends).
+_PRIVATE_LAN = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+
+_LOGGER = logging.getLogger(__name__)
 
 
-def llm_url_ok(url):
+def llm_url_ok(url, allow_insecure_lan=False):
     """Return (ok, error). Blank URL → ok (falls back to the configured default).
 
     Checks the resolved address now; it is not hardened against DNS-rebinding,
     an acceptable residual for a semi-trusted owner configuring their own
     endpoint.
 
-    Fails closed: a host that cannot be resolved (or is malformed) is refused
-    rather than allowed through, so an unresolvable endpoint never reaches a
-    real request.
+    Policy: https anywhere; plain HTTP only when every resolved address is
+    loopback, or — with *allow_insecure_lan*, the owner opt-in — when every
+    resolved address is in the RFC1918 private LAN. Link-local wins over
+    everything and is never relaxed, opt-in or not. A plain-HTTP refusal names
+    the opt-in, so the save-time 422 tells the owner what to flip.
     """
     if not url:
         return True, None
@@ -39,85 +55,107 @@ def llm_url_ok(url):
     try:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError):
-        # Unresolvable / malformed host: refuse (fail closed).
-        return False, "base URL host could not be resolved"
+        # Unresolvable / malformed host: let the real request fail rather than 500.
+        return True, None
+    addrs = []
     for info in infos:
         addr = ipaddress.ip_address(info[4][0])
         # An IPv4-mapped IPv6 address (::ffff:169.254.169.254) connects to the real
         # IPv4 on a dual-stack host, so test the mapped v4, not the v6 wrapper.
         if addr.version == 6 and addr.ipv4_mapped is not None:
             addr = addr.ipv4_mapped
-        if (addr.is_private or addr.is_loopback or addr.is_link_local
-                or addr.is_reserved or addr.is_multicast):
-            # Non-public address: private LAN, loopback, link-local (the cloud
-            # metadata endpoint), reserved, or multicast — never an outbound target.
+        addrs.append(addr)
+    # Link-local first, never relaxed: cloud-metadata services answer on this
+    # range, and no owner opt-in may reach it.
+    for addr in addrs:
+        if addr.is_link_local:
             return False, "base URL host is not allowed"
-    return True, None
+    if parsed.scheme == "https":
+        return True, None
+    # Plain HTTP. Loopback is the single-box install; the opt-in admits the
+    # private LAN. Fail closed: one disallowed address refuses the whole URL,
+    # so a name resolving to both a LAN and a public address cannot smuggle
+    # traffic out.
+    if all(addr.is_loopback for addr in addrs):
+        return True, None
+    if allow_insecure_lan and all(
+            any(addr in net for net in _PRIVATE_LAN) for addr in addrs):
+        # Host only in the log line — never the path, query or userinfo.
+        _LOGGER.debug("plain-HTTP LLM base URL allowed on local network: %s", host)
+        return True, None
+    return False, (
+        "plain HTTP base URLs are only allowed on loopback/private LAN networks; "
+        "enable the owner option EDIBL_LLM_ALLOW_INSECURE_LAN (add-on option "
+        "llm_allow_insecure_lan) to allow plain HTTP on your local network"
+    )
 
 
-# A redirect chain longer than this is treated as abusive rather than followed
-# hop by hop (the ceiling a normally-following client would impose).
-MAX_REDIRECTS = 10
+# --- Per-hop redirect policy -------------------------------------------------
+#
+# The base URL is validated at the point of USE (llm_url_ok above, plus
+# _assert_base_url_ok / _fetch_models in the assistant), but the outbound request
+# can be answered with a redirect that moves to another origin. The per-hop policy
+# lives here, next to the guard, so the redirect-following path re-validates every
+# resolved target and drops credentials on an origin change — no duplicated guard.
+
+_RE_CREDENTIAL_HEADERS = frozenset(
+    {"authorization", "cookie", "proxy-authorization"}
+)
+_API_KEY_SUFFIX = "api-key"
 
 
-def guarded_client(base_url=None, headers=None, timeout=30.0):
-    """The one outbound HTTP client for Edibl's owner-configured LLM / sibling
-    endpoints.
+def _origin(url) -> tuple:
+    """(scheme, host, port) of a URL, with default ports normalised away."""
+    parts = urlsplit(str(url))
+    scheme = (parts.scheme or "").lower()
+    port = parts.port
+    if scheme == "http" and port == 80:
+        port = None
+    elif scheme == "https" and port == 443:
+        port = None
+    return (scheme, (parts.hostname or "").lower(), port)
 
-    Built with ``follow_redirects=False`` so a redirect answer is surfaced — httpx
-    then records the intended follow-up request on the response
-    (``response.next_request``) instead of chasing it blindly. The follow-up hop is
-    re-validated through :func:`llm_url_ok` by :func:`guarded_send` before it is sent;
-    an unresolvable or rebound-to-blocked host aborts the request (fail closed).
+
+def same_origin(url_a, url_b) -> bool:
+    """True when two URLs share the same origin (scheme + host + port)."""
+    return _origin(url_a) == _origin(url_b)
+
+
+def is_credential_header(name) -> bool:
+    """True for Authorization / Cookie / Proxy-Authorization / X-Api-Key-style headers."""
+    key = (name or "").lower()
+    if key in _RE_CREDENTIAL_HEADERS:
+        return True
+    # X-Api-Key-style custom auth headers: `x-api-key`, `X-API-KEY`, `vendor-api-key`, ...
+    return key.endswith(_API_KEY_SUFFIX)
+
+
+def strip_credentials(request) -> None:
+    """Drop every credential-bearing header from an outbound hop, in place."""
+    for key in [k for k in list(request.headers) if is_credential_header(k)]:
+        del request.headers[key]
+
+
+def llm_hop_hook(base_url: str, allow_insecure_lan: bool = False):
+    """Build the httpx ``request`` event hook enforcing the redirect policy.
+
+    httpx emits this hook once per hop of a followed redirect chain — the initial
+    request, then each resolved redirect target — immediately before the transport
+    is contacted, so the target is re-validated here right before connecting and
+    credentials are dropped when the hop changes origin. Raise to fail closed; a
+    same-origin hop forwards its headers unchanged.
+
+    *allow_insecure_lan* is the owner opt-in the base URL was checked with; every
+    hop is held to the same policy, so an allowed plain-HTTP LAN base URL does
+    not have its own first hop refused.
     """
-    import httpx
-    return httpx.Client(base_url=base_url, headers=headers, timeout=timeout,
-                       follow_redirects=False)
 
+    def _hook(request) -> None:
+        url = str(request.url)
+        ok, err = llm_url_ok(url, allow_insecure_lan=allow_insecure_lan)
+        if not ok:
+            raise ValueError(f"refusing to reach that base URL: {err}")
+        if not same_origin(url, base_url):
+            strip_credentials(request)
 
-def guarded_redirect_target(response):
-    """The follow-up request httpx prepared for a redirect answer, or ``None``.
-
-    Only meaningful for a client built with ``follow_redirects=False``: httpx stops at
-    the first redirect answer and attaches the intended next request to it instead of
-    following. ``None`` for a non-redirect answer (or a response that carries no
-    follow-up, e.g. a stub in tests).
-
-    The follow-up target is re-validated through :func:`llm_url_ok` before it is
-    returned, so a rebound-to-blocked host raises here instead of being followed —
-    the egress fails closed rather than chasing blindly.
-    """
-    next_req = getattr(response, "next_request", None)
-    if next_req is None:
-        return None
-    target = str(next_req.url)
-    ok, err = llm_url_ok(target)
-    if not ok:
-        raise ValueError(f"refusing to follow redirect to {target}: {err}")
-    return next_req
-
-
-def guarded_send(client, method, url, headers=None, json=None, params=None):
-    """Send one outbound LLM/sibling request, following redirects hop by hop.
-
-    The client must come from :func:`guarded_client` (``follow_redirects=False``).
-    Before ANY follow-up is sent, the redirect target is re-validated through
-    :func:`llm_url_ok` — an unresolvable or rebound-to-blocked host raises, so the
-    request fails closed instead of being followed.
-    """
-    if method == "get":
-        response = client.get(url, headers=headers, params=params)
-    elif method == "post":
-        response = client.post(url, headers=headers, json=json)
-    else:
-        response = client.request(method, url, json=json, headers=headers)
-
-    followed = 0
-    while True:
-        next_req = guarded_redirect_target(response)
-        if next_req is None:
-            return response
-        if followed >= MAX_REDIRECTS:
-            raise ValueError("exceeded the maximum number of redirects")
-        followed += 1
-        response = client.send(next_req)
+    return _hook

@@ -1,36 +1,32 @@
 """Adversarial SSRF tests for the LLM base-URL guard (url_guard).
 
-Where test_chat_ssrf.py / test_security_hardening.py pin the regression fixes,
-this module probes the guard the way an attacker would: scheme escapes (file://,
-ftp://, empty scheme), the blank-URL fallback, every blocked IP-literal address
-class, and the fail-closed branches (unresolvable host, redirect rebound to a
-blocked address).
+Where test_chat_ssrf.py / test_security_hardening.py pin the regression fixes and
+test_url_guard_lan.py pins the plain-HTTP LAN opt-in, this module probes the
+guard the way an attacker would: scheme escapes (file://, ftp://, empty scheme),
+the blank-URL fallback, the unspecified address, and the guard's placement
+before any client is built.
 
-The guard resolves through socket.getaddrinfo, so the rebinding cases mock it
-and no test here needs real DNS.
+The policy under test is the shipped one: https anywhere; plain HTTP only on
+loopback, or on the RFC1918 private LAN with the owner opt-in
+(LLM_ALLOW_INSECURE_LAN); link-local — the cloud metadata endpoint — always
+refused. An IPv4-mapped IPv6 address is unwrapped and judged as the IPv4 it
+connects to, so ::ffff:127.0.0.1 is the loopback it actually reaches.
+
+The guard resolves through socket.getaddrinfo; every case here uses an IP
+literal, so no test needs real DNS.
 """
-import socket
-from types import SimpleNamespace
-
 import httpx
 import pytest
 
 from app.services import assistant
-from app.services.url_guard import llm_url_ok, guarded_redirect_target, guarded_send
-
-
-def _redirect_response(target):
-    """A response httpx would answer with a redirect to ``target``. The guarded
-    client is built with ``follow_redirects=False``, so the intended follow-up
-    rides along as ``response.next_request`` instead of being chased."""
-    return SimpleNamespace(next_request=httpx.Request("POST", target))
+from app.services.url_guard import llm_url_ok
 
 
 # --- Scheme escape -----------------------------------------------------------
 
 
 @pytest.mark.parametrize("bad", [
-    "file:///etc/passwd",                    # file:// reads/writes the host filesystem
+    "file:///etc/passwd",                    # file:// reads the host filesystem
     "file://127.0.0.1/etc/passwd",
     "ftp://example.com/x",                  # ftp:// is not an LLM endpoint scheme
     "gopher://example.com/x",
@@ -45,8 +41,8 @@ def test_llm_url_ok_refuses_a_disallowed_scheme(bad):
 
 
 def test_complete_refuses_a_file_scheme_base_url_before_any_client_is_built(monkeypatch):
-    # run_chat / _complete swallow provider errors into friendly text, so the
-    # guarantee is asserted on "no client was built", not on the reply.
+    # _complete swallows nothing, but the guarantee asserted here is the stronger
+    # one: the guard runs BEFORE a client exists, so no transport is ever built.
     opened = {"n": 0}
 
     def spy(*a, **k):
@@ -81,36 +77,42 @@ def test_assert_base_url_ok_accepts_a_blank_base_url():
 # --- IP literals ------------------------------------------------------------
 
 
-BLOCKED_IP_LITERALS = [
-    "http://127.0.0.1:11434",                     # IPv4 loopback
-    "http://0.0.0.0:11434",                       # unspecified address
-    "http://10.0.0.5:8099",                       # private LAN, 10/8
-    "http://172.16.0.9:8099",                    # private LAN, 172.16/12
+@pytest.mark.parametrize("url", [
     "http://169.254.169.254/latest/meta-data/",  # link-local / cloud metadata
-    "http://[::1]:11434/api/chat",                # IPv6 loopback
-    "http://[::ffff:127.0.0.1]:11434/api/chat", # IPv4-mapped IPv6 loopback
-    "http://[fe80::1]/x",                         # IPv6 link-local
-]
+    "http://[::ffff:169.254.169.254]/",          # the same address, mapped spelling
+    "http://[fe80::1]/x",                        # IPv6 link-local
+])
+@pytest.mark.parametrize("opt_in", (False, True))
+def test_llm_url_ok_never_allows_link_local(url, opt_in):
+    """The metadata range is refused with the opt-in off AND on — no owner option
+    may reach it."""
+    ok, err = llm_url_ok(url, allow_insecure_lan=opt_in)
+    assert not ok, f"{url} must be refused with allow_insecure_lan={opt_in}"
+    assert err == "base URL host is not allowed"
 
-PUBLIC_IP_LITERALS = [
-    "http://8.8.8.8:8080/x",
-    "https://1.1.1.1/v1",
-]
 
-
-@pytest.mark.parametrize("url", BLOCKED_IP_LITERALS)
-def test_llm_url_ok_refuses_blocked_ip_literals(url):
+@pytest.mark.parametrize("url", [
+    "http://0.0.0.0:11434",     # unspecified address — not loopback, not dialable
+    "http://8.8.8.8:8080/x",     # plain HTTP to a public host is refused too
+])
+def test_llm_url_ok_refuses_plain_http_off_the_permitted_networks(url):
     ok, err = llm_url_ok(url)
-    assert not ok, f"{url} must be refused, got ok={ok} err={err}"
+    assert not ok
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in err
 
 
-@pytest.mark.parametrize("url", PUBLIC_IP_LITERALS)
-def test_llm_url_ok_allows_public_ip_literals(url):
-    ok, err = llm_url_ok(url)
-    assert ok, err
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:11434",                    # IPv4 loopback
+    "http://[::1]:11434/api/chat",               # IPv6 loopback
+    "http://[::ffff:127.0.0.1]:11434/api/chat",  # IPv4-mapped loopback → loopback
+])
+def test_llm_url_ok_allows_loopback_in_every_spelling(url):
+    """Mapped spellings must be judged as the address they connect to, or a
+    blocked target could be smuggled through the wrapper."""
+    assert llm_url_ok(url) == (True, None)
 
 
-def test_complete_refuses_an_ipv4_mapped_loopback_base_url(monkeypatch):
+def test_complete_refuses_a_mapped_link_local_base_url(monkeypatch):
     opened = {"n": 0}
 
     def spy(*a, **k):
@@ -118,94 +120,33 @@ def test_complete_refuses_an_ipv4_mapped_loopback_base_url(monkeypatch):
         raise AssertionError("client opened for a blocked URL")
 
     monkeypatch.setattr(httpx, "Client", spy)
-    cfg = {"provider": "ollama", "base_url": "http://[::ffff:127.0.0.1]:11434",
+    cfg = {"provider": "ollama", "base_url": "http://[::ffff:169.254.169.254]:11434",
            "api_key": "k", "model": "x", "timeout": 5}
     with pytest.raises(ValueError):
         assistant._complete(cfg, "sys", "user")
-    assert opened["n"] == 0, "the guard must refuse the IPv4-mapped loopback before any client is built"
+    assert opened["n"] == 0, "the guard must refuse the IPv4-mapped target before any client is built"
 
 
-# --- Fail closed: unresolvable / rebound hosts ------------------------------
+# --- Rebinding at the redirect hop -----------------------------------------
 
 
-def test_llm_url_ok_fails_closed_on_an_unresolvable_host(monkeypatch):
-    def boom(*a, **k):
-        raise OSError("name resolution failed")
+def test_a_redirect_to_link_local_aborts_the_completion(monkeypatch):
+    """The follow-up of a redirect is re-validated before it is sent: a 302 aimed
+    at the metadata endpoint raises instead of being followed."""
+    hops = []
 
-    monkeypatch.setattr(socket, "getaddrinfo", boom)
-    ok, err = llm_url_ok("http://no-such-host.invalid")
-    assert not ok
-    assert "could not be resolved" in err
+    def handler(request):
+        hops.append(str(request.url))
+        return httpx.Response(302, headers={
+            "Location": "http://169.254.169.254/latest/meta-data/"})
 
-
-def test_llm_url_ok_fails_closed_when_resolution_rebinds_to_a_private_ip(monkeypatch):
-    """A host that resolves to a private address (DNS rebinding) must be refused."""
-
-    def fake(*a, **k):
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.9", 0))]
-
-    monkeypatch.setattr(socket, "getaddrinfo", fake)
-    ok, err = llm_url_ok("http://llm.internal.example")
-    assert not ok, f"rebinding to a private IP must fail closed, got ok={ok} err={err}"
-
-
-# --- Fail closed: redirects rebound to a blocked address ---------------------
-
-
-def test_guarded_redirect_target_refuses_a_redirect_to_a_blocked_address():
-    with pytest.raises(ValueError, match="refusing to follow redirect"):
-        guarded_redirect_target(_redirect_response("http://10.0.0.9:11434/api/chat"))
-
-
-def test_guarded_send_aborts_a_follow_up_to_a_blocked_redirect_target():
-    class _Client:
-        def __init__(self):
-            self.sent = []
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, url, headers=None, json=None):
-            return _redirect_response("http://169.254.169.254/latest/meta-data/")
-
-        def send(self, req, **k):
-            self.sent.append(str(req.url))
-            raise AssertionError("must not follow a redirect to a blocked host")
-
-    client = _Client()
-    with pytest.raises(ValueError, match="refusing to follow redirect"):
-        guarded_send(client, "post", "https://api.openai.com/v1/chat/completions", json={})
-    assert client.sent == []
-
-
-def test_complete_refuses_a_redirect_to_a_private_ip_literal(monkeypatch):
-    """Fail closed: a redirect whose target is a private-LAN IP must abort the
-    completion — the follow-up is never sent."""
-
-    class _Client:
-        def __init__(self):
-            self.sent = []
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, url, headers=None, json=None):
-            return _redirect_response("http://10.0.0.9:11434/api/chat")
-
-        def send(self, req, **k):
-            self.sent.append(str(req.url))
-            raise AssertionError("must not follow a redirect to a blocked host")
-
-    client = _Client()
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: client)
+    real_client = httpx.Client
+    monkeypatch.setattr(httpx, "Client",
+                        lambda *a, **k: real_client(*a, transport=httpx.MockTransport(handler), **k))
     cfg = {"provider": "openai", "base_url": "https://api.openai.com/v1",
            "api_key": "k", "model": "x", "timeout": 5}
-    with pytest.raises(ValueError, match="refusing to follow redirect"):
+
+    with pytest.raises(ValueError, match="refusing to reach"):
         assistant._complete(cfg, "sys", "user")
-    assert client.sent == [], "the follow-up of a blocked redirect must not be sent"
+    assert hops == ["https://api.openai.com/v1/chat/completions"], (
+        "the redirect target must never be dialed")

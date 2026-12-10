@@ -2,19 +2,15 @@
 
 llm_url_ok ran at save-time, in list_models, and in job opts — but NOT in the
 run_chat / _complete path, so an env/add-on-options base_url reached the actual
-LLM request with the API key attached. A non-public target — link-local,
-loopback, or private LAN — must be refused before any outbound request.
+LLM request with the API key attached. A link-local target must be refused
+before any outbound request.
 """
-import httpx
-import pytest
-from types import SimpleNamespace
-
 from app.services import assistant
 
 
-def _cfg_base_url(monkeypatch, base_url, provider="ollama"):
+def _cfg_linklocal(monkeypatch):
     monkeypatch.setattr(assistant, "_cfg", lambda gid=None: {
-        "provider": provider, "base_url": base_url,
+        "provider": "ollama", "base_url": "http://169.254.169.254",
         "api_key": "secret", "model": "x", "agent_id": "",
         "timeout": 5, "max_steps": 3,
     })
@@ -32,13 +28,14 @@ def test_run_chat_refuses_a_link_local_base_url(monkeypatch):
         raise AssertionError("client opened for blocked URL")
 
     monkeypatch.setattr(httpx, "Client", spy)
-    _cfg_base_url(monkeypatch, "http://169.254.169.254")
+    _cfg_linklocal(monkeypatch)
 
     assistant.run_chat("g", [{"role": "user", "content": "hi"}])
     assert opened["n"] == 0, "run_chat reached the network for a blocked base URL"
 
 
 def test_complete_refuses_a_link_local_base_url(monkeypatch):
+    import pytest
     import httpx
     monkeypatch.setattr(httpx, "Client",
                         lambda *a, **k: (_ for _ in ()).throw(
@@ -49,171 +46,175 @@ def test_complete_refuses_a_link_local_base_url(monkeypatch):
         assistant._complete(cfg, "sys", "user")
 
 
-def test_a_private_lan_base_url_is_refused(monkeypatch):
-    """The widened guard refuses private LAN too — only globally-routable hosts
-    pass, so a self-hosted LAN LLM endpoint is no longer reachable through Edibl."""
+def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
+    """The guard must not break a self-hosted LAN LLM — the whole point — but
+    plain HTTP on the LAN now requires the owner opt-in (LLM_ALLOW_INSECURE_LAN).
+    Flag-off refusal is pinned in test_url_guard_lan.py."""
     import httpx
-    opened = {"n": 0}
-
-    def spy(*a, **k):
-        opened["n"] += 1
-        raise AssertionError("client opened for blocked URL")
-
-    monkeypatch.setattr(httpx, "Client", spy)
-    cfg = {"provider": "ollama", "base_url": "http://192.168.1.5:11434",
-           "api_key": "k", "model": "x", "timeout": 5}
-    with pytest.raises(ValueError):
-        assistant._complete(cfg, "sys", "user")
-    assert opened["n"] == 0, "the guard must refuse a private-LAN base URL before any client is built"
-
-
-def test_a_loopback_base_url_is_refused(monkeypatch):
-    """Loopback (127.0.0.8 and the IPv6 loopback) is non-public under the widened
-    guard — refused at the point of use, before any client is built."""
-    import httpx
-    opened = {"n": 0}
-
-    def spy(*a, **k):
-        opened["n"] += 1
-        raise AssertionError("client opened for blocked URL")
-
-    monkeypatch.setattr(httpx, "Client", spy)
-    cfg = {"provider": "ollama", "base_url": "http://127.0.0.1:11434",
-           "api_key": "k", "model": "x", "timeout": 5}
-    with pytest.raises(ValueError):
-        assistant._complete(cfg, "sys", "user")
-    assert opened["n"] == 0, "the guard must refuse a loopback base URL before any client is built"
-
-
-def test_an_unresolvable_base_url_fails_closed(monkeypatch):
-    """Fail closed: a host that cannot be resolved is refused, never allowed
-    through to a real request."""
-    import httpx
-    opened = {"n": 0}
-
-    def spy(*a, **k):
-        opened["n"] += 1
-        raise AssertionError("client opened for blocked URL")
-
-    monkeypatch.setattr(httpx, "Client", spy)
-    cfg = {"provider": "ollama", "base_url": "http://no-such-host.invalid",
-           "api_key": "k", "model": "x", "timeout": 5}
-    with pytest.raises(ValueError):
-        assistant._complete(cfg, "sys", "user")
-    assert opened["n"] == 0, "the guard must fail closed on an unresolvable base URL"
-
-
-def _redirect_response(target):
-    """A response httpx would answer with a redirect to ``target``. The guarded
-    client is built with ``follow_redirects=False``, so the intended follow-up
-    rides along as ``response.next_request`` instead of being chased."""
-    return SimpleNamespace(next_request=httpx.Request("POST", target))
-
-
-def test_complete_refuses_a_redirect_to_the_cloud_metadata_host(monkeypatch):
-    """Fail closed: a mocked redirect whose target is the cloud metadata endpoint
-    must abort the completion — the follow-up is never sent."""
-    import httpx
-
-    class _Client:
-        def __init__(self):
-            self.sent = []
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, url, headers=None, json=None):
-            return _redirect_response("http://169.254.169.254/latest/meta-data/")
-
-        def send(self, req, **k):
-            self.sent.append(str(req.url))
-            raise AssertionError("must not follow a redirect to a blocked host")
-
-    client = _Client()
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: client)
-    cfg = {"provider": "openai", "base_url": "https://api.openai.com/v1",
-           "api_key": "k", "model": "x", "timeout": 5}
-    with pytest.raises(ValueError, match="refusing to follow redirect"):
-        assistant._complete(cfg, "sys", "user")
-    assert client.sent == [], "the follow-up of a blocked redirect must not be sent"
-
-
-def test_complete_follows_a_redirect_to_an_allowed_host(monkeypatch):
-    """Positive control: an allowed redirect target IS followed, so the guard
-    blocks only what it must (and re-validates each hop)."""
-    import httpx
+    called = {}
 
     class _Resp:
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            return {"choices": [{"message": {"content": "ok"}}]}
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"message": {"content": "ok"}}
 
     class _Client:
-        def __init__(self):
-            self.sent = []
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, url, headers=None, json=None):
-            return _redirect_response("https://api.openai.com/v1/chat/completions")
-
-        def send(self, req, **k):
-            self.sent.append(str(req.url))
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def post(self, url, **k):
+            called["url"] = url
             return _Resp()
 
-    client = _Client()
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: client)
-    cfg = {"provider": "openai", "base_url": "https://api.openai.com/v1",
-           "api_key": "k", "model": "x", "timeout": 5}
-    assert assistant._complete(cfg, "sys", "user") == "ok"
-    assert client.sent == ["https://api.openai.com/v1/chat/completions"]
+    monkeypatch.setattr(httpx, "Client", _Client)
+    cfg = {"provider": "ollama", "base_url": "http://192.168.1.5:11434",
+           "api_key": "k", "model": "x", "timeout": 5,
+           "allow_insecure_lan": True}
+    assistant._complete(cfg, "sys", "user")
+    assert called["url"].startswith("http://192.168.1.5:11434")
 
 
-def test_stream_refuses_a_redirect_to_a_private_host(monkeypatch):
-    """Fail closed: the streaming turn re-validates each redirect hop before
-    following; a rebound-to-private target aborts the turn before the follow-up."""
+# --- Per-hop redirect policy: credentials never cross an origin change ---------
+
+
+# Credential-bearing header names the policy strips / preserves.
+_CRED_HEADERS = ("authorization", "cookie", "proxy-authorization")
+
+
+def _llm_client_over_fake_transport(monkeypatch, handler):
+    """Wire the REAL assistant._llm_client (policy hook included) onto a fake
+    in-memory transport, so followed redirects flow through the actual hook."""
     import httpx
 
-    class _Ctx:
-        def __init__(self, resp):
-            self._resp = resp
+    real_client = httpx.Client
 
-        def __enter__(self):
-            return self._resp
+    def client(*a, **k):
+        k["transport"] = httpx.MockTransport(handler)
+        return real_client(*a, **k)
 
-        def __exit__(self, *a):
-            return False
+    monkeypatch.setattr(httpx, "Client", client)
 
-    class _Client:
-        def __init__(self):
-            self.urls = []
 
-        def __enter__(self):
-            return self
+def _ollama_call_headers(cfg):
+    """The credential-bearing headers an outbound Ollama call carries."""
+    return {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {cfg.get('api_key')}",
+        "Cookie": "edibl_session=fixture",
+        "Proxy-Authorization": "Basic dXNlcjpwYXNz",
+        "X-Api-Key": "fixture-key",
+    }
 
-        def __exit__(self, *a):
-            return False
 
-        def stream(self, method, url, **k):
-            self.urls.append(url)
-            return _Ctx(_redirect_response("http://192.168.1.9:11434/api/chat"))
+def _ollama_cfg():
+    return {"provider": "ollama", "base_url": "http://127.0.0.1:11434",
+            "api_key": "tok", "model": "x", "agent_id": "", "timeout": 5,
+            "max_steps": 3}
 
-        def send(self, req, **k):
-            raise AssertionError("must not follow a redirect to a private host")
 
-    client = _Client()
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: client)
-    gen = assistant._stream_turn(client, "https://api.openai.com/v1/chat/completions",
-                                 {}, {"model": "x", "stream": True}, False)
-    with pytest.raises(ValueError, match="refusing to follow redirect"):
-        next(gen)
-    assert client.urls == ["https://api.openai.com/v1/chat/completions"]
+def test_same_origin_redirect_keeps_sending_credentials(monkeypatch):
+    """A same-origin 302 (relative Location → resolved against the previous URL)
+    must be followed WITH credentials: the per-hop policy strips only on an
+    origin change, so same-origin hops forward the credential headers unchanged."""
+    import httpx
+
+    hops = []
+
+    def handler(request):
+        hops.append((str(request.url), dict(request.headers)))
+        if len(hops) == 1:
+            return httpx.Response(302, headers={"Location": "/api/chat"})
+        return httpx.Response(200, json={"message": {"content": "ok"}})
+
+    _llm_client_over_fake_transport(monkeypatch, handler)
+    monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
+
+    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert len(hops) == 2, "the followed redirect should reach the model"
+    first_url, first_headers = hops[0]
+    second_url, second_headers = hops[1]
+    assert first_headers.get("authorization") == "Bearer tok"
+    # "/api/chat" resolved against the previous URL → same origin → keep creds
+    assert second_url == "http://127.0.0.1:11434/api/chat"
+    # Same origin → the policy forwards credentials unchanged. (httpx manages the
+    # Cookie header via the client cookie jar on redirects; what the policy owns —
+    # Authorization + custom X-Api-Key / Proxy-Authorization headers — must survive.)
+    assert second_headers.get("authorization") == "Bearer tok"
+    assert second_headers.get("proxy-authorization") == "Basic dXNlcjpwYXNz"
+    assert second_headers.get("x-api-key") == "fixture-key"
+
+
+def test_cross_origin_redirect_arrives_with_no_credential_headers(monkeypatch):
+    """A 302 to a DIFFERENT origin must arrive credential-free — Authorization,
+    Cookie, Proxy-Authorization and X-Api-Key-style headers all dropped — while the
+    original hop carried the credential."""
+    import httpx
+
+    hops = []
+
+    def handler(request):
+        hops.append((str(request.url), dict(request.headers)))
+        if len(hops) == 1:
+            return httpx.Response(302, headers={"Location": "http://127.0.0.1:9999/api/chat"})
+        return httpx.Response(200, json={"message": {"content": "ok"}})
+
+    _llm_client_over_fake_transport(monkeypatch, handler)
+    monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
+
+    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert len(hops) == 2, "the followed redirect should reach the model"
+    first_url, first_headers = hops[0]
+    second_url, second_headers = hops[1]
+    assert first_headers.get("authorization") == "Bearer tok"   # original hop carried it
+    # hop to a different origin → credential-free
+    assert second_url.startswith("http://127.0.0.1:9999")
+    for key in _CRED_HEADERS:
+        assert key not in second_headers, f"{key} must not survive a cross-origin hop"
+    assert not [k for k in second_headers if k.endswith("api-key")], (
+        "X-Api-Key-style headers must not survive a cross-origin hop")
+
+
+def test_multi_hop_same_then_cross_origin_drops_credentials_on_cross_hop(monkeypatch):
+    """Multi-hop adversarial: a same-origin 302 must keep credentials on the
+    follow-up hop, and the cross-origin hop after it must then arrive
+    credential-free. Stripping is per-hop — only the origin-changing hop drops
+    Authorization / Cookie / Proxy-Authorization / X-Api-Key-style headers.
+    """
+    import httpx
+
+    hops = []
+
+    def handler(request):
+        hops.append((str(request.url), dict(request.headers)))
+        if len(hops) == 1:
+            # same-origin relative redirect → resolved against the previous URL
+            return httpx.Response(302, headers={"Location": "/api/chat"})
+        if len(hops) == 2:
+            # cross-origin absolute redirect → different origin
+            return httpx.Response(302, headers={"Location": "http://127.0.0.1:9999/api/chat"})
+        return httpx.Response(200, json={"message": {"content": "ok"}})
+
+    _llm_client_over_fake_transport(monkeypatch, handler)
+    monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
+
+    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert len(hops) == 3, "the same-origin → cross-origin chain should be followed"
+
+    first_url, first_headers = hops[0]
+    second_url, second_headers = hops[1]
+    third_url, third_headers = hops[2]
+
+    # Hop 1: the original request — it carried the credential.
+    assert first_url == "http://127.0.0.1:11434/api/chat"
+    assert first_headers.get("authorization") == "Bearer tok"
+
+    # Hop 2: same origin (relative Location resolved) → credential survives.
+    assert second_url == "http://127.0.0.1:11434/api/chat"
+    assert second_headers.get("authorization") == "Bearer tok"
+
+    # Hop 3: cross origin → credential must be gone.
+    assert third_url.startswith("http://127.0.0.1:9999")
+    for key in _CRED_HEADERS:
+        assert key not in third_headers, f"{key} must not survive the cross-origin hop"
+    assert not [k for k in third_headers if k.endswith("api-key")], (
+        "X-Api-Key-style headers must not survive the cross-origin hop")

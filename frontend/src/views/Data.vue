@@ -3,6 +3,7 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { api } from '../api'
 import { useJobRunner } from '../composables/useJobRunner'
 import { ui } from '../ui'
+import InsecureLanNotice from '../components/InsecureLanNotice.vue'
 
 const s = ref(null)                       // /assistant/settings view
 const form = ref({ provider: '', baseUrl: '', model: '', apiKey: '', agentId: '' })
@@ -360,6 +361,9 @@ function setForm(v) {
   form.value = { provider: v.provider, baseUrl: v.baseUrl, model: v.model, apiKey: '', agentId: v.agentId || '' }
 }
 const def = computed(() => (s.value?.defaults || {})[form.value.provider] || {})
+// Owner-level plain-HTTP LAN opt-in, read-only here (env/add-on option). False
+// when the field is absent (older backend, or a failed settings load).
+const allowInsecureLan = computed(() => !!s.value?.allowInsecureLan)
 const needsKey = computed(() => (s.value?.needsKey || {})[form.value.provider])
 const showKey = computed(() => ['ollama', 'openai', 'anthropic'].includes(form.value.provider))
 const canList = computed(() => (s.value?.canListModels || {})[form.value.provider])
@@ -419,6 +423,10 @@ async function resetSettings() {
         <span class="badge" :class="s.enabled ? 'fresh' : 'expired'">{{ s.enabled ? 'connected' : 'not configured' }}</span>
         <span v-if="s.enabled" class="chip">{{ s.tools ? 'full chat CRUD' : 'completion-only' }}</span>
       </div>
+
+      <!-- Shown whenever the owner opted into plain-HTTP LAN base URLs, whatever
+           the provider or saved URL is. -->
+      <InsecureLanNotice :allow-insecure-lan="allowInsecureLan" />
 
       <label class="row" style="gap:8px;align-items:center;margin-bottom:12px">
         <input type="checkbox" style="width:auto" :checked="chatStreamDefault" :disabled="chatSaving"

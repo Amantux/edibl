@@ -15,7 +15,8 @@ def _run(gid):
 
 def test_reclassifies_other_and_assigns_family(app, auth_client, monkeypatch, gid):
     monkeypatch.setattr(reprocess, "classify_food",
-                        lambda name: {"category": "dairy", "family": "Milk"})
+                        lambda name, purpose=None, gid=None:
+                        {"category": "dairy", "family": "Milk"})
     with app.app_context():
 
         p = Product(name="Whole milk 2L", category="other", family="", group_id=gid)
@@ -32,7 +33,8 @@ def test_leaves_user_set_category_and_explicit_expiry_untouched(app, auth_client
     # classify would say "dairy", but the product already has an explicit category,
     # and its lot has an explicit (non-estimated) expiry — both must survive.
     monkeypatch.setattr(reprocess, "classify_food",
-                        lambda name: {"category": "dairy", "family": "Milk"})
+                        lambda name, purpose=None, gid=None:
+                        {"category": "dairy", "family": "Milk"})
     with app.app_context():
 
         p = Product(name="Grandma's stew", category="prepared", family="Stews", group_id=gid)
@@ -53,7 +55,8 @@ def test_leaves_user_set_category_and_explicit_expiry_untouched(app, auth_client
 
 def test_is_idempotent(app, auth_client, monkeypatch, gid):
     monkeypatch.setattr(reprocess, "classify_food",
-                        lambda name: {"category": "dairy", "family": "Milk"})
+                        lambda name, purpose=None, gid=None:
+                        {"category": "dairy", "family": "Milk"})
     with app.app_context():
 
         db.session.add(Product(name="Whole milk", category="other", family="", group_id=gid))

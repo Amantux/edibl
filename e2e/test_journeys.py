@@ -11,7 +11,9 @@ def _add(page, url, name):
     field.dispatch_event("change")
     page.wait_for_timeout(700)
     page.get_by_role("button", name="Add", exact=True).click()
-    page.wait_for_timeout(700)
+    # The add round-trip closes the modal asynchronously — wait for it to
+    # detach instead of pinning a sleep to it (a slow box must not fail this).
+    page.wait_for_selector(".modal", state="detached", timeout=10000)
 
 
 def test_add_stock_classifies_and_lands_in_the_list(app_url, page):
@@ -31,9 +33,9 @@ def test_dashboard_adds_in_place_without_navigating(app_url, page):
     page.wait_for_timeout(300)
     page.locator('input[placeholder^="e.g. Organic"]').fill("Sourdough")
     page.get_by_role("button", name="Add", exact=True).click()
-    page.wait_for_timeout(700)
-    # the modal closed and we're STILL on the dashboard (no route change to /stock)
-    assert page.query_selector(".modal") is None
+    # the modal closed and we're STILL on the dashboard (no route change to
+    # /stock) — the close is async, so wait for the detach instead of a sleep
+    page.wait_for_selector(".modal", state="detached", timeout=10000)
     assert page.url.endswith("#/")
 
 

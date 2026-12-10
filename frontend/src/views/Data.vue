@@ -428,6 +428,125 @@ async function resetSettings() {
     saved.value = '↩ Reset — now using the add-on / env config.'
   } catch (e) { saved.value = '⚠️ ' + (e.message || 'reset failed') } finally { saving.value = false }
 }
+
+// ── AI usage: token ledger, daily budget, price table ───────────────────────
+// Every AI call meters its tokens into the household ledger; this panel shows
+// the totals (derived client-side from the endpoint's per-day array — today /
+// 7d / 30d), lets the owner set a daily token budget (background AI jobs pause
+// once it is reached; chat is never blocked) and per-provider prices ($/1M
+// tokens) that turn tokens into an estimated cost. An unknown provider or a
+// missing rate leaves the cost null — tokens only, never a fabricated $0.
+const PRICE_PROVIDERS = ['ollama', 'openai', 'anthropic', 'homeassistant']
+const blankPriceRows = () => Object.fromEntries(PRICE_PROVIDERS.map((p) => [p, { in: '', out: '' }]))
+const PURPOSE_LABELS = {
+  chat: 'Chat', 'chat-stream': 'Chat (streamed)',
+  extract: 'Receipt extraction (text)', 'vision-extract': 'Receipt extraction (photo)',
+  classify: 'Food classification', categorize: 'Auto-categorize',
+  cluster: 'Family grouping', disambiguate: 'Disambiguation',
+  enrich: 'Product descriptions', placement: 'Item placement',
+  'describe-area': 'Area descriptions', 'unit-reconcile': 'Unit sync',
+  reprocess: 'Reprocess data',
+}
+const usage = ref(null)            // GET /assistant/usage?days=30
+const usageErr = ref('')
+const usageBudget = ref('')        // input string; blank = no budget
+const usagePrices = ref(blankPriceRows())
+const usageSaving = ref(false)
+const usageMsg = ref('')
+
+async function loadUsage() {
+  usageErr.value = ''
+  try {
+    usage.value = await api.get('/assistant/usage?days=30')
+    usageBudget.value = usage.value.budgetTokens != null ? String(usage.value.budgetTokens) : ''
+    const saved = usage.value.prices || {}
+    // The fixed provider rows plus anything already stored under another key,
+    // so saving can never silently drop a price this UI does not render.
+    const keys = [...new Set([...PRICE_PROVIDERS, ...Object.keys(saved)])]
+    usagePrices.value = Object.fromEntries(keys.map((p) => {
+      const e = saved[p] || {}
+      return [p, { in: e.in != null ? String(e.in) : '', out: e.out != null ? String(e.out) : '' }]
+    }))
+  } catch (e) { usageErr.value = e.message || 'Could not load AI usage' }
+}
+onMounted(loadUsage)
+
+// One window's figures summed from the per-day array (newest first). The cost
+// is the sum of the PRICED days and null when nothing is priced — the same
+// rule the backend applies per day/purpose, so an unpriced setup sees tokens.
+function _sumWindow(list) {
+  let tokens = 0, calls = 0, cost = null
+  for (const d of list) {
+    tokens += d.tokens || 0
+    calls += d.calls || 0
+    if (d.costUsd != null) cost = (cost || 0) + d.costUsd
+  }
+  return { tokens, calls, cost }
+}
+const usageSummary = computed(() => {
+  const days = usage.value?.days || []
+  return [
+    { name: 'today', ..._sumWindow(days.slice(0, 1)) },
+    { name: 'last 7 days', ..._sumWindow(days.slice(0, 7)) },
+    { name: 'last 30 days', ..._sumWindow(days.slice(0, 30)) },
+  ]
+})
+// The 30-day window rolled up per purpose, busiest first.
+const usagePurposes = computed(() => {
+  const agg = {}
+  for (const d of usage.value?.days || []) {
+    for (const [purpose, v] of Object.entries(d.byPurpose || {})) {
+      const slot = agg[purpose] || (agg[purpose] = { calls: 0, tokens: 0, cost: null })
+      slot.calls += v.calls || 0
+      slot.tokens += v.tokens || 0
+      if (v.costUsd != null) slot.cost = (slot.cost || 0) + v.costUsd
+    }
+  }
+  return Object.entries(agg)
+    .map(([purpose, v]) => ({ purpose, label: PURPOSE_LABELS[purpose] || purpose, ...v }))
+    .sort((a, b) => b.tokens - a.tokens || a.label.localeCompare(b.label))
+})
+const priceRows = computed(() => Object.keys(usagePrices.value))
+const usageHasPrices = computed(() =>
+  Object.values(usage.value?.prices || {}).some((e) => e && (e.in != null || e.out != null)))
+
+function fmtTokens(n) { return (n || 0).toLocaleString() }
+function fmtCost(c) { return c == null ? '' : '$' + c.toFixed(c < 0.01 ? 4 : 2) }
+
+async function saveUsage() {
+  usageSaving.value = true; usageMsg.value = ''
+  try {
+    const raw = String(usageBudget.value).trim()
+    let budget = null
+    if (raw !== '') {
+      budget = Number(raw)
+      if (!Number.isInteger(budget) || budget < 0) {
+        throw new Error('the daily budget must be a whole number of tokens, 0 or more')
+      }
+    }
+    const prices = {}
+    for (const [p, v] of Object.entries(usagePrices.value)) {
+      const entry = {}
+      for (const side of ['in', 'out']) {
+        const s = String(v[side] ?? '').trim()
+        if (s === '') continue                       // missing rate = unknown
+        const n = Number(s)
+        if (!Number.isFinite(n) || n < 0) {
+          throw new Error(`${providerLabels[p] || p}: the ${side === 'in' ? 'input' : 'output'}`
+            + ' price must be a number, 0 or more ($ per 1M tokens)')
+        }
+        entry[side] = n
+      }
+      if (Object.keys(entry).length) prices[p] = entry
+    }
+    // The same PUT the provider form uses: budget/prices live on the assistant
+    // settings row, and the endpoint applies whichever fields the body carries.
+    // A blank budget / emptied table clears the stored value.
+    await api.put('/assistant/settings', { dailyBudgetTokens: budget, tokenPrices: prices })
+    await loadUsage()   // re-read: costs must be recomputed at the new prices
+    usageMsg.value = '✓ Saved'
+  } catch (e) { usageMsg.value = '⚠️ ' + (e.message || 'save failed') } finally { usageSaving.value = false }
+}
 </script>
 
 <template>
@@ -499,6 +618,59 @@ async function resetSettings() {
       <p v-if="testMsg" :class="testing ? 'muted' : (testOk ? 'verdict-ok' : 'verdict-err')"
         style="font-size:.85rem;margin:8px 0 0">{{ testMsg }}</p>
     </div>
+    <div v-else class="muted">Loading…</div>
+  </div>
+
+  <div class="card">
+    <h2>📊 AI usage</h2>
+    <p class="muted" style="margin-top:0">What this household's AI has consumed — every chat reply,
+      receipt scan and background job is metered. Set a <strong>daily budget</strong> to pause
+      background AI jobs once the day's tokens run out (chat is never blocked), and
+      <strong>token prices</strong> to turn usage into an estimated cost.</p>
+    <p v-if="usageErr" class="muted">⚠️ {{ usageErr }}</p>
+    <template v-else-if="usage">
+      <div class="stat-grid" style="margin-bottom:6px">
+        <div v-for="w in usageSummary" :key="w.name" class="stat">
+          <div class="value">{{ fmtTokens(w.tokens) }}</div>
+          <div class="label">{{ w.name }} · tokens</div>
+          <div v-if="w.cost != null" class="label">est. {{ fmtCost(w.cost) }}</div>
+        </div>
+      </div>
+      <p v-if="!usageHasPrices" class="muted" style="font-size:.8rem;margin-top:0">
+        No token prices set — usage is counted in tokens only, with no cost.</p>
+
+      <h3 style="margin:16px 0 6px">Budget &amp; prices</h3>
+      <label class="field"><span>Daily token budget
+        <span class="muted" style="font-size:.8rem">— background AI jobs pause when today's usage
+          reaches it; blank = no limit</span></span>
+        <input v-model="usageBudget" type="number" min="0" step="1" placeholder="e.g. 50000" /></label>
+      <div class="muted" style="font-size:.8rem;margin:2px 0 6px">Token prices — dollars per 1M tokens:</div>
+      <div v-for="p in priceRows" :key="p" class="row price-row" style="gap:8px;align-items:center;margin-bottom:6px">
+        <span style="flex:0 0 170px;font-size:.9rem">{{ providerLabels[p] || p }}</span>
+        <input v-model="usagePrices[p].in" type="number" min="0" step="any" style="flex:1"
+               :aria-label="(providerLabels[p] || p) + ' input price per 1M tokens'" placeholder="input $/1M" />
+        <input v-model="usagePrices[p].out" type="number" min="0" step="any" style="flex:1"
+               :aria-label="(providerLabels[p] || p) + ' output price per 1M tokens'" placeholder="output $/1M" />
+      </div>
+      <div class="row" style="justify-content:flex-end;align-items:center;gap:10px;margin-top:8px">
+        <span v-if="usageMsg" class="muted" style="font-size:.85rem">{{ usageMsg }}</span>
+        <button :disabled="usageSaving" @click="saveUsage">{{ usageSaving ? 'Saving…' : 'Save budget &amp; prices' }}</button>
+      </div>
+
+      <h3 style="margin:18px 0 6px">Last 30 days by purpose</h3>
+      <table v-if="usagePurposes.length">
+        <thead><tr><th>Purpose</th><th>Calls</th><th>Tokens</th><th>Est. cost</th></tr></thead>
+        <tbody>
+          <tr v-for="r in usagePurposes" :key="r.purpose">
+            <td>{{ r.label }}</td>
+            <td>{{ fmtTokens(r.calls) }}</td>
+            <td>{{ fmtTokens(r.tokens) }}</td>
+            <td>{{ r.cost != null ? fmtCost(r.cost) : '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else class="muted">No AI usage recorded in the last 30 days.</p>
+    </template>
     <div v-else class="muted">Loading…</div>
   </div>
 
@@ -662,6 +834,10 @@ async function resetSettings() {
 @media (max-width: 560px) {
   .job-row { flex-direction: column; align-items: stretch; }
   .job-row > * { width: 100%; flex: none !important; }
+  /* Price rows: the provider label takes a full line, the two rate inputs
+     share the next one — three 170px+ columns do not fit a phone. */
+  .price-row { flex-wrap: wrap; }
+  .price-row > span { flex: 1 0 100%; }
 }
 /* Mimic myMeal's Settings: calm single-column forms — field controls sit at a
    readable width instead of stretching the whole card — and non-muted labels. */

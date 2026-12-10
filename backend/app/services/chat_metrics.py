@@ -44,13 +44,19 @@ class ChatTimer:
     def tool(self) -> None:
         self.tool_rounds += 1
 
-    def done(self, ok: bool = True) -> dict:
+    def done(self, ok: bool = True, usage: dict | None = None) -> dict:
         total_ms = round((time.monotonic() - self._t0) * 1000, 1)
         sample = {
             "mode": self.mode, "provider": self.provider, "model": self.model,
             "toolRounds": self.tool_rounds, "ttftMs": self.ttft_ms,
             "totalMs": total_ms, "ok": ok,
         }
+        if usage:
+            # Token totals when the provider reported them — additive to the
+            # latency fields above (the durable ledger is ai_usage; this sample
+            # is the quick eyeball).
+            sample["promptTokens"] = usage.get("promptTokens", 0)
+            sample["completionTokens"] = usage.get("completionTokens", 0)
         with _LOCK:
             _RING.append(sample)
         _LOG.info("chat-metric %s", sample)

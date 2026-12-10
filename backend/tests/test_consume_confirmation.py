@@ -144,7 +144,7 @@ def _stub_confident_llm(monkeypatch):
         "provider": "anthropic", "base_url": "", "api_key": "k",
         "model": "m", "timeout": 5, "max_steps": 6, "agent_id": ""})
 
-    def _complete(cfg, system, user):
+    def _complete(cfg, system, user, purpose=None):
         cands = json.loads(user)["candidates"]
         almond = next(c for c in cands if c["name"] == "Almond Milk")
         return json.dumps({"reasoning": "They clearly meant the almond one.",
@@ -192,7 +192,7 @@ def test_workflow_works_with_no_llm_configured(auth_client):
 def test_llm_failure_still_refuses_cleanly(auth_client, monkeypatch, gid):
     import app.services.assistant as asst
 
-    def _boom(cfg, system, user):
+    def _boom(cfg, system, user, purpose=None):
         raise RuntimeError("provider exploded")
 
     monkeypatch.setattr(asst, "_cfg", lambda gid=None: {

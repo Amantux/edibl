@@ -43,7 +43,7 @@ def test_complete_refuses_a_link_local_base_url(monkeypatch):
     cfg = {"provider": "ollama", "base_url": "http://169.254.169.254",
            "api_key": "k", "model": "x", "timeout": 5}
     with pytest.raises(ValueError):
-        assistant._complete(cfg, "sys", "user")
+        assistant._complete(cfg, "sys", "user", purpose="chat")
 
 
 def test_test_connection_refuses_a_link_local_base_url(monkeypatch):
@@ -96,7 +96,7 @@ def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
     cfg = {"provider": "ollama", "base_url": "http://192.168.1.5:11434",
            "api_key": "k", "model": "x", "timeout": 5,
            "allow_insecure_lan": True}
-    assistant._complete(cfg, "sys", "user")
+    assistant._complete(cfg, "sys", "user", purpose="chat")
     assert called["url"].startswith("http://192.168.1.5:11434")
 
 
@@ -155,7 +155,7 @@ def test_same_origin_redirect_keeps_sending_credentials(monkeypatch):
     _llm_client_over_fake_transport(monkeypatch, handler)
     monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
 
-    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert assistant._complete(_ollama_cfg(), "sys", "user", purpose="chat") == "ok"
     assert len(hops) == 2, "the followed redirect should reach the model"
     first_url, first_headers = hops[0]
     second_url, second_headers = hops[1]
@@ -187,7 +187,7 @@ def test_cross_origin_redirect_arrives_with_no_credential_headers(monkeypatch):
     _llm_client_over_fake_transport(monkeypatch, handler)
     monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
 
-    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert assistant._complete(_ollama_cfg(), "sys", "user", purpose="chat") == "ok"
     assert len(hops) == 2, "the followed redirect should reach the model"
     first_url, first_headers = hops[0]
     second_url, second_headers = hops[1]
@@ -223,7 +223,7 @@ def test_multi_hop_same_then_cross_origin_drops_credentials_on_cross_hop(monkeyp
     _llm_client_over_fake_transport(monkeypatch, handler)
     monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
 
-    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert assistant._complete(_ollama_cfg(), "sys", "user", purpose="chat") == "ok"
     assert len(hops) == 3, "the same-origin → cross-origin chain should be followed"
 
     first_url, first_headers = hops[0]

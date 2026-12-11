@@ -211,7 +211,7 @@ def test_completion_on_plain_http_lan_logs_the_host_once(monkeypatch, caplog):
            "api_key": "sk-lan-test-key", "model": "x", "timeout": 5,
            "allow_insecure_lan": True}
     with caplog.at_level(logging.DEBUG, logger="app.services.url_guard"):
-        assert assistant._complete(cfg, "sys", "user") == "ok"
+        assert assistant._complete(cfg, "sys", "user", purpose="chat") == "ok"
     recs = [r for r in caplog.records
             if r.name == "app.services.url_guard" and r.levelno == logging.DEBUG]
     assert len(recs) == 1

@@ -24,6 +24,7 @@ from datetime import datetime
 
 from flask import current_app
 
+from . import ai_usage
 from ..extensions import db
 from ..models import (
     OUTCOMES,
@@ -1159,6 +1160,39 @@ def _assert_base_url_ok(cfg) -> None:
         raise ValueError(f"refusing to reach that base URL: {err}")
 
 
+def _usage_of(data, provider):
+    """(prompt, completion) token counts from ONE provider response — openai-style
+    ``usage.prompt_tokens/completion_tokens``, anthropic ``usage.input_tokens/
+    output_tokens``, ollama ``prompt_eval_count/eval_count``. A provider that
+    reports nothing (or reports garbage) yields (0, 0): the call is still
+    metered, never dropped. Coerced with ``ai_usage._nonneg`` so the figures
+    surfaced here and the figures the ledger stores can never diverge."""
+    if provider == "ollama":
+        return (ai_usage._nonneg(data.get("prompt_eval_count")),
+                ai_usage._nonneg(data.get("eval_count")))
+    usage = data.get("usage") or {}
+    if provider == "anthropic":
+        return (ai_usage._nonneg(usage.get("input_tokens")),
+                ai_usage._nonneg(usage.get("output_tokens")))
+    return (ai_usage._nonneg(usage.get("prompt_tokens")),
+            ai_usage._nonneg(usage.get("completion_tokens")))
+
+
+def _meter(cfg, purpose, prompt_tokens, completion_tokens):
+    """Ledger ONE billed provider round into the household's daily AI-usage
+    table (services/ai_usage). ``record()`` never raises by contract, but a
+    meter must not be able to break the chat response — or masquerade as a
+    provider failure — so anything it raises here is logged and swallowed."""
+    try:
+        ai_usage.record(cfg.get("gid"), purpose,
+                        cfg.get("provider") or "", cfg.get("model") or "",
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens)
+    except Exception:  # noqa: BLE001 — metering is diagnostic, never load-bearing
+        _LOGGER.warning("ai_usage: metering failed (purpose=%s)", purpose,
+                        exc_info=True)
+
+
 def _llm_client(timeout, base_url, allow_insecure_lan=False):
     """httpx client for the LLM endpoints, under the consolidated redirect policy.
 
@@ -1184,7 +1218,13 @@ def _llm_client(timeout, base_url, allow_insecure_lan=False):
 def _cfg(gid=None):
     """Effective config: UI overrides > add-on/env > provider default. Pass ``gid``
     from a background job so it honours that group's UI-configured provider (the
-    worker has no request context)."""
+    worker has no request context). The resolved group id rides along on the cfg
+    (``gid`` key) so usage-metering sites can ledger against the right household
+    — None when there is no request and no gid (record() skips those)."""
+    if gid is None:
+        from flask import g, has_request_context
+        if has_request_context() and getattr(g, "current_group", None):
+            gid = g.current_group.id
     c = current_app.config
     ov = _llm_overrides(gid)
     provider = ov.get("llm_provider") or c.get("LLM_PROVIDER") or ""
@@ -1206,6 +1246,8 @@ def _cfg(gid=None):
         # reads the base URL — current_app.config works in worker threads too
         # (app context, no request).
         "allow_insecure_lan": c.get("LLM_ALLOW_INSECURE_LAN", False),
+        # Household this cfg serves — the ledger key for usage metering.
+        "gid": gid,
     }
 
 
@@ -1304,11 +1346,14 @@ def config_public():
 PROVIDER_CHOICES = ("", "ollama", "openai", "anthropic", "homeassistant")
 
 
-def settings_public():
+def settings_public(gid=None):
     """Editable assistant settings for the UI: what's set here (overrides) plus the
-    effective provider and whether an API key is on file. Never returns the key."""
-    cfg = _cfg()
-    ov = _llm_overrides()
+    effective provider and whether an API key is on file. Never returns the key.
+    ``gid`` is optional — without one the current request's household is used."""
+    from .settings import (AI_USAGE_KEEP_DAYS_DEFAULT, get_ai_budget,
+                           get_ai_prices, get_ai_usage_keep_days)
+    cfg = _cfg(gid)
+    ov = _llm_overrides(gid)
     env_provider = current_app.config.get("LLM_PROVIDER") or ""
     source = "ui" if ov.get("llm_provider") else ("addon" if env_provider else "none")
 
@@ -1340,23 +1385,46 @@ def settings_public():
         "canListModels": {"ollama": True, "openai": True, "anthropic": True,
                           "homeassistant": False},
         "defaults": {p: {"baseUrl": b, "model": m} for p, (b, m) in _DEFAULTS.items()},
+        # AI usage settings the usage panel loads: the daily token budget (None =
+        # unset), the per-provider price table ($/1M tokens, {} = none set), and
+        # the ledger retention in days (default 365; 0 = keep forever). None of
+        # them is a secret; all are per-household.
+        "dailyBudgetTokens": (get_ai_budget(cfg["gid"]) if cfg["gid"] else None),
+        "tokenPrices": (get_ai_prices(cfg["gid"]) if cfg["gid"] else {}),
+        "aiUsageKeepDays": (get_ai_usage_keep_days(cfg["gid"])
+                            if cfg["gid"] else AI_USAGE_KEEP_DAYS_DEFAULT),
     }
 
 
-def save_settings(gid, provider=None, base_url=None, api_key=None, model=None, agent_id=None):
-    """Persist UI overrides for the chat provider, then return the new view."""
-    from .settings import set_llm
+# Sentinel for save_settings' budget/price kwargs: tells "this save did not
+# carry the field" (leave the stored value alone — the provider form saves often
+# and must not clobber them) apart from "clear it" (None / {}).
+_UNSET = object()
+
+
+def save_settings(gid, provider=None, base_url=None, api_key=None, model=None,
+                  agent_id=None, daily_budget_tokens=_UNSET, token_prices=_UNSET):
+    """Persist UI overrides for the chat provider, then return the new view.
+    ``daily_budget_tokens`` (int; None clears) and ``token_prices`` (dict; {}
+    clears) are applied only when the endpoint actually received them."""
+    from .settings import set_ai_budget, set_ai_prices, set_llm
     set_llm(gid, provider=provider, base_url=base_url, api_key=api_key,
             model=model, agent_id=agent_id)
-    return settings_public()
+    if daily_budget_tokens is not _UNSET:
+        set_ai_budget(gid, daily_budget_tokens)
+    if token_prices is not _UNSET:
+        set_ai_prices(gid, token_prices)
+    return settings_public(gid)
 
 
 def reset_settings(gid):
     """Clear the UI overrides so the assistant falls back to the add-on/env
-    config (source becomes 'addon'/'none' again)."""
+    config (source becomes 'addon'/'none' again). The AI budget, price table,
+    and ledger retention are usage settings, not provider overrides — they
+    survive a reset."""
     from .settings import clear_llm
     clear_llm(gid)
-    return settings_public()
+    return settings_public(gid)
 
 
 def _fetch_models(cfg):
@@ -1480,9 +1548,12 @@ def test_connection(provider=None, base_url=None, api_key=None):
 
 def run_chat(gid, messages):
     """messages: [{role: 'user'|'assistant', content: str}] → {reply, actions,
-    provider, model, enabled}. Requires a configured LLM provider; without one it
-    returns setup guidance rather than a degraded experience."""
-    cfg = _cfg()
+    provider, model, enabled, usage}. Requires a configured LLM provider; without
+    one it returns setup guidance rather than a degraded experience. Every
+    provider round is metered into the household ledger (purpose 'chat');
+    ``usage`` carries this conversation's token totals — absent when no call
+    was made (setup guidance or provider error)."""
+    cfg = _cfg(gid)
     provider = cfg["provider"]
     if provider not in _PROVIDERS:
         return {"reply": SETUP_MESSAGE, "actions": [], "provider": "none",
@@ -1491,11 +1562,11 @@ def run_chat(gid, messages):
     try:
         _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
         if provider == "homeassistant":
-            reply = _relay_homeassistant(messages, cfg)
+            reply, usage = _relay_homeassistant(messages, cfg)
         elif provider == "anthropic":
-            reply = _loop_anthropic(gid, messages, cfg, actions)
+            reply, usage = _loop_anthropic(gid, messages, cfg, actions)
         else:
-            reply = _loop_openai_style(gid, messages, cfg, actions)
+            reply, usage = _loop_openai_style(gid, messages, cfg, actions)
     except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
         _LOGGER.warning("assistant provider '%s' failed: %s", provider, exc)
         return {"reply": f"The '{provider}' assistant is unreachable "
@@ -1503,35 +1574,39 @@ def run_chat(gid, messages):
                 "actions": actions, "provider": f"{provider}:error",
                 "model": cfg["model"], "enabled": True}
     return {"reply": reply, "actions": actions, "provider": provider,
-            "model": cfg["model"], "enabled": True}
+            "model": cfg["model"], "enabled": True, "usage": usage}
 
 
 def run_chat_stream(gid, messages):
     """Streaming variant of :func:`run_chat`.
 
     Yields ``{"type":"delta","text"}`` / ``{"type":"tool","name"}`` events and a
-    terminal ``{"type":"done", reply, actions, provider, model, enabled}`` (mirroring
-    run_chat's return). Real token streaming for ollama + openai; anthropic and the
-    completion-only homeassistant relay fall back to emitting the whole blocking
-    reply as a single delta. Tool handlers commit themselves, same as run_chat."""
-    cfg = _cfg()
+    terminal ``{"type":"done", reply, actions, provider, model, enabled, usage}``
+    (mirroring run_chat's return). Real token streaming for ollama + openai;
+    anthropic and the completion-only homeassistant relay fall back to emitting
+    the whole blocking reply as a single delta. Tool handlers commit themselves,
+    same as run_chat. Every provider round is metered into the household ledger
+    as purpose 'chat-stream'."""
+    cfg = _cfg(gid)
     provider = cfg["provider"]
     if provider not in _PROVIDERS:
         yield {"type": "done", "reply": SETUP_MESSAGE, "actions": [],
                "provider": "none", "model": None, "enabled": False}
         return
     actions = []
+    usage = None
     try:
         _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
         if provider in ("ollama", "openai"):
-            reply = yield from _stream_openai_style(gid, messages, cfg, actions)
+            reply, usage = yield from _stream_openai_style(gid, messages, cfg, actions)
         elif provider == "homeassistant":
-            reply = _relay_homeassistant(messages, cfg)
+            reply, usage = _relay_homeassistant(messages, cfg, purpose="chat-stream")
             if reply:
                 yield {"type": "delta", "text": reply}
         else:  # anthropic — real SSE parsing over raw httpx is heavier; stream the
                # blocking reply as one delta (still honest, just not per-token).
-            reply = _loop_anthropic(gid, messages, cfg, actions)
+            reply, usage = _loop_anthropic(gid, messages, cfg, actions,
+                                           purpose="chat-stream")
             if reply:
                 yield {"type": "delta", "text": reply}
     except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
@@ -1543,14 +1618,17 @@ def run_chat_stream(gid, messages):
                "model": cfg["model"], "enabled": True}
         return
     yield {"type": "done", "reply": reply, "actions": actions, "provider": provider,
-           "model": cfg["model"], "enabled": True}
+           "model": cfg["model"], "enabled": True, "usage": usage}
 
 
 def _stream_turn(client, url, headers, body, is_ollama):
     """Consume ONE streamed model turn. Yields ``{"type":"delta","text"}`` as text
-    arrives; RETURNS ``(content, tool_calls, assistant_msg)`` where assistant_msg is
-    the message to append to the running conversation for the next round."""
+    arrives; RETURNS ``(content, tool_calls, assistant_msg, usage)`` where
+    assistant_msg is the message to append to the running conversation for the
+    next round and usage is the (prompt, completion) token counts this turn
+    reported — (0, 0) when the provider says nothing (the call is still metered)."""
     content = ""
+    usage = (0, 0)
     with client.stream("POST", url, headers=headers, json=body) as r:
         r.raise_for_status()
         if is_ollama:
@@ -1566,11 +1644,13 @@ def _stream_turn(client, url, headers, body, is_ollama):
                     yield {"type": "delta", "text": piece}
                 tool_calls.extend(msg.get("tool_calls") or [])
                 if obj.get("done"):
+                    # Ollama reports the counts on the final chunk.
+                    usage = _usage_of(obj, "ollama")
                     break
             assistant_msg = {"role": "assistant", "content": content}
             if tool_calls:
                 assistant_msg["tool_calls"] = tool_calls
-            return content, tool_calls, assistant_msg
+            return content, tool_calls, assistant_msg, usage
         # OpenAI-compatible SSE: `data: {json}` lines, `data: [DONE]` terminates.
         frags = {}
         for line in r.iter_lines():
@@ -1580,6 +1660,10 @@ def _stream_turn(client, url, headers, body, is_ollama):
             if payload == "[DONE]":
                 break
             chunk = json.loads(payload)
+            if chunk.get("usage"):
+                # stream_options={"include_usage": True} → a usage-only chunk
+                # (empty choices, last one before [DONE]).
+                usage = _usage_of(chunk, "openai")
             choices = chunk.get("choices") or []
             if not choices:
                 continue
@@ -1604,12 +1688,14 @@ def _stream_turn(client, url, headers, body, is_ollama):
         assistant_msg = {"role": "assistant", "content": content or None}
         if tool_calls:
             assistant_msg["tool_calls"] = tool_calls
-        return content, tool_calls, assistant_msg
+        return content, tool_calls, assistant_msg, usage
 
 
 def _stream_openai_style(gid, user_messages, cfg, actions):
     """Streaming twin of :func:`_loop_openai_style` (OpenAI + Ollama). Yields text
-    delta + tool events; RETURNS the final reply string."""
+    delta + tool events; RETURNS the final reply and this conversation's token
+    totals. Every round is metered as purpose 'chat-stream' — including rounds
+    where the provider reports no usage (counted as 0, never dropped)."""
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
     convo += [{"role": m["role"], "content": m.get("content", "")}
@@ -1618,16 +1704,25 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
     if cfg["api_key"]:
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
+    total_p = total_c = 0
 
     with _llm_client(cfg["timeout"], cfg["base_url"],
                      cfg.get("allow_insecure_lan", False)) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools(), "stream": True}
-            content, tool_calls, assistant_msg = yield from _stream_turn(
+            if not is_ollama:
+                # Ask for usage on the stream itself (ollama reports the counts
+                # on its done chunk instead; it ignores unknown fields anyway).
+                body["stream_options"] = {"include_usage": True}
+            content, tool_calls, assistant_msg, (p, c) = yield from _stream_turn(
                 client, url, headers, body, is_ollama)
+            _meter(cfg, "chat-stream", p, c)
+            total_p += p
+            total_c += c
             if not tool_calls:
-                return content.strip() or "(no reply)"
+                return content.strip() or "(no reply)", {
+                    "promptTokens": total_p, "completionTokens": total_c}
             convo.append(assistant_msg)
             for tc in tool_calls:
                 fn = tc["function"]
@@ -1639,15 +1734,21 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
                 if not is_ollama:
                     tool_msg["tool_call_id"] = tc.get("id", "")
                 convo.append(tool_msg)
-    return "I've done what I can — ask me to continue if there's more."
+    return "I've done what I can — ask me to continue if there's more.", {
+        "promptTokens": total_p, "completionTokens": total_c}
 
 
 # --------------------------------------------------------------------------- #
 # Single-shot completion (no tools) — powers receipt extraction and the Home
 # Assistant conversation relay. Works across every provider.
 # --------------------------------------------------------------------------- #
-def _complete(cfg, system, user):
-    """Return the model's text for one system+user prompt (no tool calling)."""
+def _complete(cfg, system, user, purpose):
+    """Return the model's text for one system+user prompt (no tool calling).
+
+    ``purpose`` names WHY the caller is calling (classify, extract, placement, …)
+    and labels the call in the household's usage ledger: every completion is
+    metered through ``cfg['gid']`` via ai_usage, including providers that report
+    no usage (homeassistant → 0 tokens, never dropped)."""
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
     provider = cfg["provider"]
     with _llm_client(cfg["timeout"], cfg["base_url"],
@@ -1658,7 +1759,10 @@ def _complete(cfg, system, user):
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]})
             r.raise_for_status()
-            return r.json()["message"].get("content", "")
+            data = r.json()
+            p, c = _usage_of(data, provider)
+            _meter(cfg, purpose, p, c)  # one billed call per completion
+            return data["message"].get("content", "")
         if provider == "openai":
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
             r = client.post(cfg["base_url"] + "/chat/completions", headers=headers, json={
@@ -1666,14 +1770,20 @@ def _complete(cfg, system, user):
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]})
             r.raise_for_status()
-            return r.json()["choices"][0]["message"].get("content", "") or ""
+            data = r.json()
+            p, c = _usage_of(data, provider)
+            _meter(cfg, purpose, p, c)  # one billed call per completion
+            return data["choices"][0]["message"].get("content", "") or ""
         if provider == "anthropic":
             headers = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
             r = client.post(cfg["base_url"] + "/v1/messages", headers=headers, json={
                 "model": cfg["model"], "max_tokens": 2048, "system": system,
                 "messages": [{"role": "user", "content": user}]})
             r.raise_for_status()
-            return "".join(b.get("text", "") for b in r.json().get("content", [])
+            data = r.json()
+            p, c = _usage_of(data, provider)
+            _meter(cfg, purpose, p, c)  # one billed call per completion
+            return "".join(b.get("text", "") for b in data.get("content", [])
                            if b.get("type") == "text")
         if provider == "homeassistant":
             headers = {"Authorization": f"Bearer {cfg['api_key']}"}
@@ -1684,18 +1794,25 @@ def _complete(cfg, system, user):
                             json=body)
             r.raise_for_status()
             data = r.json()
+            # HA reports no token usage — _usage_of yields (0, 0): the call is
+            # still metered under the caller's purpose, never dropped.
+            p, c = _usage_of(data, provider)
+            _meter(cfg, purpose, p, c)  # one billed call per completion
             return (((data.get("response") or {}).get("speech") or {})
                     .get("plain") or {}).get("speech", "")
     return ""
 
 
-def _relay_homeassistant(messages, cfg):
+def _relay_homeassistant(messages, cfg, purpose="chat"):
     """Pass the latest user message to Home Assistant's conversation agent. HA's
-    conversation API can't run Edibl's tools, so this is a chat relay, not CRUD."""
+    conversation API can't run Edibl's tools, so this is a chat relay, not CRUD.
+    _complete meters the call under ``purpose`` (HA reports no usage → 0 tokens,
+    never dropped), so the relay does not meter a second time."""
     last = next((m.get("content", "") for m in reversed(messages)
                  if m.get("role") == "user"), "")
-    reply = _complete(cfg, "You are Edibl's kitchen assistant.", last)
-    return reply or "(no reply from Home Assistant)"
+    reply = _complete(cfg, "You are Edibl's kitchen assistant.", last, purpose)
+    return reply or "(no reply from Home Assistant)", {
+        "promptTokens": 0, "completionTokens": 0}
 
 
 # --------------------------------------------------------------------------- #
@@ -1773,9 +1890,12 @@ def _parse_items(text):
 _EXTRACT_IMAGE_USER = "Extract the food/grocery items from this receipt or order photo."
 
 
-def _complete_vision(cfg, system, user, image_b64, media_type):
+def _complete_vision(cfg, system, user, image_b64, media_type, purpose):
     """One completion where the user turn includes an image. Requires a vision
-    model (gpt-4o / claude / llava). image_b64 is raw base64 (no data: prefix)."""
+    model (gpt-4o / claude / llava). image_b64 is raw base64 (no data: prefix).
+
+    ``purpose`` labels the call in the household's usage ledger, exactly as in
+    ``_complete`` — a vision call is one billed call like any other."""
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
 
     provider = cfg["provider"]
@@ -1787,7 +1907,10 @@ def _complete_vision(cfg, system, user, image_b64, media_type):
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user, "images": [image_b64]}]})
             r.raise_for_status()
-            return r.json()["message"].get("content", "")
+            data = r.json()
+            p, c = _usage_of(data, provider)
+            _meter(cfg, purpose, p, c)  # one billed call per completion
+            return data["message"].get("content", "")
         if provider == "openai":
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
             data_url = f"data:{media_type};base64,{image_b64}"
@@ -1798,7 +1921,10 @@ def _complete_vision(cfg, system, user, image_b64, media_type):
                                  {"type": "text", "text": user},
                                  {"type": "image_url", "image_url": {"url": data_url}}]}]})
             r.raise_for_status()
-            return r.json()["choices"][0]["message"].get("content", "") or ""
+            data = r.json()
+            p, c = _usage_of(data, provider)
+            _meter(cfg, purpose, p, c)  # one billed call per completion
+            return data["choices"][0]["message"].get("content", "") or ""
         if provider == "anthropic":
             headers = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
             r = client.post(cfg["base_url"] + "/v1/messages", headers=headers, json={
@@ -1808,7 +1934,10 @@ def _complete_vision(cfg, system, user, image_b64, media_type):
                      "media_type": media_type, "data": image_b64}},
                     {"type": "text", "text": user}]}]})
             r.raise_for_status()
-            return "".join(b.get("text", "") for b in r.json().get("content", [])
+            data = r.json()
+            p, c = _usage_of(data, provider)
+            _meter(cfg, purpose, p, c)  # one billed call per completion
+            return "".join(b.get("text", "") for b in data.get("content", [])
                            if b.get("type") == "text")
     raise ValueError("vision not supported for this provider")
 
@@ -1826,13 +1955,14 @@ def extract_items(text=None, image=None, media_type="image/jpeg"):
                         "error": "Photo extraction needs a vision model — use "
                                  "ollama/openai/anthropic (e.g. gpt-4o, claude, llava)."}
             reply = _complete_vision(cfg, _EXTRACT_SYSTEM, _EXTRACT_IMAGE_USER,
-                                     image, media_type or "image/jpeg")
+                                     image, media_type or "image/jpeg",
+                                     purpose="vision-extract")
         else:
             t = (text or "").strip()[:8000]
             if not t:
                 return {"items": [], "enabled": True, "provider": cfg["provider"],
                         "error": "empty text"}
-            reply = _complete(cfg, _EXTRACT_SYSTEM, t)
+            reply = _complete(cfg, _EXTRACT_SYSTEM, t, purpose="extract")
     except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
         _LOGGER.warning("extract via '%s' failed: %s", cfg["provider"], exc)
         return {"items": [], "enabled": True, "provider": cfg["provider"],
@@ -1951,7 +2081,7 @@ def reconcile_units(edibl_units, mymeal_units):
         return None
     try:
         payload = json.dumps({"edibl": edibl_units, "mymeal": mymeal_units})
-        reply = _complete(cfg, _UNIT_SYNC_SYSTEM, payload)
+        reply = _complete(cfg, _UNIT_SYNC_SYSTEM, payload, purpose="unit-reconcile")
         if reply:
             s, e = reply.find("{"), reply.rfind("}")
             if s != -1 and e != -1 and e > s:
@@ -1968,16 +2098,20 @@ def reconcile_units(edibl_units, mymeal_units):
     return None
 
 
-def classify_food(name):
+def classify_food(name, purpose="classify", gid=None):
     """Contextualize a food item. Returns a normalized classification dict plus a
-    `source` of llm | heuristic. Never raises — degrades to the heuristic."""
+    `source` of llm | heuristic. Never raises — degrades to the heuristic.
+
+    ``purpose`` labels the usage-ledger row (the reprocess job passes 'reprocess');
+    ``gid`` comes from a background job so the group's provider and the ledger
+    key resolve without a request context."""
     name = (name or "").strip()
     if not name:
         return {"name": "", "source": "none"}
-    cfg = _cfg()
+    cfg = _cfg(gid)
     if cfg["provider"] in _PROVIDERS:
         try:
-            reply = _complete(cfg, _CLASSIFY_SYSTEM, name)
+            reply = _complete(cfg, _CLASSIFY_SYSTEM, name, purpose=purpose)
             raw = None
             if reply:
                 s, e = reply.find("{"), reply.rfind("}")
@@ -1999,7 +2133,7 @@ def _openai_tools():
             for n, (_fn, p, d) in _active_tools().items()]
 
 
-def _loop_openai_style(gid, user_messages, cfg, actions):
+def _loop_openai_style(gid, user_messages, cfg, actions, purpose="chat"):
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
     convo += [{"role": m["role"], "content": m.get("content", "")}
@@ -2008,6 +2142,7 @@ def _loop_openai_style(gid, user_messages, cfg, actions):
     if cfg["api_key"]:
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
+    total_p = total_c = 0
 
     with _llm_client(cfg["timeout"], cfg["base_url"],
                      cfg.get("allow_insecure_lan", False)) as client:
@@ -2019,11 +2154,16 @@ def _loop_openai_style(gid, user_messages, cfg, actions):
             r = client.post(url, headers=headers, json=body)
             r.raise_for_status()
             data = r.json()
+            p, c = _usage_of(data, cfg["provider"])
+            _meter(cfg, purpose, p, c)  # one billed call per provider round
+            total_p += p
+            total_c += c
             msg = (data["message"] if is_ollama
                    else data["choices"][0]["message"])
             tool_calls = msg.get("tool_calls") or []
             if not tool_calls:
-                return (msg.get("content") or "").strip() or "(no reply)"
+                return (msg.get("content") or "").strip() or "(no reply)", {
+                    "promptTokens": total_p, "completionTokens": total_c}
             convo.append(msg)
             for tc in tool_calls:
                 fn = tc["function"]
@@ -2034,7 +2174,8 @@ def _loop_openai_style(gid, user_messages, cfg, actions):
                 if not is_ollama:
                     tool_msg["tool_call_id"] = tc.get("id", "")
                 convo.append(tool_msg)
-    return "I've done what I can — ask me to continue if there's more."
+    return "I've done what I can — ask me to continue if there's more.", {
+        "promptTokens": total_p, "completionTokens": total_c}
 
 
 # --------------------------------------------------------------------------- #
@@ -2045,13 +2186,14 @@ def _anthropic_tools():
             for n, (_fn, p, d) in _active_tools().items()]
 
 
-def _loop_anthropic(gid, user_messages, cfg, actions):
+def _loop_anthropic(gid, user_messages, cfg, actions, purpose="chat"):
     convo = [{"role": m["role"], "content": m.get("content", "")}
              for m in user_messages if m.get("role") in ("user", "assistant")]
     headers = {"Content-Type": "application/json",
                "x-api-key": cfg["api_key"],
                "anthropic-version": "2023-06-01"}
     url = cfg["base_url"] + "/v1/messages"
+    total_p = total_c = 0
 
     with _llm_client(cfg["timeout"], cfg["base_url"],
                      cfg.get("allow_insecure_lan", False)) as client:
@@ -2062,10 +2204,15 @@ def _loop_anthropic(gid, user_messages, cfg, actions):
             r = client.post(url, headers=headers, json=body)
             r.raise_for_status()
             data = r.json()
+            p, c = _usage_of(data, cfg["provider"])
+            _meter(cfg, purpose, p, c)  # one billed call per provider round
+            total_p += p
+            total_c += c
             blocks = data.get("content", [])
             if data.get("stop_reason") != "tool_use":
                 text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
-                return text.strip() or "(no reply)"
+                return text.strip() or "(no reply)", {
+                    "promptTokens": total_p, "completionTokens": total_c}
             convo.append({"role": "assistant", "content": blocks})
             results = []
             for b in blocks:
@@ -2074,4 +2221,5 @@ def _loop_anthropic(gid, user_messages, cfg, actions):
                     results.append({"type": "tool_result",
                                     "tool_use_id": b["id"], "content": result})
             convo.append({"role": "user", "content": results})
-    return "I've done what I can — ask me to continue if there's more."
+    return "I've done what I can — ask me to continue if there's more.", {
+        "promptTokens": total_p, "completionTokens": total_c}

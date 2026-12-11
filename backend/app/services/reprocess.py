@@ -43,7 +43,7 @@ def run_reprocess(job) -> dict:
         # 2) category — only when empty/other (never override an explicit category).
         recategorized = False
         if (p.category or "").strip().lower() in _STALE:
-            c = classify_food(p.name)
+            c = classify_food(p.name, purpose="reprocess", gid=gid)
             new_cat = (c.get("category") or "").strip()
             if new_cat and new_cat != "other" and new_cat != p.category:
                 p.category = new_cat

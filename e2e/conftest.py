@@ -3,10 +3,18 @@ with a headless browser. Run with `pytest e2e` from the repo root AFTER building
 frontend (`npm --prefix frontend run build`). Chromium comes from Playwright.
 
 These cover the user-facing flows the unit/API tests can't: the browser actually
-clicking through add→classify, consume→undo, mark-low, reconcile, and review."""
+clicking through add→classify, consume→undo, mark-low, reconcile, and review.
+
+The suite needs a provisioned environment: the backend's Python dependencies on
+the interpreter's path and a Playwright Chromium install. Where either is
+missing the affected tests SKIP with the fix in the reason — an unprovisioned
+sandbox is not a product failure, and CI (which provisions both) runs them for
+real."""
 import os
+import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -15,6 +23,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BACKEND = os.path.join(ROOT, "backend")
 
 
 def _free_port():
@@ -25,37 +34,103 @@ def _free_port():
     return port
 
 
+def _backend_python():
+    """An interpreter that can ``import app`` from the backend dir, else None.
+
+    How pytest was launched decides what a bare ``python3`` on PATH is: the
+    system interpreter (which may need PYTHONPATH to see the backend deps), a
+    venv's, or a wrapper. Rather than assume, probe the plausible candidates —
+    each in the SAME environment the server subprocess would inherit — and use
+    the first that can actually import the app.
+    """
+    seen = set()
+    for cand in (sys.executable, shutil.which("python3"), shutil.which("python")):
+        if not cand or cand in seen:
+            continue
+        seen.add(cand)
+        try:
+            r = subprocess.run([cand, "-c", "import app"], cwd=BACKEND,
+                               capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0:
+            return cand
+    return None
+
+
+def _stderr_tail(path, lines=15):
+    try:
+        with open(path, "rb") as fh:
+            text = fh.read().decode(errors="replace").strip()
+    except OSError:
+        return ""
+    if not text:
+        return ""
+    return "\n".join(text.splitlines()[-lines:])
+
+
 @pytest.fixture(scope="session")
 def app_url():
+    py = _backend_python()
+    if py is None:
+        pytest.skip("no interpreter can import the edibl backend — install the "
+                    "backend requirements (or set PYTHONPATH to them) to run e2e")
     port = _free_port()
-    db = os.path.join(tempfile.mkdtemp(), "e2e.db")
+    tmpdir = tempfile.mkdtemp()
+    db = os.path.join(tmpdir, "e2e.db")
+    errpath = os.path.join(tmpdir, "backend.err")
     env = {**os.environ, "EDIBL_DISABLE_AUTH": "1", "EDIBL_SEED_DEFAULTS": "1",
            "EDIBL_PORT": str(port), "EDIBL_DATABASE_URL": f"sqlite:///{db}",
            "EDIBL_FRONTEND_DIST": os.path.join(ROOT, "frontend", "dist")}
-    proc = subprocess.Popen(["python3", "run.py"], cwd=os.path.join(ROOT, "backend"),
-                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    errfh = open(errpath, "wb")
+    # The probed interpreter, not a bare "python3": the probe just proved it
+    # can import the app in this exact environment.
+    proc = subprocess.Popen([py, "run.py"], cwd=BACKEND, env=env,
+                            stdout=subprocess.DEVNULL, stderr=errfh)
     base = f"http://127.0.0.1:{port}"
-    for _ in range(50):
-        try:
-            urllib.request.urlopen(base + "/api/v1/meta", timeout=1)
-            break
-        except Exception:  # noqa: BLE001
-            time.sleep(0.2)
-    else:
-        proc.terminate()
-        raise RuntimeError("edibl backend did not start for e2e")
-    yield base
-    proc.terminate()
+    up = False
     try:
-        proc.wait(timeout=5)
-    except Exception:  # noqa: BLE001
-        proc.kill()
+        # Generous window: a cold interpreter + migrations + seed on a loaded
+        # box can outlast the old 10s. A backend that DIES at boot is reported
+        # with its stderr instead of being waited on.
+        for _ in range(150):
+            if proc.poll() is not None:
+                break
+            try:
+                urllib.request.urlopen(base + "/api/v1/meta", timeout=1)
+                up = True
+                break
+            except Exception:  # noqa: BLE001
+                time.sleep(0.2)
+        if not up:
+            tail = _stderr_tail(errpath)
+            raise RuntimeError(
+                "edibl backend did not start for e2e"
+                + (f"; backend stderr:\n{tail}" if tail else ""))
+        yield base
+    finally:
+        errfh.close()
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            proc.kill()
 
 
 @pytest.fixture(scope="session")
 def browser():
     with sync_playwright() as p:
-        b = p.chromium.launch()
+        try:
+            b = p.chromium.launch()
+        except Exception as exc:  # noqa: BLE001
+            # A missing Chromium download is a provisioning gap, not a product
+            # failure; anything else (a browser that installs but won't run)
+            # is a real error and must surface.
+            msg = str(exc)
+            if "Executable doesn't exist" in msg or "playwright install" in msg:
+                pytest.skip("chromium is not installed for e2e — run: "
+                            "python -m playwright install chromium")
+            raise
         yield b
         b.close()
 

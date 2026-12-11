@@ -10,13 +10,19 @@ because the downgrades were fixed later and for the same reason.
 import os
 import sqlite3
 import subprocess
+import sys
 
 
 # ---- shared harness ----
 
 def _alembic(db, *args):
     env = dict(os.environ, EDIBL_DATABASE_URL=f"sqlite:///{db}")
-    return subprocess.run(["python3", "-m", "alembic", *args],
+    # sys.executable, not "python3": the subprocess must run under the SAME
+    # interpreter as this test session (the one that has alembic installed).
+    # A bare "python3" resolves via PATH and can land on a different
+    # interpreter without alembic — the suite then fails on environment,
+    # not on migrations.
+    return subprocess.run([sys.executable, "-m", "alembic", *args],
                           capture_output=True, text=True, env=env,
                           cwd=os.path.dirname(os.path.dirname(__file__)))
 
@@ -125,3 +131,35 @@ def test_downgrade_0008_rebuilds_acquisition_lots_on_seeded_fk(tmp_path):
     r = _alembic(db, "downgrade", "0007_dedupe_product_barcode")  # 0010+0009+0008
     assert r.returncode == 0, f"0008 downgrade failed:\n{r.stderr[-800:]}"
     _assert_clean(db)
+
+
+# ---- downgrade 0015: drops ONLY the ledger table, and upgrade restores it --- #
+
+def test_downgrade_0015_drops_only_ai_usage_daily(tmp_path):
+    db = str(tmp_path / "u.db")
+    r = _alembic(db, "upgrade", "head")
+    assert r.returncode == 0, r.stderr[-800:]
+    c = sqlite3.connect(db)
+    _insert(c, "groups", {"id": "g", "name": "G"})
+    _insert(c, "ai_usage_daily", {"id": "u", "group_id": "g", "day": "2026-12-10",
+                                  "purpose": "chat", "provider": "openai",
+                                  "model": "gpt-x", "calls": 2,
+                                  "prompt_tokens": 10, "completion_tokens": 5})
+    c.commit()
+    c.close()
+    r = _alembic(db, "downgrade", "0014_product_food_identity")  # runs 0015 down
+    assert r.returncode == 0, f"0015 downgrade failed:\n{r.stderr[-800:]}"
+    c = sqlite3.connect(db)
+    tables = {row[0] for row in
+              c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    c.close()
+    assert "ai_usage_daily" not in tables                  # the ledger went away
+    assert {"groups", "products", "stock_lots"} <= tables   # nothing else went with it
+    # Re-upgrading recreates it cleanly (the guard now sees the table missing).
+    r = _alembic(db, "upgrade", "head")
+    assert r.returncode == 0, r.stderr[-800:]
+    c = sqlite3.connect(db)
+    tables = {row[0] for row in
+              c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    c.close()
+    assert "ai_usage_daily" in tables

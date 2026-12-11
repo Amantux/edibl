@@ -69,6 +69,6 @@ def test_synthesis_is_provider_agnostic(app, monkeypatch, gid):
             "provider": "anthropic", "base_url": "", "api_key": "k", "model": "claude",
             "timeout": 5, "max_steps": 6, "agent_id": ""})
         monkeypatch.setattr("app.services.assistant._complete",
-                            lambda cfg, system, user: '{"description": "a tasty snack", "keywords": ["snack"]}')
+                            lambda cfg, system, user, purpose=None: '{"description": "a tasty snack", "keywords": ["snack"]}')
         out = enrich._synthesize({"name": "Pretzels"}, [{"title": "t", "content": "c"}])
         assert out["description"] == "a tasty snack" and "snack" in out["keywords"]

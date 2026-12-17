@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "invariants": [
+    {
+      "id": "ingress-identity-header-trust",
+      "description": "X-Remote-User-* headers are honoured only from the exact Home Assistant Supervisor ingress peer; every other peer fails closed to the unauthenticated shared user.",
+      "guard": {
+        "file": "backend/app/auth.py",
+        "symbol": "_request_from_ingress"
+      },
+      "mutation": {
+        "file": "backend/app/auth.py",
+        "find": "    return _raw_peer() == _INGRESS_SOURCE",
+        "replace": "    return True"
+      },
+      "tests": [
+        "tests/test_trust_boundaries.py::test_ingress_identity_ignored_off_the_hassio_network",
+        "tests/test_trust_boundaries.py::test_ingress_identity_trusted_only_from_the_supervisor_peer",
+        "tests/test_ingress_auth.py::test_forged_header_from_non_ingress_peer_is_ignored",
+        "tests/test_integration_auth.py::test_forged_ingress_headers_from_untrusted_peer_rejected",
+        "tests/test_integration_auth.py::test_forged_xforwarded_for_supervisor_rejected",
+        "tests/test_frame_headers.py::test_frame_headers_present_for_a_non_ingress_request",
+        "tests/test_frame_headers.py::test_frame_headers_present_for_non_ingress_even_with_auth_disabled"
+      ]
+    },
+    {
+      "id": "read-only-api-key-write-block",
+      "description": "A read-only (access=read) API key may only call read endpoints; write attempts are rejected with 403 at every mutating choke point.",
+      "guard": {
+        "file": "backend/app/auth.py",
+        "symbol": "_read_only_write_blocked"
+      },
+      "mutation": {
+        "file": "backend/app/auth.py",
+        "find": "    return (access == \"read\"\n            and mutating)",
+        "replace": "    return False"
+      },
+      "tests": [
+        "tests/test_trust_boundaries.py::test_read_only_api_key_rejected_for_writes_via_owner_route",
+        "tests/test_key_access.py::test_read_only_key_blocks_post",
+        "tests/test_key_access.py::test_read_only_key_blocks_instance_admin_write",
+        "tests/test_key_access.py::test_mcp_read_key_blocks_write_tool",
+        "tests/test_key_access.py::test_mcp_read_key_blocks_write_on_the_internal_token_path"
+      ]
+    },
+    {
+      "id": "mcp-auth-required",
+      "description": "The MCP endpoint refuses unauthenticated callers in hardened mode, when exposed externally, when a server token is set, or once an mcp-scoped key exists.",
+      "guard": {
+        "file": "backend/edibl_mcp.py",
+        "symbol": "_auth_required"
+      },
+      "mutation": {
+        "file": "backend/edibl_mcp.py",
+        "find": "def _auth_required(server_token: str) -> bool:",
+        "replace": "def _auth_required(server_token: str) -> bool:\n    return False"
+      },
+      "tests": [
+        "tests/test_trust_boundaries.py::test_mcp_unauthenticated_rejected_in_hardened_mode",
+        "tests/test_mcp_auth.py::test_auth_required_hardened_mode",
+        "tests/test_mcp_auth.py::test_auth_required_open_mode_tracks_mcp_key",
+        "tests/test_mcp_auth.py::test_auth_required_server_token_always",
+        "tests/test_mcp_auth.py::test_auth_required_fails_closed_on_db_error",
+        "tests/test_mcp_auth.py::test_expose_external_forces_auth_even_in_open_mode"
+      ]
+    },
+    {
+      "id": "mcp-debug-tool-gate",
+      "description": "MCP debug tools are callable only by a debug-scoped API key, fail-closed, regardless of network exposure or HTTP method.",
+      "guard": {
+        "file": "backend/edibl_mcp.py",
+        "symbol": "_key_scope"
+      },
+      "mutation": {
+        "file": "backend/edibl_mcp.py",
+        "find": "            if _key_scope(raw) != \"debug\":",
+        "replace": "            if False:"
+      },
+      "tests": [
+        "tests/test_key_access.py::test_an_unauthenticated_caller_may_not_call_a_debug_tool",
+        "tests/test_key_access.py::test_a_debug_tool_cannot_be_reached_with_a_non_post_method",
+        "tests/test_key_access.py::test_a_normal_key_may_not_call_a_debug_tool"
+      ]
+    },
+    {
+      "id": "ssrf-url-blocking",
+      "description": "Owner-supplied sibling/LLM URLs resolving to link-local addresses are refused before any token-bearing outbound request is built.",
+      "guard": {
+        "file": "backend/app/services/url_guard.py",
+        "symbol": "llm_url_ok"
+      },
+      "mutation": {
+        "file": "backend/app/services/url_guard.py",
+        "find": "        if addr.is_link_local:",
+        "replace": "        if False:"
+      },
+      "tests": [
+        "tests/test_trust_boundaries.py::test_mymeal_save_time_rejects_blocked_url",
+        "tests/test_trust_boundaries.py::test_sibling_url_blocked_before_token_bearing_request",
+        "tests/test_mymeal_ssrf.py::test_link_local_mymeal_url_is_refused_before_the_request",
+        "tests/test_chat_ssrf.py::test_run_chat_refuses_a_link_local_base_url",
+        "tests/test_chat_ssrf.py::test_complete_refuses_a_link_local_base_url",
+        "tests/test_security.py::test_assistant_base_url_blocks_link_local_ssrf",
+        "tests/test_security_hardening.py::test_link_local_base_url_is_refused_without_a_request",
+        "tests/test_security_hardening.py::test_guard_refuses_unsafe_urls"
+      ]
+    },
+    {
+      "id": "rate-limit-budget",
+      "description": "Inbound per-endpoint rate limits are enforced and answered with 429 too many requests, slow down.",
+      "guard": {
+        "file": "backend/app/api/users.py",
+        "symbol": "register"
+      },
+      "mutation": {
+        "file": "backend/app/api/users.py",
+        "find": "@limiter.limit(\"5 per minute\")",
+        "replace": "@limiter.limit(\"9999 per minute\")"
+      },
+      "tests": [
+        "tests/test_trust_boundaries.py::test_register_rate_limited_to_5_per_minute"
+      ]
+    }
+  ]
+}

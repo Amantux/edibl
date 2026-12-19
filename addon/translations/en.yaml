@@ -17,6 +17,14 @@ configuration:
     description: >-
       e.g. http://homeassistant.local:11434 for Ollama, or an OpenAI-compatible
       base URL. Leave blank to use the provider default.
+  llm_allow_insecure_lan:
+    name: Allow plain HTTP for the LLM on your local network
+    description: >-
+      Owner opt-in for a plain-HTTP LLM base URL (e.g. a local Ollama without
+      a certificate). When on, http:// is accepted on loopback and the private
+      LAN (10/8, 172.16/12, 192.168/16); prompts and API keys then travel
+      unencrypted. Off by default. Link-local/cloud-metadata addresses
+      (169.254.x.x) stay blocked even when this is on.
   llm_api_key:
     name: LLM API key
     description: API key for openai / anthropic. Not needed for a local Ollama.

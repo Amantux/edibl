@@ -6,39 +6,62 @@ to validate it, so a value set via env/add-on options reached httpx unchecked.
 This module is the single implementation both the save path (api/assistant.py)
 and the use path (services/assistant.py::_fetch_models) call.
 
-Blocks link-local (notably the cloud metadata endpoint 169.254.169.254 / fe80::)
-while still allowing loopback and private LAN, where a self-hosted Ollama
-legitimately runs.
+Policy: https anywhere; plain HTTP on loopback only (the single-box install);
+a plain-HTTP RFC1918 private-LAN base URL — the common self-hosted-Ollama
+case — needs the owner opt-in (LLM_ALLOW_INSECURE_LAN / add-on option
+llm_allow_insecure_lan). Public addresses stay HTTPS-only. Link-local (notably
+the cloud metadata endpoint 169.254.169.254 / fe80::) is always refused, and
+the opt-in never relaxes it.
 
-Fail closed: a host that cannot be resolved (or is malformed) is refused rather
-than allowed through, so an unresolvable endpoint never reaches a real request.
-
-Outbound traffic is then sent through :class:`PinnedHTTPTransport` — the socket
-connects to the validated IP while keeping the original host for the TLS SNI and
-the Host header, so the endpoint that was validated is the one that answers.
+Fail closed: a host that cannot be resolved (or a malformed URL) is refused, not
+allowed through. The host is resolved ONCE, every resolved address is validated,
+and the outbound client is pinned to the validated addresses
+(:func:`pinned_client`) — the socket connects to a validated IP while keeping the
+original host for the TLS SNI and the Host header, so a resolver that changed
+between the check and the connect (DNS rebinding) is refused at connect time.
 """
 from __future__ import annotations
 
 import ipaddress
+import logging
 import socket
 from typing import Iterable
-from urllib.parse import urlparse
+from urllib.parse import urlsplit, urlparse
 
 import httpx
 
+# The ranges the owner opt-in (LLM_ALLOW_INSECURE_LAN) admits for plain HTTP:
+# the RFC1918 private LAN set. Deliberately not ipaddress.is_private, which is
+# too broad (it also covers 100.64/10 carrier-grade NAT and friends).
+_PRIVATE_LAN = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
 
-def resolve_and_validate(url):
+_LOGGER = logging.getLogger(__name__)
+
+
+def resolve_and_validate(url, allow_insecure_lan: bool = False):
     """Resolve the host ONCE and validate every resolved address.
 
-    Return ``(ok, pinned_addresses, error)``: the verdict, why it was refused
-    (``None`` when allowed), and the list of validated IP strings the outbound
-    request may pin at connect time — ``None`` when there is nothing to pin (a
-    blank URL falls back to the configured default).
+    Return ``(ok, pinned, error)``: the verdict, the list of validated address
+    strings the outbound request pins at connect time (``None`` when there is
+    nothing to pin — a blank URL falls back to the configured default), and why
+    it was refused (``None`` when allowed).
 
-    The host is resolved a single time here and every address it resolves to is
-    validated before the result is returned, so the caller can pin the validated
-    address at connect time. Fails closed: an unresolvable / malformed host is
-    refused rather than allowed through to a real request.
+    Fails closed: an unresolvable / malformed host is refused rather than allowed
+    through to a real request, so the check and the connect can never disagree
+    about where the request goes.
+
+    Policy: https anywhere; plain HTTP on loopback only; a plain-HTTP RFC1918
+    base URL needs the owner opt-in ``allow_insecure_lan``
+    (``LLM_ALLOW_INSECURE_LAN`` / add-on option ``llm_allow_insecure_lan``) —
+    the common self-hosted-Ollama case — and only when EVERY resolved address is
+    in the LAN set, so a name resolving to both a LAN and a public address
+    cannot smuggle traffic out. Public addresses stay HTTPS-only. Link-local
+    wins over everything and is never relaxed, opt-in or not. A plain-HTTP
+    refusal names the opt-in, so the save-time 422 tells the owner what to flip.
 
     Blank ``url`` → ``(True, None, None)``. Scheme must be http/https; a host is
     required. Each resolved address is checked (IPv4-mapped IPv6 unwrapped first)
@@ -56,25 +79,50 @@ def resolve_and_validate(url):
     try:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError):
-        # Unresolvable / malformed host: refuse (fail closed) rather than letting
-        # a real request try to reach it.
+        # Fail closed: an unresolvable / malformed host is refused rather than
+        # letting a real request try to reach it.
         return False, None, "base URL host could not be resolved"
-    pinned = []
+    addrs = []
     for info in infos:
         addr = ipaddress.ip_address(info[4][0])
         # An IPv4-mapped IPv6 address (::ffff:169.254.169.254) connects to the real
         # IPv4 on a dual-stack host, so test the mapped v4, not the v6 wrapper.
         if addr.version == 6 and addr.ipv4_mapped is not None:
             addr = addr.ipv4_mapped
+        addrs.append(addr)
+    # Link-local first, never relaxed: cloud-metadata services answer on this
+    # range, and no owner opt-in may reach it.
+    for addr in addrs:
         if addr.is_link_local:
             return False, None, "base URL host is not allowed"
+    pinned = []
+    for addr in addrs:
         ip_str = str(addr)
         if ip_str not in pinned:
             pinned.append(ip_str)
-    return True, pinned, None
+    if parsed.scheme == "https":
+        return True, pinned, None
+    # Plain HTTP. Loopback is the single-box install; the opt-in admits the
+    # RFC1918 LAN (the common self-hosted-Ollama case), and only when EVERY
+    # address is LAN. Everything else — public addresses included, they must
+    # serve HTTPS — is refused. Fail closed: one disallowed address refuses the
+    # whole URL, so a name resolving to both a LAN and a public address cannot
+    # smuggle traffic out.
+    if all(addr.is_loopback for addr in addrs):
+        return True, pinned, None
+    if allow_insecure_lan and all(
+            any(addr in net for net in _PRIVATE_LAN) for addr in addrs):
+        # Host only in the log line — never the path, query or userinfo.
+        _LOGGER.debug("plain-HTTP LLM base URL allowed on local network: %s", host)
+        return True, pinned, None
+    return False, None, (
+        "plain HTTP base URLs are only allowed on loopback/private LAN networks; "
+        "enable the owner option EDIBL_LLM_ALLOW_INSECURE_LAN (add-on option "
+        "llm_allow_insecure_lan) to allow plain HTTP on your local network"
+    )
 
 
-def llm_url_ok(url):
+def llm_url_ok(url, allow_insecure_lan=False):
     """Return (ok, error). Blank URL → ok (falls back to the configured default).
 
     Thin wrapper over :func:`resolve_and_validate` for callers that only need the
@@ -83,11 +131,81 @@ def llm_url_ok(url):
 
     Fails closed: a host that cannot be resolved (or is malformed) is refused
     rather than allowed through, so an unresolvable endpoint never reaches a real
-    request. Not hardened against DNS-rebinding, an acceptable residual for a
-    semi-trusted owner configuring their own endpoint.
+    request.
     """
-    ok, _pinned, err = resolve_and_validate(url)
+    ok, _pinned, err = resolve_and_validate(url, allow_insecure_lan=allow_insecure_lan)
     return ok, err
+
+
+# --- Per-hop redirect policy -------------------------------------------------
+#
+# The base URL is validated at the point of USE (llm_url_ok above, plus
+# _assert_base_url_ok / _fetch_models in the assistant), but the outbound request
+# can be answered with a redirect that moves to another origin. The per-hop policy
+# lives here, next to the guard, so the redirect-following path re-validates every
+# resolved target and drops credentials on an origin change — no duplicated guard.
+
+_RE_CREDENTIAL_HEADERS = frozenset(
+    {"authorization", "cookie", "proxy-authorization"}
+)
+_API_KEY_SUFFIX = "api-key"
+
+
+def _origin(url) -> tuple:
+    """(scheme, host, port) of a URL, with default ports normalised away."""
+    parts = urlsplit(str(url))
+    scheme = (parts.scheme or "").lower()
+    port = parts.port
+    if scheme == "http" and port == 80:
+        port = None
+    elif scheme == "https" and port == 443:
+        port = None
+    return (scheme, (parts.hostname or "").lower(), port)
+
+
+def same_origin(url_a, url_b) -> bool:
+    """True when two URLs share the same origin (scheme + host + port)."""
+    return _origin(url_a) == _origin(url_b)
+
+
+def is_credential_header(name) -> bool:
+    """True for Authorization / Cookie / Proxy-Authorization / X-Api-Key-style headers."""
+    key = (name or "").lower()
+    if key in _RE_CREDENTIAL_HEADERS:
+        return True
+    # X-Api-Key-style custom auth headers: `x-api-key`, `X-API-KEY`, `vendor-api-key`, ...
+    return key.endswith(_API_KEY_SUFFIX)
+
+
+def strip_credentials(request) -> None:
+    """Drop every credential-bearing header from an outbound hop, in place."""
+    for key in [k for k in list(request.headers) if is_credential_header(k)]:
+        del request.headers[key]
+
+
+def llm_hop_hook(base_url: str, allow_insecure_lan: bool = False):
+    """Build the httpx ``request`` event hook enforcing the redirect policy.
+
+    httpx emits this hook once per hop of a followed redirect chain — the initial
+    request, then each resolved redirect target — immediately before the transport
+    is contacted, so the target is re-validated here right before connecting and
+    credentials are dropped when the hop changes origin. Raise to fail closed; a
+    same-origin hop forwards its headers unchanged.
+
+    *allow_insecure_lan* is the owner opt-in the base URL was checked with; every
+    hop is held to the same policy, so an allowed plain-HTTP LAN base URL does
+    not have its own first hop refused.
+    """
+
+    def _hook(request) -> None:
+        url = str(request.url)
+        ok, err = llm_url_ok(url, allow_insecure_lan=allow_insecure_lan)
+        if not ok:
+            raise ValueError(f"refusing to reach that base URL: {err}")
+        if not same_origin(url, base_url):
+            strip_credentials(request)
+
+    return _hook
 
 
 class PinnedHTTPTransport(httpx.HTTPTransport):

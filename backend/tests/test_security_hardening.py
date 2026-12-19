@@ -52,7 +52,9 @@ def test_link_local_base_url_is_refused_without_a_request(monkeypatch):
 
 
 def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
-    """The guard must NOT break a self-hosted Ollama on the LAN/loopback."""
+    """The guard must NOT break a self-hosted Ollama on the LAN/loopback —
+    plain HTTP on the LAN now requires the owner opt-in (LLM_ALLOW_INSECURE_LAN);
+    the flag-off refusal is pinned in test_url_guard_lan.py."""
     from app.services import assistant as svc
 
     called = {}
@@ -82,18 +84,28 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
     monkeypatch.setattr(httpx, "Client", _Client)
     monkeypatch.setattr(svc, "_ollama_headers", lambda cfg: {})
 
-    assert svc._fetch_models(_cfg("http://192.168.1.50:11434")) == ["llama3", "mistral"]
+    cfg = _cfg("http://192.168.1.50:11434")
+    cfg["allow_insecure_lan"] = True
+    assert svc._fetch_models(cfg) == ["llama3", "mistral"]
     assert called["url"] == "http://192.168.1.50:11434/api/tags"
 
 
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:11434",        # loopback — the single-box install
-    "http://192.168.1.50:11434",     # private LAN — a NAS running Ollama
     "https://api.openai.com/v1",     # public provider
 ])
 def test_guard_allows_legitimate_hosts(url):
     ok, err = llm_url_ok(url)
     assert ok, err
+
+
+def test_guard_allows_plain_http_lan_only_with_the_opt_in():
+    # A NAS running Ollama on the private LAN: refused by default, allowed once
+    # the owner opts in. The refusal names the switch so a 422 is actionable.
+    ok, err = llm_url_ok("http://192.168.1.50:11434")
+    assert not ok
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in err
+    assert llm_url_ok("http://192.168.1.50:11434", allow_insecure_lan=True) == (True, None)
 
 
 @pytest.mark.parametrize("url", [
@@ -117,7 +129,9 @@ def _fake_resolve(monkeypatch, addresses):
 
 def test_resolve_and_validate_pins_the_validated_public_ip(monkeypatch):
     _fake_resolve(monkeypatch, ["8.8.8.8"])
-    ok, pinned, err = resolve_and_validate("http://api.openai.com/v1")
+    # HTTPS: public providers are allowed anywhere (the base policy keeps
+    # plain HTTP loopback/LAN-only, so the pinning proof uses https).
+    ok, pinned, err = resolve_and_validate("https://api.openai.com/v1")
     assert ok is True
     assert err is None
     assert pinned == ["8.8.8.8"]
@@ -189,9 +203,25 @@ def test_llm_url_ok_fails_closed_on_a_malformed_host(monkeypatch):
 
 def test_llm_url_ok_allows_a_public_address(monkeypatch):
     _fake_resolve(monkeypatch, ["8.8.8.8"])
-    ok, err = llm_url_ok("http://api.openai.com/v1")
+    # HTTPS: public providers are allowed anywhere (plain HTTP to public
+    # addresses is refused — see the test below).
+    ok, err = llm_url_ok("https://api.openai.com/v1")
     assert ok is True
     assert err is None
+
+
+def test_llm_url_ok_refuses_plain_http_to_a_public_address(monkeypatch):
+    """The base policy (http-to-private-only) holds through the merge: public
+    providers must serve HTTPS — plain HTTP to a PUBLIC address is refused, and
+    the LAN opt-in does not relax it (it admits the private LAN only). The PR's
+    resolve-once/pinning hardens the check; it does not widen the policy."""
+    _fake_resolve(monkeypatch, ["8.8.8.8"])
+    ok, err = llm_url_ok("http://api.openai.com/v1")
+    assert ok is False
+    assert "loopback/private LAN" in err
+    ok, err = llm_url_ok("http://api.openai.com/v1", allow_insecure_lan=True)
+    assert ok is False
+    assert "loopback/private LAN" in err
 
 
 def test_llm_url_ok_refuses_a_link_local_host(monkeypatch):
@@ -356,14 +386,14 @@ def test_outbound_llm_request_is_refused_when_the_resolver_rebinds_to_an_interna
 ):
     """DNS rebinding: the check-time resolution said PUBLIC (ok, pinned), but by
     connect time the resolver answers with an internal address — the request must be
-    refused and never sent."""
+    refused and never sent. The base URL is https because the merged policy keeps
+    public addresses HTTPS-only."""
     _fake_rebinding_resolver(monkeypatch, internal_ip=internal_ip)
     from app.services import assistant as svc
-    from app.services.url_guard import PinnedHTTPTransport
 
     sent = _fake_pinned_client(monkeypatch, "8.8.8.8", 80, ["8.8.8.8"])
 
-    cfg = {"provider": "ollama", "base_url": "http://api.openai.com/v1", "api_key": "k",
+    cfg = {"provider": "ollama", "base_url": "https://api.openai.com/v1", "api_key": "***",
            "model": "x", "timeout": 5}
     with pytest.raises(ValueError):
         svc._complete(cfg, "sys", "user")
@@ -373,11 +403,10 @@ def test_outbound_llm_request_is_refused_when_the_resolver_rebinds_to_an_interna
 def test_fetch_models_refuses_the_llm_request_when_the_resolver_rebinds(monkeypatch):
     _fake_rebinding_resolver(monkeypatch)
     from app.services import assistant as svc
-    from app.services.url_guard import PinnedHTTPTransport
 
     sent = _fake_pinned_client(monkeypatch, "8.8.8.8", 80, ["8.8.8.8"])
     with pytest.raises(ValueError):
-        svc._fetch_models({"provider": "ollama", "base_url": "http://api.openai.com/v1",
+        svc._fetch_models({"provider": "ollama", "base_url": "https://api.openai.com/v1",
                            "api_key": "", "timeout": 5})
     assert sent["n"] == 0
 

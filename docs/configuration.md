@@ -79,6 +79,7 @@ docker compose run --rm app python3 -m app.config_check
 |---|---|---|---|---|---|
 | `EDIBL_LLM_PROVIDER` | enum/int | `_(empty)_` | no | `llm_provider` | Which LLM backend the assistant uses. Blank = rules only. |
 | `EDIBL_LLM_BASE_URL` | string | `_(empty)_` | no | `llm_base_url` | Base URL of the LLM server (local Ollama, an OpenAI-compatible gateway, or blank for the provider default). |
+| `EDIBL_LLM_ALLOW_INSECURE_LAN` | boolean | `false` | no | `llm_allow_insecure_lan` | Owner opt-in: allow a plain-HTTP LLM base URL on the private LAN (10/8, 172.16/12, 192.168/16). Off by default — HTTPS is required for non-loopback hosts, and link-local (cloud metadata) is always refused. |
 | `EDIBL_LLM_API_KEY` | string | `_(empty)_` | **yes** | `llm_api_key` | API key for the configured LLM provider. Supports `EDIBL_LLM_API_KEY_FILE`. |
 | `EDIBL_LLM_MODEL` | string | `_(empty)_` | no | `llm_model` | Model name for the configured LLM provider. |
 | `EDIBL_LLM_AGENT_ID` | string | `_(empty)_` | no | `llm_agent_id` | Only for the `homeassistant` provider: which HA conversation agent to target (e.g. conversation.ollama). Blank = HA's default agent. |

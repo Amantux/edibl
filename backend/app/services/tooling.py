@@ -45,10 +45,11 @@ def _job_cfg_or_raise(gid, kind, opts):
     return cfg
 
 
-def _complete_obj(cfg, system, user) -> dict:
-    """One completion → parsed JSON object, or {} on any failure."""
+def _complete_obj(cfg, system, user, purpose) -> dict:
+    """One completion → parsed JSON object, or {} on any failure. ``purpose``
+    labels the call in the household's usage ledger."""
     try:
-        reply = assistant._complete(cfg, system, user)
+        reply = assistant._complete(cfg, system, user, purpose)
         s, e = reply.find("{"), reply.rfind("}")
         if s != -1 and e > s:
             data = json.loads(reply[s:e + 1])
@@ -112,7 +113,7 @@ def run_categorize(job) -> dict:
                   + f"Product: {p.name}. Brand: {p.brand or '—'}.\n"
                   'Respond ONLY as JSON: {"category": "<one of the list>", '
                   '"confidence": 0.0-1.0, "rationale": "<short>"}.')
-        out = _complete_obj(cfg, _CATEGORIZE_SYSTEM, prompt)
+        out = _complete_obj(cfg, _CATEGORIZE_SYSTEM, prompt, purpose="categorize")
         # Normalize "dry goods" → "dry_goods" so canonical multi-word categories match.
         name = (out.get("category") or "").strip().lower().replace(" ", "_")[:64]
         # "other" is the uncategorized sentinel, NOT a real categorization — skip it,
@@ -159,7 +160,7 @@ def run_cluster(job) -> dict:
               + f"Products (index: name):\n{listing}\n"
               'Respond ONLY as JSON: {"clusters": [{"name": "...", "indices": [0,3], '
               '"confidence": 0.0-1.0, "rationale": "<short>"}]}.')
-    data = _complete_obj(cfg, _CLUSTER_SYSTEM, prompt)
+    data = _complete_obj(cfg, _CLUSTER_SYSTEM, prompt, purpose="cluster")
     valid = {p.id for p in products}
     proposed = 0
     for c in (data.get("clusters") or []):

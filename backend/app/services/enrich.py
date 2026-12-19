@@ -55,7 +55,7 @@ def _complete_json(system, user, cfg=None) -> dict | None:
     cfg = cfg or _cfg()
     if cfg.get("provider") not in _PROVIDERS:
         return None
-    reply = _complete(cfg, system, user)
+    reply = _complete(cfg, system, user, purpose="enrich")
     s, e = reply.find("{"), reply.rfind("}")
     if s != -1 and e > s:
         data = json.loads(reply[s:e + 1])

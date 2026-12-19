@@ -48,15 +48,39 @@ def _active_job(gid: str, kind: str) -> Job | None:
             .first())
 
 
+def _assert_ai_budget(gid: str) -> None:
+    """Refuse NEW jobs once this household's metered tokens today have reached
+    its daily AI budget (``ai_budget`` setting; unset — or corrupt/negative —
+    reads as no budget, so the gate can never be poisoned by hand-edited data).
+
+    The gate is a pause, not a quota: it reads without locking, so two
+    concurrent enqueues may both pass before either job runs, and jobs already
+    in the queue keep running to completion. Chat never goes through the job
+    queue, so it is structurally unaffected either way.
+    """
+    from .ai_usage import today_tokens
+    from .settings import get_ai_budget
+
+    budget = get_ai_budget(gid)
+    if budget is not None and today_tokens(gid) >= budget:
+        raise JobError("daily AI budget reached")
+
+
 def enqueue(kind: str, gid: str, params: dict | None = None) -> Job:
     """Create a pending job, or return the group's existing active job of this kind.
 
     One active job per group+kind is enforced by a partial unique index, so two
     concurrent enqueues can't both create one — the loser's INSERT hits the
     constraint and we return the winner instead of racing two jobs.
+
+    Gated on the household's daily AI token budget (see ``_assert_ai_budget``):
+    every registered kind is LLM-driven, so the gate covers them all uniformly;
+    it lives here — not in the API layer — so internal enqueuers are covered
+    too. The gate is advisory (a pause, not a quota): no locking.
     """
     if kind not in _HANDLERS:
         raise JobError(f"unknown job kind '{kind}'")
+    _assert_ai_budget(gid)
     existing = _active_job(gid, kind)
     if existing:
         return existing

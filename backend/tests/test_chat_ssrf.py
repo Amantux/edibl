@@ -43,11 +43,39 @@ def test_complete_refuses_a_link_local_base_url(monkeypatch):
     cfg = {"provider": "ollama", "base_url": "http://169.254.169.254",
            "api_key": "k", "model": "x", "timeout": 5}
     with pytest.raises(ValueError):
-        assistant._complete(cfg, "sys", "user")
+        assistant._complete(cfg, "sys", "user", purpose="chat")
+
+
+def test_test_connection_refuses_a_link_local_base_url(monkeypatch):
+    """The Test-connection verdict must run the SAME guard as the chat path:
+    a link-local base URL gets guard_ok False + a guard_reason, and — since the
+    button probes an owner-entered URL — must not open a client either."""
+    import httpx
+    opened = {"n": 0}
+
+    def spy(*a, **k):
+        opened["n"] += 1
+        raise AssertionError("client opened for blocked URL")
+
+    monkeypatch.setattr(httpx, "Client", spy)
+    _cfg_linklocal(monkeypatch)
+
+    verdict = assistant.test_connection()
+    assert verdict["configured"] is True
+    assert verdict["guard_ok"] is False and verdict["guard_reason"]
+    assert verdict["reachable"] is False and verdict["model_count"] == 0
+    assert verdict["hint"], "a blocked URL needs a hint for the UI"
+    # Same verdict when the URL arrives as an explicit argument — the Settings
+    # form path that tests a base URL before it is saved.
+    verdict2 = assistant.test_connection(base_url="http://169.254.169.254")
+    assert verdict2["guard_ok"] is False and verdict2["reachable"] is False
+    assert opened["n"] == 0, "test_connection reached the network for a blocked base URL"
 
 
 def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
-    """The guard must not break a self-hosted LAN LLM — the whole point."""
+    """The guard must not break a self-hosted LAN LLM — the whole point — but
+    plain HTTP on the LAN now requires the owner opt-in (LLM_ALLOW_INSECURE_LAN).
+    Flag-off refusal is pinned in test_url_guard_lan.py."""
     import httpx
     called = {}
 
@@ -66,8 +94,9 @@ def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
 
     monkeypatch.setattr(httpx, "Client", _Client)
     cfg = {"provider": "ollama", "base_url": "http://192.168.1.5:11434",
-           "api_key": "k", "model": "x", "timeout": 5}
-    assistant._complete(cfg, "sys", "user")
+           "api_key": "k", "model": "x", "timeout": 5,
+           "allow_insecure_lan": True}
+    assistant._complete(cfg, "sys", "user", purpose="chat")
     assert called["url"].startswith("http://192.168.1.5:11434")
 
 
@@ -126,7 +155,7 @@ def test_same_origin_redirect_keeps_sending_credentials(monkeypatch):
     _llm_client_over_fake_transport(monkeypatch, handler)
     monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
 
-    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert assistant._complete(_ollama_cfg(), "sys", "user", purpose="chat") == "ok"
     assert len(hops) == 2, "the followed redirect should reach the model"
     first_url, first_headers = hops[0]
     second_url, second_headers = hops[1]
@@ -158,7 +187,7 @@ def test_cross_origin_redirect_arrives_with_no_credential_headers(monkeypatch):
     _llm_client_over_fake_transport(monkeypatch, handler)
     monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
 
-    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert assistant._complete(_ollama_cfg(), "sys", "user", purpose="chat") == "ok"
     assert len(hops) == 2, "the followed redirect should reach the model"
     first_url, first_headers = hops[0]
     second_url, second_headers = hops[1]
@@ -194,7 +223,7 @@ def test_multi_hop_same_then_cross_origin_drops_credentials_on_cross_hop(monkeyp
     _llm_client_over_fake_transport(monkeypatch, handler)
     monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
 
-    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert assistant._complete(_ollama_cfg(), "sys", "user", purpose="chat") == "ok"
     assert len(hops) == 3, "the same-origin → cross-origin chain should be followed"
 
     first_url, first_headers = hops[0]

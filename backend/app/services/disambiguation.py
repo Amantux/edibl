@@ -195,7 +195,8 @@ def explain_candidates(gid, query, candidates, *, allow_autoresolve=False,
                              "location", "lots", "nextExpiry")}
                            for c in candidates],
         })
-        reply = assistant._complete(cfg, _DISAMBIGUATE_SYSTEM, payload)
+        reply = assistant._complete(cfg, _DISAMBIGUATE_SYSTEM, payload,
+                                purpose="disambiguate")
         if reply:
             s, e = reply.find("{"), reply.rfind("}")
             if s != -1 and e != -1 and e > s:

@@ -10,7 +10,7 @@ def _use_llm(monkeypatch, reply):
         "provider": "ollama", "base_url": "", "api_key": "", "model": "m",
         "timeout": 5, "max_steps": 6, "agent_id": ""})
     monkeypatch.setattr("app.services.assistant._complete",
-                        lambda cfg, system, user: reply)
+                        lambda cfg, system, user, purpose=None: reply)
 
 
 def _run(kind, gid):
@@ -168,7 +168,7 @@ def test_categorize_applies_model_override(auth_client, app, monkeypatch, gid):
             "provider": "ollama", "base_url": "", "api_key": "", "model": "default",
             "timeout": 5, "max_steps": 6, "agent_id": ""})
 
-        def fake_complete(cfg, system, user):
+        def fake_complete(cfg, system, user, purpose=None):
             captured["model"] = cfg["model"]
             return '{"category": "dairy", "confidence": 0.1}'
         monkeypatch.setattr("app.services.assistant._complete", fake_complete)

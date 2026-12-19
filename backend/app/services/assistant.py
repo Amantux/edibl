@@ -1143,21 +1143,49 @@ def _job_key(ov, c, provider):
     return ""
 
 
-def _assert_base_url_ok(cfg) -> None:
+def _assert_base_url_ok(cfg) -> list:
     """SSRF guard at the point of USE for the LLM base URL.
 
-    llm_url_ok runs at save-time, in list_models and in job opts — but the chat
-    and completion paths built cfg via _cfg() (which reads LLM_BASE_URL / add-on
-    options directly) and posted to it with the API key attached, never
+    resolve_and_validate runs at save-time, in list_models and in job opts — but the
+    chat and completion paths built cfg via _cfg() (which reads LLM_BASE_URL /
+    add-on options directly) and posted to it with the API key attached, never
     checking. An env/options link-local value therefore bypassed every other
-    guard. Runs on every outbound call. Empty base_url (the homeassistant
-    provider uses the Supervisor) is allowed by llm_url_ok.
+    guard. Runs on every outbound call; the validated address(es) it returns are what
+    the outbound client pins to (``None`` when there is nothing to pin — a blank URL
+    falls back to the configured default). Empty base_url (the homeassistant provider
+    uses the Supervisor) is allowed by the guard.
     """
-    from .url_guard import llm_url_ok
-    ok, err = llm_url_ok(cfg.get("base_url") or "",
-                         allow_insecure_lan=cfg.get("allow_insecure_lan", False))
+    from .url_guard import resolve_and_validate
+    ok, pinned, err = resolve_and_validate(
+        cfg.get("base_url") or "",
+        allow_insecure_lan=cfg.get("allow_insecure_lan", False))
     if not ok:
         raise ValueError(f"refusing to reach that base URL: {err}")
+    return pinned
+
+
+def _llm_client(cfg, timeout=None):
+    """The outbound LLM client for ``cfg``'s base URL.
+
+    Fail closed: the base URL must pass the SSRF guard (see :func:`_assert_base_url_ok`)
+    and the returned client connects the socket to one of the validated addresses —
+    the pinned transport keeps the original host for the TLS SNI + Host header, so the
+    endpoint that was validated is the one that answers. Redirects are still followed
+    (a provider may answer with a 3xx to another path or host) under the consolidated
+    redirect policy: every hop is re-validated by the URL guard (url_guard.llm_hop_hook)
+    with the owner opt-in the base URL was checked with, carried through, so an allowed
+    plain-HTTP LAN base URL is not refused by its own hop check, and credential headers
+    are dropped on a hop that changes origin. ``timeout`` overrides the
+    configured LLM timeout (the model-listing path caps at 15s).
+    """
+    from .url_guard import llm_hop_hook, pinned_client
+    return pinned_client(
+        cfg["base_url"], _assert_base_url_ok(cfg),
+        timeout=cfg["timeout"] if timeout is None else timeout,
+        follow_redirects=True,
+        event_hooks={"request": [llm_hop_hook(
+            cfg["base_url"], allow_insecure_lan=cfg.get("allow_insecure_lan", False))]},
+    )
 
 
 def _usage_of(data, provider):
@@ -1191,28 +1219,6 @@ def _meter(cfg, purpose, prompt_tokens, completion_tokens):
     except Exception:  # noqa: BLE001 — metering is diagnostic, never load-bearing
         _LOGGER.warning("ai_usage: metering failed (purpose=%s)", purpose,
                         exc_info=True)
-
-
-def _llm_client(timeout, base_url, allow_insecure_lan=False):
-    """httpx client for the LLM endpoints, under the consolidated redirect policy.
-
-    Redirects are followed (a provider may answer with a 3xx to another path or
-    host), and the policy hook re-runs the URL guard + drops credential headers on
-    every hop — see app/services/url_guard.llm_hop_hook. The initial hop is the
-    configured base URL; each followed hop is re-validated against it. The owner
-    opt-in the base URL was checked with is carried through, so an allowed
-    plain-HTTP LAN base URL is not refused by its own hop check.
-    """
-    import httpx
-
-    from .url_guard import llm_hop_hook
-
-    return httpx.Client(
-        timeout=timeout,
-        follow_redirects=True,
-        event_hooks={"request": [llm_hop_hook(base_url,
-                                              allow_insecure_lan=allow_insecure_lan)]},
-    )
 
 
 def _cfg(gid=None):
@@ -1292,9 +1298,9 @@ def job_cfg(gid, kind, opts=None):
         # Validated at the point of USE: this can also arrive through per-run
         # opts, which never pass the settings endpoint's guard. The owner
         # opt-in comes from the chat cfg (_cfg()), not from the per-run opts.
-        from .url_guard import llm_url_ok
-        ok, err = llm_url_ok(base_url,
-                             allow_insecure_lan=cfg.get("allow_insecure_lan", False))
+        from .url_guard import resolve_and_validate
+        ok, _pinned, err = resolve_and_validate(
+            base_url, allow_insecure_lan=cfg.get("allow_insecure_lan", False))
         if not ok:
             raise ValueError(f"the async AI server URL is not allowed: {err}")
         cfg["base_url"] = base_url
@@ -1429,22 +1435,16 @@ def reset_settings(gid):
 
 def _fetch_models(cfg):
     """Query the provider for its available models. Best-effort; raises on error."""
-    from .url_guard import llm_url_ok
-
     p = cfg["provider"]
     # Validate at the point of USE, before any HTTP client exists: the /assistant
     # settings endpoint guards what it saves, but a base URL supplied through the
     # environment or the add-on options never passes through there. HTTPS stays
     # the secure default; loopback is the single-box install; a plain-HTTP
     # private-LAN server (the common self-hosted Ollama case) needs the owner
-    # opt-in; link-local — the cloud metadata endpoint — is always refused.
-    ok, err = llm_url_ok(cfg["base_url"],
-                         allow_insecure_lan=cfg.get("allow_insecure_lan", False))
-    if not ok:
-        raise ValueError(f"refusing to reach that base URL: {err}")
-
-    with _llm_client(min(cfg["timeout"], 15), cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    # opt-in; link-local — the cloud metadata endpoint — is always refused. The
+    # check runs inside _llm_client, which then builds the client pinned to the
+    # validated address.
+    with _llm_client(cfg, timeout=min(cfg["timeout"], 15)) as client:
         if p == "ollama":
             r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
             r.raise_for_status()
@@ -1527,14 +1527,18 @@ def test_connection(provider=None, base_url=None, api_key=None):
         verdict["hint"] = ("Choose an AI provider (ollama, openai, or anthropic) "
                            "in Settings -> AI.")
         return verdict
-    if not guard_ok:
-        verdict["hint"] = guard_reason
-        return verdict
     if provider == "homeassistant":
         # Same handling as list_models: models are managed in Home Assistant's
         # Ollama integration, so there is no model list to fetch and nothing to
         # ping — the verdict reports that instead of claiming a connection.
+        # This path pings nothing, so the guard verdict (computed above and
+        # reported honestly in guard_ok/guard_reason) never gates here — the
+        # same shape as list_models, which returns this message without
+        # consulting the guard at all.
         verdict["hint"] = "Models are managed in Home Assistant's Ollama integration."
+        return verdict
+    if not guard_ok:
+        verdict["hint"] = guard_reason
         return verdict
     try:
         models = _fetch_models(cfg)
@@ -1560,7 +1564,6 @@ def run_chat(gid, messages):
                 "model": None, "enabled": False}
     actions = []
     try:
-        _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
         if provider == "homeassistant":
             reply, usage = _relay_homeassistant(messages, cfg)
         elif provider == "anthropic":
@@ -1596,7 +1599,6 @@ def run_chat_stream(gid, messages):
     actions = []
     usage = None
     try:
-        _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
         if provider in ("ollama", "openai"):
             reply, usage = yield from _stream_openai_style(gid, messages, cfg, actions)
         elif provider == "homeassistant":
@@ -1706,8 +1708,7 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
     total_p = total_c = 0
 
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools(), "stream": True}
@@ -1742,17 +1743,15 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
 # Single-shot completion (no tools) — powers receipt extraction and the Home
 # Assistant conversation relay. Works across every provider.
 # --------------------------------------------------------------------------- #
-def _complete(cfg, system, user, purpose):
+def _complete(cfg, system, user, purpose="chat"):
     """Return the model's text for one system+user prompt (no tool calling).
 
     ``purpose`` names WHY the caller is calling (classify, extract, placement, …)
     and labels the call in the household's usage ledger: every completion is
     metered through ``cfg['gid']`` via ai_usage, including providers that report
     no usage (homeassistant → 0 tokens, never dropped)."""
-    _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
     provider = cfg["provider"]
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1896,11 +1895,8 @@ def _complete_vision(cfg, system, user, image_b64, media_type, purpose):
 
     ``purpose`` labels the call in the household's usage ledger, exactly as in
     ``_complete`` — a vision call is one billed call like any other."""
-    _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
-
     provider = cfg["provider"]
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -2144,8 +2140,7 @@ def _loop_openai_style(gid, user_messages, cfg, actions, purpose="chat"):
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
     total_p = total_c = 0
 
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools()}
@@ -2195,8 +2190,7 @@ def _loop_anthropic(gid, user_messages, cfg, actions, purpose="chat"):
     url = cfg["base_url"] + "/v1/messages"
     total_p = total_c = 0
 
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "max_tokens": 1024,
                     "system": _system_prompt(), "tools": _anthropic_tools(),

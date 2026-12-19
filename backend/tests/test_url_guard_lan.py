@@ -4,11 +4,13 @@ Default policy (LLM_ALLOW_INSECURE_LAN off): HTTPS anywhere, plain HTTP on
 loopback only; link-local — the cloud-metadata range — is always refused and
 never relaxed. With the opt-in, plain HTTP to the RFC1918 private LAN ranges
 (10/8, 172.16/12, 192.168/16) is allowed too, so a self-hosted Ollama on the
-LAN keeps working behind an explicit owner decision.
+LAN keeps working behind an explicit owner decision. Public addresses stay
+HTTPS-only: plain HTTP to them is refused either way.
 
-IP literals throughout — no DNS involved. The fail-open branch for
-unresolvable hosts (http://llm.test) is deliberately NOT touched here; the
-existing suites pin it.
+IP literals throughout — no DNS involved, except the fail-closed test for
+unresolvable hosts (http://llm.test), which raises the resolver via
+monkeypatch: an unresolvable host is refused rather than allowed through
+(PR #80).
 """
 import logging
 
@@ -63,11 +65,22 @@ def test_https_and_loopback_are_unaffected_by_the_flag(flag):
     assert llm_url_ok("http://[::1]:11434", allow_insecure_lan=flag) == (True, None)
 
 
-def test_unresolvable_hosts_keep_failing_open():
-    # Documented residual (other ideas' scope): an unresolvable host is allowed
-    # through and the real request fails instead. Existing suites rely on it.
-    assert llm_url_ok("http://llm.test:11434") == (True, None)
-    assert llm_url_ok("http://llm.test:11434", allow_insecure_lan=True) == (True, None)
+def test_unresolvable_hosts_fail_closed(monkeypatch):
+    # The merged guard (PR #80) closes the documented fail-open residual: an
+    # unresolvable host is refused at the check instead of being allowed through
+    # to a real request. The opt-in relaxes the plain-HTTP LAN rule, not the
+    # fail-closed resolution rule. The PR's own suite pins the same behaviour
+    # (test_security_hardening), with the resolver raised the same way.
+    import socket
+
+    def _boom(*args, **kwargs):
+        raise socket.gaierror("nodename nor servname provided")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _boom)
+    assert llm_url_ok("http://llm.test:11434") == (
+        False, "base URL host could not be resolved")
+    assert llm_url_ok("http://llm.test:11434", allow_insecure_lan=True) == (
+        False, "base URL host could not be resolved")
 
 
 # --- save time: the settings and job-settings endpoints ----------------------

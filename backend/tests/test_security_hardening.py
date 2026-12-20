@@ -85,8 +85,9 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
 
     cfg = _cfg("http://192.168.1.50:11434")
     cfg["allow_insecure_lan"] = True
+    # The request dials the PINNED base URL, so the path is relative to it.
     assert svc._fetch_models(cfg) == ["llama3", "mistral"]
-    assert called["url"] == "http://192.168.1.50:11434/api/tags"
+    assert called["url"] == "/api/tags"
 
 
 @pytest.mark.parametrize("url", [

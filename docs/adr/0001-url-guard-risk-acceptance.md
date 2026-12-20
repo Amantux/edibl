@@ -29,6 +29,11 @@ the Decision sections above, with regression tests asserting on the *guard* (e.g
 client is even built for a blocked URL) rather than on swallowed error text — the pattern later
 formalised here as the "no vacuous self-check" gate described in the Gate section.
 
+The LLM base URL also reached the outbound client without a TLS identity bound to the
+configured host at the one point where trust is actually established. The pinned-IP egress
+transport (`backend/app/services/pinned_transport.py`) closes that gap; the egress posture it
+establishes is recorded under Decision below.
+
 ## Decision
 
 ### In scope — threat classes defended by the guard today
@@ -41,6 +46,20 @@ formalised here as the "no vacuous self-check" gate described in the Gate sectio
   the cloud metadata endpoint (`169.254.169.254`) and the IPv6 link-local range (`fe80::`).
 - **Loopback / private LAN:** deliberately allowed, where a self-hosted Ollama or a sibling
   add-on legitimately runs.
+
+### Outbound egress decision — pinned transport + fail closed
+
+- Outbound LLM traffic routes through the pinned transport
+  (`backend/app/services/pinned_transport.py`, built by
+  `backend/app/services/assistant.py::_llm_client`): the transport connects to the address the
+  configured host resolves to, so a later DNS change cannot move the request.
+- **TLS verification happens against the original URL's hostname at connect time, never against
+  the pinned IP.** A certificate-chain mismatch against the original hostname refuses the
+  connection (**fail closed**); an unresolvable host fails closed at connect time rather than
+  being authorized by the guard.
+- The guard's fail-open verdict `(True, None)` on an unresolvable host is **not** an
+  authorization of the outbound connection. The connect-time pinned transport is the **sole
+  point of enforcement** and fails closed there.
 
 ### Callsite inventory — every outbound user-influenced URL path
 
@@ -148,7 +167,9 @@ formalised here as the "no vacuous self-check" gate described in the Gate sectio
 
 1. **DNS rebinding** — the guard resolves the host at check time; a name re-bound between the
    check and the request is not re-validated. Documented in `backend/app/services/url_guard.py`
-   as an acceptable residual for a semi-trusted owner configuring their own endpoint.
+   as an acceptable residual for a semi-trusted owner configuring their own endpoint. The
+   connect-time pinned transport narrows it: the connection dials an address resolved once, so
+   re-binding the name between the guard's check and the connect cannot move that leg.
 2. **Redirect following** — `httpx` follows redirects by default; the guard does not re-check
    redirect targets.
 3. **IPv6 / IPv4-mapped address handling** — the guard resolves via `getaddrinfo` and unwraps
@@ -173,12 +194,18 @@ formalised here as the "no vacuous self-check" gate described in the Gate sectio
 
 ## References
 
-- `backend/app/services/url_guard.py` · `backend/app/services/assistant.py` ·
+- Threat model: `docs/url-guard-threat-model.md` (ADR-0007)
+- Pinned-IP egress transport: `backend/app/services/pinned_transport.py` · built by
+  `backend/app/services/assistant.py::_llm_client`
+- Guard: `backend/app/services/url_guard.py` → `backend/app/services/assistant.py` ·
   `backend/app/services/integrations.py` · `backend/app/api/assistant.py` ·
   `backend/app/api/integrations.py` · `backend/app/api/stock.py` ·
   `backend/app/services/disambiguation.py` · `backend/app/services/enrich.py` ·
   `backend/app/services/placement.py` · `backend/app/services/tooling.py` ·
   `backend/app/services/jobs.py` · `backend/app/services/barcode.py` ·
-  `backend/app/services/ha.py` · `backend/edibl_mcp.py` ·
-  `frontend/src/views/Data.vue` · `frontend/src/views/HomeAssistant.vue` ·
-  `frontend/src/components/ChatAssistant.vue` · `frontend/src/utils/bugReport.js`.
+  `backend/app/services/ha.py` · `backend/edibl_mcp.py`
+- Frontend entry points: `frontend/src/views/Data.vue` ·
+  `frontend/src/views/HomeAssistant.vue` · `frontend/src/components/ChatAssistant.vue` ·
+  `frontend/src/utils/bugReport.js`
+- Tests: `backend/tests/test_pinned_tls.py`, `backend/tests/test_url_guard.py`,
+  `backend/tests/test_security_hardening.py`

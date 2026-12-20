@@ -11,6 +11,14 @@ opt-in (LLM_ALLOW_INSECURE_LAN) — on the RFC1918 private LAN, where a
 self-hosted Ollama legitimately runs without a certificate. Link-local (notably
 the cloud metadata endpoint 169.254.169.254 / fe80::) is always refused, and
 the opt-in never relaxes it.
+
+This is a pre-flight check only. A verdict of ``(True, None)`` — allowed — is NOT
+an authorization of the outbound connection, including when the host could not
+be resolved: the guard fails open on an unresolvable host so the real request can
+surface a clean error rather than a 500. The connect-time pinned transport
+(:mod:`app.services.pinned_transport`) is the SOLE point of enforcement and fails
+closed there (it refuses to connect on an unresolvable host), so a guard-time
+``(True, None)`` never authorizes a pinned connection.
 """
 from __future__ import annotations
 
@@ -43,6 +51,13 @@ def llm_url_ok(url, allow_insecure_lan=False):
     resolved address is in the RFC1918 private LAN. Link-local wins over
     everything and is never relaxed, opt-in or not. A plain-HTTP refusal names
     the opt-in, so the save-time 422 tells the owner what to flip.
+
+    On an unresolvable / malformed host the guard does NOT refuse — it returns
+    ``(True, None)`` so the real request can fail naturally rather than 500. That
+    fail-open verdict is a guard-time decision and does NOT authorize the
+    connection: the connect-time pinned transport is the sole enforcement point and
+    fails closed on an unresolvable host, so the pinned connection is refused rather
+    than silently permitted.
     """
     if not url:
         return True, None
@@ -55,7 +70,9 @@ def llm_url_ok(url, allow_insecure_lan=False):
     try:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError):
-        # Unresolvable / malformed host: let the real request fail rather than 500.
+        # Unresolvable / malformed host: guard-time fail-open → (True, None) so the
+        # real request fails rather than a 500. This is NOT an authorization of the
+        # connection — the connect-time pinned transport refuses it (fail closed).
         return True, None
     addrs = []
     for info in infos:

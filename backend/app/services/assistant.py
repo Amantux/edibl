@@ -1194,7 +1194,12 @@ def _meter(cfg, purpose, prompt_tokens, completion_tokens):
 
 
 def _llm_client(timeout, base_url, allow_insecure_lan=False):
-    """httpx client for the LLM endpoints, under the consolidated redirect policy.
+    """httpx client for the LLM endpoints: PINNED egress under the per-hop policy.
+
+    The transport connects to the address ``base_url``'s host resolves to (pinned)
+    and TLS still verifies the ORIGINAL hostname, so a later DNS change cannot move
+    the request and a certificate mismatch refuses the connection — fail closed,
+    as does an unresolvable host (see app/services/pinned_transport).
 
     Redirects are followed (a provider may answer with a 3xx to another path or
     host), and the policy hook re-runs the URL guard + drops credential headers on
@@ -1203,11 +1208,11 @@ def _llm_client(timeout, base_url, allow_insecure_lan=False):
     opt-in the base URL was checked with is carried through, so an allowed
     plain-HTTP LAN base URL is not refused by its own hop check.
     """
-    import httpx
-
+    from .pinned_transport import pinned_client
     from .url_guard import llm_hop_hook
 
-    return httpx.Client(
+    return pinned_client(
+        base_url,
         timeout=timeout,
         follow_redirects=True,
         event_hooks={"request": [llm_hop_hook(base_url,
@@ -1446,17 +1451,17 @@ def _fetch_models(cfg):
     with _llm_client(min(cfg["timeout"], 15), cfg["base_url"],
                      cfg.get("allow_insecure_lan", False)) as client:
         if p == "ollama":
-            r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
+            r = client.get("/api/tags", headers=_ollama_headers(cfg))
             r.raise_for_status()
             return sorted(m["name"] for m in r.json().get("models", []) if m.get("name"))
         if p == "openai":
             h = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
-            r = client.get(cfg["base_url"] + "/models", headers=h)
+            r = client.get("/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
         if p == "anthropic":
             h = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
-            r = client.get(cfg["base_url"] + "/v1/models", headers=h)
+            r = client.get("/v1/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
     return []

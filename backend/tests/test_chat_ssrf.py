@@ -5,6 +5,8 @@ run_chat / _complete path, so an env/add-on-options base_url reached the actual
 LLM request with the API key attached. A link-local target must be refused
 before any outbound request.
 """
+import pytest
+
 from app.services import assistant
 
 
@@ -98,6 +100,102 @@ def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
            "allow_insecure_lan": True}
     assistant._complete(cfg, "sys", "user")
     assert called["url"].startswith("http://192.168.1.5:11434")
+
+
+def test_run_chat_refuses_a_plain_http_public_base_url(monkeypatch):
+    # The core invariant at the point of use: plain HTTP to a PUBLIC host
+    # never leaves the box — not even with the owner opt-in on, which admits
+    # local networks only. Count client OPENS instead of asserting on the
+    # reply, as in the link-local test above.
+    import httpx
+    opened = {"n": 0}
+
+    def spy(*a, **k):
+        opened["n"] += 1
+        raise AssertionError("client opened for blocked URL")
+
+    monkeypatch.setattr(httpx, "Client", spy)
+    monkeypatch.setattr(assistant, "_cfg", lambda gid=None: {
+        "provider": "ollama", "base_url": "http://8.8.8.8/v1",
+        "api_key": "secret", "model": "x", "agent_id": "",
+        "timeout": 5, "max_steps": 3, "allow_insecure_lan": True,
+    })
+
+    assistant.run_chat("g", [{"role": "user", "content": "hi"}])
+    assert opened["n"] == 0, "run_chat reached the network for a public http base URL"
+
+
+@pytest.mark.parametrize("base_url", (
+    "http://10.1.2.3:11434",
+    "http://192.168.1.5:11434",
+    "http://100.64.0.1:11434",        # Tailscale peer space (CGNAT)
+    "http://100.127.255.254:11434",   # top of the CGNAT range
+))
+def test_local_network_base_urls_are_allowed_with_the_opt_in(monkeypatch, base_url):
+    """The opt-in admits the whole local-network set at the point of use —
+    RFC1918 and the 100.64/10 CGNAT space Tailscale assigns to its peers."""
+    import httpx
+    called = {}
+
+    class _Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"message": {"content": "ok"}}
+
+    class _Client:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def post(self, url, **k):
+            called["url"] = url
+            return _Resp()
+
+    monkeypatch.setattr(httpx, "Client", _Client)
+    cfg = {"provider": "ollama", "base_url": base_url,
+           "api_key": "k", "model": "x", "timeout": 5,
+           "allow_insecure_lan": True}
+    assistant._complete(cfg, "sys", "user")
+    assert called["url"].startswith(base_url)
+
+
+def test_an_address_just_outside_the_cgnat_range_is_refused(monkeypatch):
+    # 100.128.0.1 sits one address above 100.64.0.0/10 — a public address
+    # the opt-in must not reach.
+    import httpx
+    monkeypatch.setattr(httpx, "Client",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("opened for blocked URL")))
+    cfg = {"provider": "ollama", "base_url": "http://100.128.0.1:11434",
+           "api_key": "k", "model": "x", "timeout": 5,
+           "allow_insecure_lan": True}
+    with pytest.raises(ValueError):
+        assistant._complete(cfg, "sys", "user")
+
+
+def test_https_to_a_public_host_is_unchanged(monkeypatch):
+    # The guard never stands between an https URL and a public host, with or
+    # without the opt-in — the policy only governs plain HTTP.
+    import httpx
+    called = {}
+
+    class _Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"message": {"content": "ok"}}
+
+    class _Client:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def post(self, url, **k):
+            called["url"] = url
+            return _Resp()
+
+    monkeypatch.setattr(httpx, "Client", _Client)
+    cfg = {"provider": "ollama", "base_url": "https://8.8.8.8/v1",
+           "api_key": "k", "model": "x", "timeout": 5}
+    assistant._complete(cfg, "sys", "user")
+    assert called["url"].startswith("https://8.8.8.8/v1")
 
 
 # --- Per-hop redirect policy: credentials never cross an origin change ---------

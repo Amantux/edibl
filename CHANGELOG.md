@@ -5,6 +5,13 @@ CI** on every release push, so Home Assistant always sees an update.
 
 ## 1.5.33
 
+- **Plain-HTTP AI base URLs stay on private networks.** A plain-HTTP
+  `llm_base_url` resolving to a public address is now refused; public hosts
+  must use **https** or a private tunnel/VPN (Tailscale, WireGuard, SSH).
+  Plain HTTP stays allowed on loopback — and, with the owner opt-in
+  `llm_allow_insecure_lan`, on the private LAN (10/8, 172.16/12, 192.168/16)
+  and Tailscale's 100.64/10 CGNAT space. Enforced at save time and at point
+  of use; link-local (cloud metadata) stays blocked.
 - **The companion integration just connects.** The add-on now hands Home Assistant
   a stable, auto-generated key over discovery, so the one-click integration setup
   works even with authentication turned on — no token to copy, and it survives

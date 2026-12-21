@@ -7,10 +7,11 @@ This module is the single implementation both the save path (api/assistant.py)
 and the use path (services/assistant.py::_fetch_models) call.
 
 HTTPS is allowed anywhere; plain HTTP only on loopback, or — with the owner
-opt-in (LLM_ALLOW_INSECURE_LAN) — on the RFC1918 private LAN, where a
-self-hosted Ollama legitimately runs without a certificate. Link-local (notably
-the cloud metadata endpoint 169.254.169.254 / fe80::) is always refused, and
-the opt-in never relaxes it.
+opt-in (LLM_ALLOW_INSECURE_LAN) — on the private local networks where a
+self-hosted Ollama legitimately runs without a certificate: the RFC1918 LAN
+and the 100.64.0.0/10 CGNAT space Tailscale assigns to its peers. A public
+host must use HTTPS. Link-local (notably the cloud metadata endpoint
+169.254.169.254 / fe80::) is always refused, and the opt-in never relaxes it.
 """
 from __future__ import annotations
 
@@ -20,12 +21,17 @@ import socket
 from urllib.parse import urlsplit, urlparse
 
 # The ranges the owner opt-in (LLM_ALLOW_INSECURE_LAN) admits for plain HTTP:
-# the RFC1918 private LAN set. Deliberately not ipaddress.is_private, which is
-# too broad (it also covers 100.64/10 carrier-grade NAT and friends).
-_PRIVATE_LAN = (
+# the RFC1918 private LAN, plus the 100.64.0.0/10 CGNAT space Tailscale
+# assigns to its peers. Deliberately an explicit list, not
+# ipaddress.is_private: that property does not treat 100.64/10 as private (it
+# reads False on the Python these tests run on), and it is too broad anyway —
+# it also covers 0.0.0.0/8, TEST-NET, benchmarking and reserved ranges that
+# are not real hosts. An explicit membership test is version-independent.
+_LOCAL_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -40,9 +46,11 @@ def llm_url_ok(url, allow_insecure_lan=False):
 
     Policy: https anywhere; plain HTTP only when every resolved address is
     loopback, or — with *allow_insecure_lan*, the owner opt-in — when every
-    resolved address is in the RFC1918 private LAN. Link-local wins over
-    everything and is never relaxed, opt-in or not. A plain-HTTP refusal names
-    the opt-in, so the save-time 422 tells the owner what to flip.
+    resolved address is in the private local networks (RFC1918, or the
+    100.64/10 CGNAT space Tailscale uses). A public host must use https, with
+    or without the opt-in. Link-local wins over everything and is never
+    relaxed, opt-in or not. A plain-HTTP refusal names the opt-in, so the
+    save-time 422 tells the owner what to flip.
     """
     if not url:
         return True, None
@@ -73,13 +81,13 @@ def llm_url_ok(url, allow_insecure_lan=False):
     if parsed.scheme == "https":
         return True, None
     # Plain HTTP. Loopback is the single-box install; the opt-in admits the
-    # private LAN. Fail closed: one disallowed address refuses the whole URL,
-    # so a name resolving to both a LAN and a public address cannot smuggle
-    # traffic out.
+    # private LAN and CGNAT/Tailscale peers. Fail closed: one disallowed
+    # address refuses the whole URL, so a name resolving to both a local and
+    # a public address cannot smuggle traffic out.
     if all(addr.is_loopback for addr in addrs):
         return True, None
     if allow_insecure_lan and all(
-            any(addr in net for net in _PRIVATE_LAN) for addr in addrs):
+            any(addr in net for net in _LOCAL_NETWORKS) for addr in addrs):
         # Host only in the log line — never the path, query or userinfo.
         _LOGGER.debug("plain-HTTP LLM base URL allowed on local network: %s", host)
         return True, None

@@ -10,13 +10,18 @@ because the downgrades were fixed later and for the same reason.
 import os
 import sqlite3
 import subprocess
+import sys
 
 
 # ---- shared harness ----
 
 def _alembic(db, *args):
     env = dict(os.environ, EDIBL_DATABASE_URL=f"sqlite:///{db}")
-    return subprocess.run(["python3", "-m", "alembic", *args],
+    # sys.executable, not bare "python3": the interpreter running pytest is the
+    # one that has alembic installed (CI installs requirements.txt together
+    # with pytest). A bare python3 can resolve to an interpreter without it,
+    # and the child then dies with "No module named alembic".
+    return subprocess.run([sys.executable, "-m", "alembic", *args],
                           capture_output=True, text=True, env=env,
                           cwd=os.path.dirname(os.path.dirname(__file__)))
 

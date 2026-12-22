@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { api } from '../api'
 import { useJobRunner } from '../composables/useJobRunner'
+import { dataChanged, useLiveRefresh } from '../live'
 import { ui } from '../ui'
 import { verdictMessage } from '../utils/testVerdict'
 import InsecureLanNotice from '../components/InsecureLanNotice.vue'
@@ -289,17 +290,23 @@ async function pollEnrich() {
     enrichJob.value = await api.get(`/jobs/${id}`)
     enrichPollFails = 0
     if (enrichJob.value.status === 'done') {
+      // Terminal state observed: bump dataVersion so live views (activity
+      // feed, Review badge) refetch without a manual reload.
+      dataChanged()
       const r = enrichJob.value.result || {}
       ui.success(`Described ${r.described ?? 0} product(s).` +
         (r.remaining ? ` ${r.remaining} still missing — run again to continue.` : ''))
       return
     }
     if (enrichJob.value.status === 'error') {
+      dataChanged()
       ui.error(enrichJob.value.error || 'Enrichment failed.')
       return
     }
   } catch (e) {
-    if (++enrichPollFails >= 5) { enrichJob.value = null; ui.error('Lost track of the job.'); return }
+    // Gave up after 5 consecutive failures — same rationale as useJobRunner:
+    // the job may still have finished server-side, so refetch the live views.
+    if (++enrichPollFails >= 5) { enrichJob.value = null; dataChanged(); ui.error('Lost track of the job.'); return }
   }
   enrichTimer = setTimeout(pollEnrich, 1500)
 }
@@ -349,6 +356,45 @@ const {
 })
 onMounted(() => { resumeCategorize(); resumeCluster(); resumeReprocess() })
 onUnmounted(() => { stopCategorize(); stopCluster(); stopReprocess() })
+
+// ── Recent activity feed ─────────────────────────────────────────────────────
+// A read-only render of GET /jobs (newest first, backend-ordered): kind, status,
+// the backend's one-line summary, and a relative time. Pure render of existing
+// data — one list fetch, kept current by the live triggers (focus, visibility,
+// dataChanged when a job finishes, 30s poll). Reloads are SILENT per live.js's
+// contract: the list swaps in place, no spinner; a failed refetch keeps the
+// previous list and surfaces a thin error note instead.
+const activity = ref(null)            // null until the first load lands
+const activityErr = ref('')
+// Status words for the pill, and the summary's last-resort fallback.
+const ACTIVITY_STATUS = { pending: 'Pending', running: 'Running', done: 'Done', error: 'Failed' }
+async function loadActivity() {
+  try {
+    const r = await api.get('/jobs?limit=10')
+    activity.value = r.items || []
+    activityErr.value = ''
+  } catch (e) { activityErr.value = e.message || 'Could not load recent activity' }
+}
+// Relative time, local to this view (its single consumer): coarse buckets, then
+// a short locale date. A missing/invalid timestamp renders nothing.
+function ago(iso) {
+  if (!iso) return ''
+  // Job timestamps serialize as naive UTC wall-clock (SQLite's DateTime strips
+  // the offset), and JS parses marker-less date-times as LOCAL time — tag them
+  // UTC or every row is off by the browser's offset. A string that already
+  // carries Z/±hh:mm parses as-is.
+  const tagged = /(?:Z|[+-]\d{2}:?\d{2})$/.test(iso)
+  const t = new Date(tagged ? iso : iso + 'Z').getTime()
+  if (!Number.isFinite(t)) return ''
+  const s = Math.max(0, (Date.now() - t) / 1000)
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+  if (s < 604800) return `${Math.floor(s / 86400)}d ago`
+  return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+onMounted(loadActivity)
+useLiveRefresh(loadActivity)
 
 onMounted(() => { loadSettings(); loadMyMeal(); resumeEnrich() })
 async function loadSettings() {
@@ -901,6 +947,25 @@ async function eraseUsage() {
     <progress v-if="reproActive" :value="reproJob.done" :max="reproJob.total || 1"
               style="width:100%;max-width:520px;margin-top:8px"></progress>
   </div>
+
+  <div class="card">
+    <h2>Recent activity</h2>
+    <p class="muted" style="margin-top:0">The latest background AI jobs — what ran and what it did.</p>
+    <p v-if="activityErr" class="muted">⚠️ {{ activityErr }}</p>
+    <template v-if="activity">
+      <p v-if="!activity.length" class="muted">No jobs yet.</p>
+      <ul v-else class="activity-list">
+        <li v-for="j in activity" :key="j.id">
+          <span class="activity-kind">{{ PURPOSE_LABELS[j.kind] || j.kind }}</span>
+          <span class="badge" :class="{ fresh: j.status === 'done', expired: j.status === 'error' }"
+            >{{ ACTIVITY_STATUS[j.status] || j.status }}</span>
+          <span class="activity-text">{{ j.summary || j.error || ACTIVITY_STATUS[j.status] || j.status }}</span>
+          <span class="muted activity-time">{{ ago(j.updatedAt || j.createdAt) }}</span>
+        </li>
+      </ul>
+    </template>
+    <div v-else-if="!activityErr" class="muted">Loading…</div>
+  </div>
 </template>
 
 <style scoped>
@@ -925,4 +990,13 @@ async function eraseUsage() {
 /* Test-connection verdict: green once the provider answered, red with the fix. */
 .verdict-ok { color: var(--success); }
 .verdict-err { color: var(--danger); }
+/* Recent activity feed: one row per job — kind, status pill, summary, time.
+   Same list idiom as Insights' nudges (hairline separators, no bullets). */
+.activity-list { list-style:none; margin:6px 0 0; padding:0; }
+.activity-list li { display:flex; align-items:baseline; gap:8px; padding:7px 0;
+  border-top:1px solid var(--border); font-size:.9rem; }
+.activity-list li:first-child { border-top:none; }
+.activity-kind { font-weight:600; }
+.activity-text { flex:1; min-width:0; }
+.activity-time { font-size:.8rem; white-space:nowrap; }
 </style>

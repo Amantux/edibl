@@ -66,6 +66,23 @@ def _assert_ai_budget(gid: str) -> None:
         raise JobError("daily AI budget reached")
 
 
+def _budget_exhausted(gid: str) -> bool:
+    """True once this household's metered tokens today have reached its daily
+    AI budget — the mid-run counterpart of ``_assert_ai_budget``'s enqueue
+    gate, for jobs that are ALREADY running. Same poison-proof reads (unset
+    — or corrupt/negative — budget means no cap), so a hand-edited setting
+    can never spuriously halt a job. Unlike the gate, this never raises: a
+    running job that hits it stops at the next item boundary and completes
+    normally, reporting ``budgetReached`` + ``remaining`` in its result."""
+    from .ai_usage import today_tokens
+    from .settings import get_ai_budget
+
+    budget = get_ai_budget(gid)
+    if budget is None or budget <= 0:
+        return False
+    return today_tokens(gid) >= budget
+
+
 def enqueue(kind: str, gid: str, params: dict | None = None) -> Job:
     """Create a pending job, or return the group's existing active job of this kind.
 
@@ -250,15 +267,25 @@ def _enrich_job(job: Job) -> dict:
     products = missing_q().order_by(Product.created_at.asc()).limit(_ENRICH_MAX).all()
     bump(job, done=0, total=len(products))
     described = 0
+    stopped = False
     for i, p in enumerate(products, 1):
+        # Mid-run budget check: the gate only paused NEW enqueues, so a job
+        # already running when the budget runs out stops here — at the next
+        # item boundary — and completes normally, reporting what is left.
+        if _budget_exhausted(gid):
+            stopped = True
+            break
         result = enrich.describe(_describe_fields(p), cfg=cfg)
         if result:
             _apply_description(p, result)
             described += 1
         bump(job, done=i)
-    return {"described": described, "scanned": len(products),
-            "remaining": missing_q().count(), "nutritionFilled": nutrition_filled,
-            "allergensScreened": allergens_screened}
+    out = {"described": described, "scanned": len(products),
+           "remaining": missing_q().count(), "nutritionFilled": nutrition_filled,
+           "allergensScreened": allergens_screened}
+    if stopped:
+        out["budgetReached"] = True
+    return out
 
 
 @register("categorize")

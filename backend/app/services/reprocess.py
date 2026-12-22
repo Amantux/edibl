@@ -19,7 +19,7 @@ from ..models import Product, StockLot
 from .assistant import classify_food
 from .estimation import estimate_expiry
 from .families import generic_family
-from .jobs import bump
+from .jobs import _budget_exhausted, bump
 
 _STALE = ("", "other")
 
@@ -31,6 +31,7 @@ def run_reprocess(job) -> dict:
                 .order_by(Product.created_at.asc()).all())
     bump(job, done=0, total=len(products))
     reclassified = family_assigned = expiry_updated = 0
+    stopped = False
 
     for i, p in enumerate(products, 1):
         # 1) family — only when missing (never override a user/AI-set family).
@@ -43,6 +44,19 @@ def run_reprocess(job) -> dict:
         # 2) category — only when empty/other (never override an explicit category).
         recategorized = False
         if (p.category or "").strip().lower() in _STALE:
+            # Land this item's family work (step 1) before the mid-run budget
+            # check: the check reads through db.session, whose autoflush would
+            # turn the uncommitted family write into an open write transaction
+            # — holding the sqlite write lock across ai_usage.record()'s
+            # own-session metering and starving it ("database is locked").
+            db.session.commit()
+            # The check guards the loop's ONLY LLM call: the LLM-free family /
+            # expiry work for items already reached still happens, and a job
+            # that stops here completes normally with what is left reported
+            # (items past this boundary wait for the next run).
+            if _budget_exhausted(gid):
+                stopped = True
+                break
             c = classify_food(p.name, purpose="reprocess", gid=gid)
             new_cat = (c.get("category") or "").strip()
             if new_cat and new_cat != "other" and new_cat != p.category:
@@ -71,5 +85,15 @@ def run_reprocess(job) -> dict:
     from .core_items import safe_sync
     safe_sync(gid)  # reclassification can't change on-hand, but keep staples consistent
 
-    return {"reclassified": reclassified, "familyAssigned": family_assigned,
-            "expiryUpdated": expiry_updated, "scanned": len(products)}
+    result = {"reclassified": reclassified, "familyAssigned": family_assigned,
+              "expiryUpdated": expiry_updated, "scanned": len(products)}
+    if stopped:
+        result["budgetReached"] = True
+        # "remaining" = items that would STILL consume an LLM call: this job
+        # scans every product, so the whole list is not the answer — only those
+        # whose category is still empty/other count (same predicate as step 2,
+        # against live state: items reclassified above have dropped out).
+        result["remaining"] = sum(
+            1 for p in products
+            if (p.category or "").strip().lower() in _STALE)
+    return result

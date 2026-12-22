@@ -85,7 +85,7 @@ _CATEGORIZE_SYSTEM = "You categorize grocery/pantry products. Respond ONLY with 
 
 
 def run_categorize(job) -> dict:
-    from .jobs import bump
+    from .jobs import _budget_exhausted, bump
     gid = job.group_id
     opts = job.params or {}
     note = str(opts.get("note") or "")
@@ -95,18 +95,30 @@ def run_categorize(job) -> dict:
     cats = ", ".join(CATEGORIES)
 
     # Skip products already awaiting review, so a re-run doesn't queue duplicates.
-    pending = (db.session.query(AiSuggestion.product_id)
-               .filter(AiSuggestion.group_id == gid, AiSuggestion.kind == "categorize",
-                       AiSuggestion.status == "pending", AiSuggestion.product_id.isnot(None)))
-    products = (db.session.query(Product)
+    # Built as a factory so the selection AND the budget-stop "remaining" count
+    # share ONE definition — they can't drift, and each call re-evaluates the
+    # pending-suggestions subquery against committed state.
+    def selection_q():
+        pending = (db.session.query(AiSuggestion.product_id)
+                   .filter(AiSuggestion.group_id == gid, AiSuggestion.kind == "categorize",
+                           AiSuggestion.status == "pending", AiSuggestion.product_id.isnot(None)))
+        return (db.session.query(Product)
                 .filter(Product.group_id == gid,
                         db.or_(Product.category.is_(None), Product.category == "",
                                Product.category == "other"))
-                .filter(~Product.id.in_(pending))
-                .order_by(Product.created_at.asc()).limit(_CATEGORIZE_MAX).all())
+                .filter(~Product.id.in_(pending)))
+
+    products = (selection_q().order_by(Product.created_at.asc())
+                .limit(_CATEGORIZE_MAX).all())
     bump(job, done=0, total=len(products))
     applied = queued = 0
+    stopped = False
     for i, p in enumerate(products, 1):
+        # Mid-run budget check (see jobs._budget_exhausted): stop at the next
+        # item boundary and complete normally, reporting what is left.
+        if _budget_exhausted(gid):
+            stopped = True
+            break
         prompt = (f"Choose the single best category for this product from: {cats}.\n"
                   + (f"{examples}\n" if examples else "")
                   + (f"User guidance: {note}\n" if note else "")
@@ -133,7 +145,15 @@ def run_categorize(job) -> dict:
                 db.session.add(AiSuggestion(status="pending", **common))
                 queued += 1
         bump(job, done=i)
-    return {"applied": applied, "queued": queued, "scanned": len(products)}
+    result = {"applied": applied, "queued": queued, "scanned": len(products)}
+    if stopped:
+        result["budgetReached"] = True
+        # Items that would still consume an LLM call: the same selection as this
+        # run, evaluated now — items applied above dropped out via their category,
+        # items queued above via their pending suggestion. Uncapped: the per-run
+        # limit is throughput, not remaining work.
+        result["remaining"] = selection_q().count()
+    return result
 
 
 # --- cluster (product.family) ---------------------------------------------
@@ -141,7 +161,7 @@ _CLUSTER_SYSTEM = "You group grocery products into families. Respond ONLY with J
 
 
 def run_cluster(job) -> dict:
-    from .jobs import bump
+    from .jobs import _budget_exhausted, bump
     gid = job.group_id
     opts = job.params or {}
     note = str(opts.get("note") or "")
@@ -152,6 +172,12 @@ def run_cluster(job) -> dict:
     bump(job, done=0, total=1)
     if not products:
         return {"proposed": 0, "scanned": 0}
+    # One LLM call serves the whole batch, so the mid-run budget check
+    # (jobs._budget_exhausted) happens once, before it: either the batch is
+    # proposed or it is all remaining work — there is no item boundary inside.
+    if _budget_exhausted(gid):
+        return {"proposed": 0, "scanned": len(products),
+                "budgetReached": True, "remaining": len(products)}
     listing = "\n".join(f"{idx}: {p.name}" for idx, p in enumerate(products))
     prompt = ("Group these grocery products into a few display families (e.g. 'Milk' "
               "for whole + skimmed milk). Only group items that clearly belong "

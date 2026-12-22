@@ -8,7 +8,7 @@ from datetime import timedelta
 import pytest
 
 from app.extensions import db
-from app.models import Group, Job, Product, utcnow
+from app.models import AiUsageDaily, Group, Job, Product, utcnow
 from app.services import jobs
 
 
@@ -184,3 +184,199 @@ def test_other_groups_budget_does_not_block_this_group(auth_client, app, gid):
             jobs.enqueue("enrich", other_id)
     # ...but this household's own queue is untouched by the other's budget.
     assert auth_client.post("/api/v1/jobs/enrich").status_code == 202
+
+
+# --- mid-run budget stop: a RUNNING job finishes cleanly, reporting remaining -- #
+# The enqueue gate above pauses NEW jobs; a job already running when the budget
+# runs out stops at the next item boundary, commits its result with
+# budgetReached + remaining, and resumes exactly where it stopped. Spend is
+# driven through each job's OWN fake LLM call (ai_usage.record meters it, so
+# today_tokens moves mid-run), which pins the stop to the exact token crossing.
+
+def test_enrich_budget_stop_midrun_and_resume(auth_client, app, monkeypatch, gid):
+    """Enrich crosses the budget mid-run: it stops at the next item boundary,
+    issues NO further LLM calls, completes normally with budgetReached + the
+    items still missing search_text — and the next run (raised budget) finishes
+    exactly the remainder without re-billing or re-touching applied items."""
+    from app.services import ai_usage, settings as settings_svc
+
+    with app.app_context():
+        for n in ("A", "B", "C", "D"):
+            db.session.add(Product(name=n, group_id=gid))
+            db.session.commit()  # separate commits → distinct created_at → deterministic order
+        monkeypatch.setattr("app.services.enrich.enabled", lambda: True)
+        calls = []
+
+        def fake_describe(fields, cfg=None):
+            calls.append(fields["name"])
+            ai_usage.record(gid, "enrich", "ollama", "m", 60, 0)
+            return {"description": f"desc-{fields['name']}", "keywords": ["k"]}
+
+        monkeypatch.setattr("app.services.enrich.describe", fake_describe)
+        settings_svc.set_ai_budget(gid, 120)  # two 60-token calls fill it exactly
+
+        job = jobs.enqueue("enrich", gid)
+        jobs.run_job(jobs.claim_one())
+
+        done = db.session.get(Job, job.id)
+        assert done.status == "done"          # a budget stop COMPLETES, never errors
+        assert done.result["budgetReached"] is True
+        assert done.result["described"] == 2
+        assert done.result["remaining"] == 2  # C, D still missing search_text
+        assert calls == ["A", "B"]            # no LLM call after exhaustion
+        assert ai_usage.today_tokens(gid) == 120
+        row = db.session.query(AiUsageDaily).filter_by(group_id=gid).one()
+        assert row.calls == 2                 # exactly two metered calls
+
+        # Second run with a raised budget: resumes exactly where it stopped.
+        settings_svc.set_ai_budget(gid, 500)
+        job2 = jobs.enqueue("enrich", gid)
+        jobs.run_job(jobs.claim_one())
+
+        done2 = db.session.get(Job, job2.id)
+        assert done2.status == "done"
+        assert "budgetReached" not in done2.result  # a completed run keeps today's keys
+        assert done2.result["described"] == 2
+        assert done2.result["remaining"] == 0
+        assert calls == ["A", "B", "C", "D"]  # A/B not re-described, not re-touched
+        assert row.calls == 4                 # no re-billing for already-applied items
+        for n in ("A", "B", "C", "D"):
+            p = db.session.query(Product).filter_by(name=n).first()
+            assert f"desc-{n}" in p.search_text
+
+
+def test_categorize_budget_stop_midrun_and_resume(auth_client, app, monkeypatch, gid):
+    """Categorize stops BEFORE an item's _complete_obj when the budget runs
+    out, reports remaining from the same selection, and resumes on the next
+    run without re-billing the items it already applied."""
+    from app.services import ai_usage, settings as settings_svc
+
+    with app.app_context():
+        for n in ("A", "B", "C"):
+            db.session.add(Product(name=n, group_id=gid, category="other"))
+            db.session.commit()
+        monkeypatch.setattr("app.services.assistant._cfg", lambda gid=None: {
+            "provider": "ollama", "base_url": "", "api_key": "", "model": "m",
+            "timeout": 5, "max_steps": 6, "agent_id": ""})
+        calls = []
+
+        def fake_complete(cfg, system, user, purpose=None):
+            calls.append(user)
+            ai_usage.record(gid, purpose or "categorize", "ollama", "m", 60, 0)
+            return '{"category": "dairy", "confidence": 0.95, "rationale": "r"}'
+
+        monkeypatch.setattr("app.services.assistant._complete", fake_complete)
+        settings_svc.set_ai_budget(gid, 120)  # two 60-token calls fill it exactly
+
+        job = jobs.enqueue("categorize", gid)
+        jobs.run_job(jobs.claim_one())
+
+        done = db.session.get(Job, job.id)
+        assert done.status == "done"
+        assert done.result["budgetReached"] is True
+        assert done.result["applied"] == 2 and done.result["queued"] == 0
+        assert done.result["remaining"] == 1          # C still needs a call
+        assert len(calls) == 2                        # stopped before C's call
+        assert all("Product: C." not in u for u in calls)
+        row = db.session.query(AiUsageDaily).filter_by(group_id=gid).one()
+        assert row.calls == 2
+
+        settings_svc.set_ai_budget(gid, 500)
+        job2 = jobs.enqueue("categorize", gid)
+        jobs.run_job(jobs.claim_one())
+
+        done2 = db.session.get(Job, job2.id)
+        assert done2.status == "done"
+        assert "budgetReached" not in done2.result
+        assert done2.result["applied"] == 1 and done2.result["scanned"] == 1
+        assert len(calls) == 3                        # only C — A/B not re-billed
+        assert row.calls == 3
+        for p in db.session.query(Product).all():
+            assert p.category == "dairy"
+
+
+def test_cluster_budget_stop_before_single_call(auth_client, app, monkeypatch, gid):
+    """Cluster makes ONE LLM call for the whole batch: a budget reached while
+    the job waited in the queue stops it before that call, with the whole
+    batch reported as remaining — and nothing is proposed or metered."""
+    from app.services import ai_usage, settings as settings_svc
+
+    with app.app_context():
+        db.session.add_all([Product(name="Milk", group_id=gid),
+                            Product(name="Bread", group_id=gid)])
+        db.session.commit()
+        monkeypatch.setattr("app.services.assistant._cfg", lambda gid=None: {
+            "provider": "ollama", "base_url": "", "api_key": "", "model": "m",
+            "timeout": 5, "max_steps": 6, "agent_id": ""})
+        calls = []
+        monkeypatch.setattr("app.services.assistant._complete",
+                            lambda cfg, system, user, purpose=None: calls.append(user) or "")
+        settings_svc.set_ai_budget(gid, 120)
+        job = jobs.enqueue("cluster", gid)  # gate passes (0 < 120)
+        # Budget exhausted while the job sat in the queue (e.g. chat spend).
+        ai_usage.record(gid, "chat", "openai", "test-model", 120, 0)
+        jobs.run_job(jobs.claim_one())
+
+        done = db.session.get(Job, job.id)
+        assert done.status == "done"
+        assert done.result == {"proposed": 0, "scanned": 2,
+                               "budgetReached": True, "remaining": 2}
+        assert calls == []                            # the one LLM call never happened
+        assert db.session.query(AiUsageDaily).filter_by(group_id=gid).one().calls == 1
+
+
+def test_reprocess_budget_stop_midrun_and_resume(app, auth_client, monkeypatch, gid):
+    """Reprocess stops before classify_food when the budget runs out: the
+    LLM-free family work for the item already reached still lands, the job
+    completes normally reporting remaining = items that would still consume a
+    call, and the next run classifies exactly the remainder."""
+    from app.services import ai_usage, reprocess, settings as settings_svc
+
+    with app.app_context():
+        # generic_family only strips known store brands — prefixed names give
+        # the LLM-free family step something to assign.
+        for n in ("Costco Milk A", "Costco Milk B", "Costco Milk C"):
+            db.session.add(Product(name=n, category="other", family="", group_id=gid))
+            db.session.commit()
+        db.session.add(Product(name="Plain", category="dairy", family="Dairy", group_id=gid))
+        db.session.commit()
+        calls = []
+
+        def fake_classify(name, purpose=None, gid=None):
+            calls.append(name)
+            ai_usage.record(gid, purpose or "reprocess", "ollama", "m", 60, 0)
+            return {"category": "dairy", "family": "Milk"}
+
+        monkeypatch.setattr(reprocess, "classify_food", fake_classify)
+        settings_svc.set_ai_budget(gid, 120)  # two 60-token calls fill it exactly
+
+        job = jobs.enqueue("reprocess", gid)
+        jobs.run_job(jobs.claim_one())
+
+        done = db.session.get(Job, job.id)
+        assert done.status == "done"
+        assert done.result["budgetReached"] is True
+        assert done.result["reclassified"] == 2       # A, B done before the stop
+        assert done.result["familyAssigned"] == 3     # A, B, C — LLM-free work continued
+        assert done.result["remaining"] == 1         # C still needs a classify call
+        assert calls == ["Costco Milk A", "Costco Milk B"]
+        row = db.session.query(AiUsageDaily).filter_by(group_id=gid).one()
+        assert row.calls == 2
+        db.session.expire_all()
+        c = db.session.query(Product).filter_by(name="Costco Milk C").first()
+        assert c.family == "Milk C"                   # reached item's family work landed
+        assert c.category == "other"                  # ...but it was NOT classified
+
+        settings_svc.set_ai_budget(gid, 500)
+        job2 = jobs.enqueue("reprocess", gid)
+        jobs.run_job(jobs.claim_one())
+
+        done2 = db.session.get(Job, job2.id)
+        assert done2.status == "done"
+        assert "budgetReached" not in done2.result
+        assert done2.result["reclassified"] == 1      # only C left
+        assert calls == ["Costco Milk A", "Costco Milk B", "Costco Milk C"]
+        assert row.calls == 3                         # A/B not re-billed
+        db.session.expire_all()
+        assert db.session.query(Product).filter_by(
+            name="Costco Milk C").first().category == "dairy"

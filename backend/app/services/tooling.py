@@ -66,16 +66,18 @@ def _example_text(sugg) -> str:
 def icl_examples(gid, kind, limit=8) -> str:
     rows = (db.session.query(AiSuggestion)
             .filter(AiSuggestion.group_id == gid, AiSuggestion.kind == kind,
-                    AiSuggestion.status.in_(("accepted", "rejected")))
+                    AiSuggestion.status.in_(("accepted", "rejected", "undone")))
             .order_by(AiSuggestion.resolved_at.desc()).limit(limit * 3).all())
     pos = [r for r in rows if r.status == "accepted"][:limit]
-    neg = [r for r in rows if r.status == "rejected"][:limit]
+    # An undo is the user's strongest rejection signal: they saw the applied
+    # result and reverted it — it must feed back as a negative, never a positive.
+    neg = [r for r in rows if r.status in ("rejected", "undone")][:limit]
     parts = []
     if pos:
         parts.append("The user ACCEPTED (do more like these): "
                      + "; ".join(f"'{_example_text(r)}' → {r.label}" for r in pos))
     if neg:
-        parts.append("The user REJECTED (avoid these): "
+        parts.append("The user REJECTED or UNDONE (avoid these): "
                      + "; ".join(f"'{_example_text(r)}' → {r.label}" for r in neg))
     return "\n".join(parts)
 
@@ -183,23 +185,33 @@ def run_cluster(job) -> dict:
     return {"proposed": proposed, "scanned": len(products)}
 
 
-# --- apply / reject --------------------------------------------------------
+# --- apply / reject / undo ---------------------------------------------------
 def apply_suggestion(sugg) -> dict:
     """Accept a pending suggestion: set the product's category (categorize) or the
-    shared family on every member product (cluster). Idempotent; group-scoped."""
+    shared family on every member product (cluster). Idempotent; group-scoped.
+
+    Captures the before-image into ``sugg.previous`` so the accept can be undone
+    (see undo_suggestion): categorize → previous category (str); cluster →
+    {str(product_id): previous family}; NULL when nothing was applied. The accept
+    route's pending→accepted guard means this runs exactly once per suggestion."""
     gid = sugg.group_id
     changed = 0
     if sugg.kind == "categorize" and sugg.product_id:
         p = db.session.get(Product, sugg.product_id)
         if p and p.group_id == gid:
+            sugg.previous = p.category
             p.category = sugg.label
             changed = 1
     elif sugg.kind == "cluster":
         ids = (sugg.payload or {}).get("itemIds", [])
+        before = {}
         for p in (db.session.get(Product, i) for i in ids):
             if p and p.group_id == gid:
+                before[str(p.id)] = p.family
                 p.family = sugg.label
                 changed += 1
+        if before:
+            sugg.previous = before
     sugg.status = "accepted"
     sugg.resolved_at = utcnow()
     db.session.commit()
@@ -210,3 +222,52 @@ def reject_suggestion(sugg) -> None:
     sugg.status = "rejected"
     sugg.resolved_at = utcnow()
     db.session.commit()
+
+
+def undo_suggestion(sugg, force=False) -> dict:
+    """Revert an accepted suggestion: write the before-image (captured by
+    apply_suggestion) back onto every product it touched, and mark the row
+    ``undone`` — which feeds back as an ICL negative (see icl_examples).
+    Returns a result dict the route maps to HTTP:
+
+    * already undone        → {"undone": True, "restored": 0, "label"} (no-op)
+    * not accepted          → {"error": "not_accepted"}
+    * no before-image       → {"error": "no_before_image"}  (legacy/auto-applied row)
+    * manual edit since the accept (unless force) → {"error": "changed_since_accept",
+      "conflicts": [{"id", "name", "current"}]} with ZERO writes (all-or-nothing)
+    * otherwise             → {"undone": True, "restored": n, "label"}
+
+    Products missing or moved out of the group are skipped, mirroring apply's
+    guard."""
+    if sugg.status == "undone":
+        return {"undone": True, "restored": 0, "label": sugg.label}
+    if sugg.status != "accepted":
+        return {"error": "not_accepted"}
+    if sugg.previous is None:
+        return {"error": "no_before_image"}
+    gid = sugg.group_id
+    restores = []  # (product, field, old value)
+    if sugg.kind == "categorize" and sugg.product_id:
+        p = db.session.get(Product, sugg.product_id)
+        if p and p.group_id == gid:
+            restores.append((p, "category", sugg.previous))
+    elif sugg.kind == "cluster":
+        for pid, fam in sugg.previous.items():
+            p = db.session.get(Product, pid)
+            if p and p.group_id == gid:
+                restores.append((p, "family", fam))
+    if not force:
+        # Conflict = someone edited the field SINCE the accept wrote sugg.label
+        # (comparing against the before-image would flag every clean undo, since
+        # the applied value usually differs from the old one).
+        conflicts = [{"id": p.id, "name": p.name, "current": getattr(p, field)}
+                     for p, field, old in restores
+                     if getattr(p, field) != sugg.label]
+        if conflicts:
+            return {"error": "changed_since_accept", "conflicts": conflicts}
+    for p, field, old in restores:
+        setattr(p, field, old)
+    sugg.status = "undone"
+    sugg.resolved_at = utcnow()
+    db.session.commit()
+    return {"undone": True, "restored": len(restores), "label": sugg.label}

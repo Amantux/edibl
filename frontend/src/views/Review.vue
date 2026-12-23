@@ -25,7 +25,47 @@ function drop(s, list) { list.value = list.value.filter(x => x.id !== s.id) }
 async function accept(s, list) {
   if (isActing(s.id)) return
   acting.value = [...acting.value, s.id]
-  try { const r = await api.post(`/suggestions/${s.id}/accept`); drop(s, list); ui.success(`Applied “${r.label}”.`) }
+  try {
+    const r = await api.post(`/suggestions/${s.id}/accept`)
+    drop(s, list)
+    // Undo via the global toast, mirroring useToss.tossLot: one-shot flag
+    // because the toast renderer cannot disable the action button (the undo
+    // endpoint is idempotent server-side anyway; the flag just prevents the
+    // duplicate request). No list reload after undo — undo restores product
+    // fields this page does not show, and resolved rows never appear here.
+    let undone = false
+    ui.toast(`Applied “${r.label}”.`, {
+      action: {
+        label: 'Undo',
+        run: async () => {
+          if (undone) return
+          undone = true
+          try {
+            await api.post(`/suggestions/${s.id}/undo`)
+            ui.success('Undone.')
+          } catch (e) {
+            if (e.status === 409 && e.data && e.data.error === 'changed_since_accept') {
+              // A product was edited since the accept — offer an explicit
+              // overwrite (force) instead of silently applying it.
+              ui.toast('Item changed since — undo anyway?', {
+                action: {
+                  label: 'Undo anyway',
+                  run: async () => {
+                    try {
+                      await api.post(`/suggestions/${s.id}/undo`, { force: true })
+                      ui.success('Undone.')
+                    } catch (e2) { ui.error(e2.message || 'Undo failed.') }
+                  },
+                },
+              })
+            } else {
+              ui.error(e.message || 'Undo failed.')
+            }
+          }
+        },
+      },
+    })
+  }
   catch (e) { ui.error(e.message || 'Could not apply.') }
   finally { acting.value = acting.value.filter(x => x !== s.id) }
 }

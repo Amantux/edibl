@@ -1,13 +1,14 @@
 """AI suggestion review queue: list pending categorize/cluster proposals, and
-accept (apply) or reject them. Accept/reject decisions become few-shot examples for
-later tooling runs. Group-scoped."""
+accept (apply), reject, or undo them. Accept/reject decisions become few-shot
+examples for later tooling runs; an undo restores the before-image and feeds
+back as a negative. Group-scoped."""
 from flask import Blueprint, jsonify, request, abort
 from sqlalchemy.orm import selectinload
 
 from ..extensions import db
 from ..models import AiSuggestion, Product
 from ..auth import login_required, current_group
-from ..services.tooling import apply_suggestion, reject_suggestion
+from ..services.tooling import apply_suggestion, reject_suggestion, undo_suggestion
 
 bp = Blueprint("suggestions", __name__)
 
@@ -77,3 +78,14 @@ def reject(sugg_id):
         return jsonify({"error": "already resolved"}), 409
     reject_suggestion(s)
     return jsonify({"rejected": True})
+
+
+@bp.post("/suggestions/<sugg_id>/undo")
+@login_required
+def undo(sugg_id):
+    s = _get(sugg_id)
+    force = bool((request.get_json(silent=True) or {}).get("force"))
+    result = undo_suggestion(s, force=force)
+    if "error" in result:
+        return jsonify(result), 409
+    return jsonify(result)

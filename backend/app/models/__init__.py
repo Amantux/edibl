@@ -665,6 +665,11 @@ class AiSuggestion(IDMixin, TimestampMixin, db.Model):
     confidence: Mapped[float] = mapped_column(Float, default=0.0)
     rationale: Mapped[str] = mapped_column(Text, default="")
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Before-image captured at accept time — categorize: previous category (str);
+    # cluster: {product_id: previous family}; NULL = unknown (row accepted before
+    # undo existed, or the apply touched no products). Internal to undo: not
+    # serialized in api/suggestions.py's _out.
+    previous: Mapped[dict | str | None] = mapped_column(JSON, nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     product_id: Mapped[str | None] = mapped_column(

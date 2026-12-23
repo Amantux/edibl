@@ -187,3 +187,170 @@ def test_suggestion_cross_group_404(auth_client, app):
         db.session.commit()
         sid = s.id
     assert auth_client.post(f"/api/v1/suggestions/{sid}/accept").status_code == 404
+
+
+# ---- undo accepted suggestions ------------------------------------------------
+
+
+def _seed_undo_rows(app, gid):
+    """One categorize suggestion (Cheddar: other → dairy) and one cluster
+    suggestion (two milks: "old-milk"/"" → Milk). Returns the ids."""
+    with app.app_context():
+        p = Product(name="Cheddar", group_id=gid, category="other")
+        db.session.add(p)
+        db.session.flush()
+        s = AiSuggestion(kind="categorize", status="pending", label="dairy",
+                         product_id=p.id, group_id=gid)
+        db.session.add(s)
+        m1 = Product(name="Whole milk", group_id=gid, family="old-milk")
+        m2 = Product(name="Skimmed milk", group_id=gid, family="")
+        db.session.add_all([m1, m2])
+        db.session.flush()
+        c = AiSuggestion(kind="cluster", status="pending", label="Milk",
+                         payload={"itemIds": [m1.id, m2.id]}, group_id=gid)
+        db.session.add(c)
+        db.session.commit()
+        return s.id, c.id, p.id, [m1.id, m2.id]
+
+
+def test_accept_stores_before_image(auth_client, app, gid):
+    sid, cid, pid, mids = _seed_undo_rows(app, gid)
+    assert auth_client.post(f"/api/v1/suggestions/{sid}/accept").status_code == 200
+    assert auth_client.post(f"/api/v1/suggestions/{cid}/accept").status_code == 200
+    with app.app_context():
+        assert db.session.get(AiSuggestion, sid).previous == "other"
+        assert db.session.get(AiSuggestion, cid).previous == {
+            str(mids[0]): "old-milk", str(mids[1]): ""}
+
+
+def test_undo_restores_category_and_family(auth_client, app, gid):
+    sid, cid, pid, mids = _seed_undo_rows(app, gid)
+    auth_client.post(f"/api/v1/suggestions/{sid}/accept")
+    auth_client.post(f"/api/v1/suggestions/{cid}/accept")
+    r = auth_client.post(f"/api/v1/suggestions/{sid}/undo")
+    assert r.status_code == 200
+    assert r.get_json() == {"undone": True, "restored": 1, "label": "dairy"}
+    r = auth_client.post(f"/api/v1/suggestions/{cid}/undo")
+    assert r.status_code == 200
+    assert r.get_json() == {"undone": True, "restored": 2, "label": "Milk"}
+    with app.app_context():
+        assert db.session.get(Product, pid).category == "other"
+        assert {i: db.session.get(Product, i).family for i in mids} == {
+            mids[0]: "old-milk", mids[1]: ""}
+        for i in (sid, cid):
+            row = db.session.get(AiSuggestion, i)
+            assert row.status == "undone"
+            assert row.resolved_at is not None
+
+
+def test_undo_conflicts_with_manual_edit_then_force_restores(auth_client, app, gid):
+    sid, cid, pid, mids = _seed_undo_rows(app, gid)
+    auth_client.post(f"/api/v1/suggestions/{sid}/accept")
+    auth_client.post(f"/api/v1/suggestions/{cid}/accept")
+    # Hand-edit the applied category and one member's family after the accept.
+    with app.app_context():
+        db.session.get(Product, pid).category = "manual"
+        db.session.get(Product, mids[0]).family = "manual"
+        db.session.commit()
+    r = auth_client.post(f"/api/v1/suggestions/{sid}/undo")
+    assert r.status_code == 409
+    assert r.get_json() == {"error": "changed_since_accept",
+                            "conflicts": [{"id": pid, "name": "Cheddar",
+                                           "current": "manual"}]}
+    r = auth_client.post(f"/api/v1/suggestions/{cid}/undo")
+    assert r.status_code == 409
+    assert r.get_json() == {"error": "changed_since_accept",
+                            "conflicts": [{"id": mids[0], "name": "Whole milk",
+                                           "current": "manual"}]}  # only the edited member
+    with app.app_context():
+        # ZERO writes on conflict: nothing restored, statuses stay accepted.
+        assert db.session.get(Product, pid).category == "manual"
+        assert db.session.get(Product, mids[0]).family == "manual"
+        assert db.session.get(Product, mids[1]).family == "Milk"
+        assert db.session.get(AiSuggestion, sid).status == "accepted"
+        assert db.session.get(AiSuggestion, cid).status == "accepted"
+    # force overrides the conflict and restores the before-image.
+    r = auth_client.post(f"/api/v1/suggestions/{sid}/undo", json={"force": True})
+    assert r.status_code == 200
+    assert r.get_json() == {"undone": True, "restored": 1, "label": "dairy"}
+    r = auth_client.post(f"/api/v1/suggestions/{cid}/undo", json={"force": True})
+    assert r.status_code == 200
+    assert r.get_json() == {"undone": True, "restored": 2, "label": "Milk"}
+    with app.app_context():
+        assert db.session.get(Product, pid).category == "other"
+        assert {i: db.session.get(Product, i).family for i in mids} == {
+            mids[0]: "old-milk", mids[1]: ""}
+
+
+def test_undo_legacy_row_without_before_image(auth_client, app, gid):
+    with app.app_context():
+        p = Product(name="Ancient", group_id=gid, category="other")
+        db.session.add(p)
+        db.session.flush()
+        # Accepted before undo existed (or auto-applied): no before-image.
+        s = AiSuggestion(kind="categorize", status="accepted", label="dairy",
+                         product_id=p.id, group_id=gid)
+        db.session.add(s)
+        db.session.commit()
+        sid, pid = s.id, p.id
+    r = auth_client.post(f"/api/v1/suggestions/{sid}/undo")
+    assert r.status_code == 409
+    assert r.get_json() == {"error": "no_before_image"}
+    with app.app_context():
+        assert db.session.get(Product, pid).category == "other"  # unchanged
+        assert db.session.get(AiSuggestion, sid).status == "accepted"
+
+
+def test_undo_is_idempotent(auth_client, app, gid):
+    sid, cid, pid, mids = _seed_undo_rows(app, gid)
+    auth_client.post(f"/api/v1/suggestions/{sid}/accept")
+    auth_client.post(f"/api/v1/suggestions/{sid}/undo")
+    with app.app_context():
+        first = db.session.get(AiSuggestion, sid).resolved_at
+    r = auth_client.post(f"/api/v1/suggestions/{sid}/undo")
+    assert r.status_code == 200
+    assert r.get_json() == {"undone": True, "restored": 0, "label": "dairy"}
+    with app.app_context():
+        row = db.session.get(AiSuggestion, sid)
+        assert row.status == "undone"
+        assert row.resolved_at == first  # the no-op touched nothing
+
+
+def test_undo_requires_accepted_status(auth_client, app, gid):
+    with app.app_context():
+        pending = AiSuggestion(kind="categorize", status="pending", label="dairy",
+                               group_id=gid)
+        rejected = AiSuggestion(kind="categorize", status="rejected", label="bakery",
+                                group_id=gid)
+        db.session.add_all([pending, rejected])
+        db.session.commit()
+        pending_id, rejected_id = pending.id, rejected.id
+    for i in (pending_id, rejected_id):
+        r = auth_client.post(f"/api/v1/suggestions/{i}/undo")
+        assert r.status_code == 409
+        assert r.get_json() == {"error": "not_accepted"}
+
+
+def test_undo_cross_group_404(auth_client, app):
+    with app.app_context():
+        other = Group(name="Other")
+        db.session.add(other)
+        db.session.flush()
+        s = AiSuggestion(kind="categorize", status="accepted", label="x",
+                         previous="other", group_id=other.id)
+        db.session.add(s)
+        db.session.commit()
+        sid = s.id
+    assert auth_client.post(f"/api/v1/suggestions/{sid}/undo").status_code == 404
+
+
+def test_undone_feeds_back_as_icl_negative(auth_client, app, gid):
+    from app.services.tooling import icl_examples
+    sid, cid, pid, mids = _seed_undo_rows(app, gid)
+    auth_client.post(f"/api/v1/suggestions/{sid}/accept")
+    assert auth_client.post(f"/api/v1/suggestions/{sid}/undo").status_code == 200
+    with app.app_context():
+        text = icl_examples(gid, "categorize")
+        lines = [ln for ln in text.splitlines() if "dairy" in ln]
+        assert len(lines) == 1  # exactly one bucket mentions the label
+        assert lines[0].startswith("The user REJECTED or UNDONE")  # never a positive

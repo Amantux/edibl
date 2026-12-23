@@ -7,11 +7,11 @@ meat cut/weight, …) live in StockLot.attrs (JSON) so the schema stays flexible
 import hashlib
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import (String, Text, Float, Numeric, Boolean, DateTime, ForeignKey, JSON,
-                        Integer, Index, UniqueConstraint, text)
+from sqlalchemy import (String, Text, Float, Numeric, Boolean, Date, DateTime,
+                        ForeignKey, JSON, Integer, Index, UniqueConstraint, text)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..extensions import db
@@ -676,6 +676,32 @@ class AiSuggestion(IDMixin, TimestampMixin, db.Model):
     group = relationship("Group", back_populates="ai_suggestions")
 
 
+class AiUsageDaily(IDMixin, TimestampMixin, db.Model):
+    """Per-household daily AI usage ledger: one row per
+    (group, day, purpose, provider, model) whose calls / prompt_tokens /
+    completion_tokens are incremented on EVERY AI call — failures included —
+    so the budget gate and the usage view survive restarts (the chat-metrics
+    ring is in-process only). group_id is part of the unique key because
+    Edibl is multi-group: households meter separately, like Setting's
+    (group_id, key) uniqueness.
+    """
+    __tablename__ = "ai_usage_daily"
+    __table_args__ = (
+        UniqueConstraint("group_id", "day", "purpose", "provider", "model",
+                         name="uq_ai_usage_daily_key"),
+    )
+    day: Mapped[date] = mapped_column(Date)
+    purpose: Mapped[str] = mapped_column(String(32))    # chat/enrich/categorize/...
+    provider: Mapped[str] = mapped_column(String(32))   # LLM provider that served the call
+    # "" (not NULL) so the column participates in the unique key above: a NULL
+    # model would make the key distinct and let duplicate rows slip through.
+    model: Mapped[str] = mapped_column(String(128), default="")
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"), index=True)
+
+
 __all__ = [
     "db", "gen_uuid", "utcnow",
     "Group", "User", "ApiToken", "TOKEN_PREFIX", "TOKEN_SCOPES",
@@ -686,5 +712,5 @@ __all__ = [
     "GOOD_OUTCOMES", "LOSS_OUTCOMES", "PACKAGE_STATES", "QUANTITY_KINDS", "EVENT_TYPES",
     "ShelfLifeProfile", "ShoppingItem", "ConsumptionEvent", "PlannedItem", "Setting",
     "InventoryEvent", "AcquisitionLot", "FoodConcept", "ITEM_TYPES", "Reservation",
-    "Detection", "Job", "AiSuggestion",
+    "Detection", "Job", "AiSuggestion", "AiUsageDaily",
 ]

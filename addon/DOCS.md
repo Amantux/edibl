@@ -25,6 +25,7 @@ Data is stored in the add-on's persistent `/data` (survives updates).
 | `disable_auth` | Keep **on** behind Ingress (HA authenticates you). Turn **off** for *hardened mode* — see [Access & keys](#access--keys-hardened-mode). |
 | `llm_provider` | `ollama` / `openai` / `anthropic` / `homeassistant` — **required** for the chat assistant. |
 | `llm_base_url` | e.g. `http://homeassistant.local:11434` for the HA **Ollama** add-on. |
+| `llm_allow_insecure_lan` | **Off by default.** Owner opt-in to accept a plain-HTTP `llm_base_url` on loopback and the private LAN (10/8, 172.16/12, 192.168/16) — e.g. a local Ollama without a certificate. Prompts and API keys then travel unencrypted; link-local/cloud-metadata (169.254.x.x) stays blocked. |
 | `llm_api_key` | Only for `openai` / `anthropic`. |
 | `llm_model` | `llama3.1`, `gpt-4o-mini`, `claude-opus-4-8`, … |
 | `llm_agent_id` | Only for `homeassistant`: which HA conversation agent to use (e.g. `conversation.ollama`). Blank = HA's default. |

@@ -5,9 +5,11 @@ import { api } from '../api'
 import { askEdibl } from '../chat'
 import { ui } from '../ui'
 import { useLiveRefresh } from '../live'
+import { useToss } from '../composables/useToss'
 import AddStockModal from '../components/AddStockModal.vue'
 import AllergenPanel from '../components/AllergenPanel.vue'
 
+const { tossing, canToss, tossLot } = useToss()
 const addInitialName = ref('')
 const groups = ref([])            // grouped view (all stock)
 const flatItems = ref([])         // freezer / wine views
@@ -357,6 +359,26 @@ async function doConsume(outcome) {
   if (res.eventId) ui.toast(`Used ${name}`, { action: { label: 'Undo', run: () => reverseEvent(res.eventId) } })
   await refresh()
 }
+// One-tap "Toss it" on an expiring smart-list row — the quick whole-lot path
+// beside the consume sheet above (which stays the way to consume partly or
+// pick an outcome). allLots is a computed, so the row is dropped from the
+// group's lots array it came from and put back at the same index if the toss
+// fails (the composable already toasted the error); on success a silent load
+// keeps the group counts and expiry badges honest — /stock/grouped only
+// returns active lots, so the tossed row stays gone. The reload handed to
+// tossLot is what brings the row back after an Undo.
+async function tossIt(s) {
+  for (const g of groups.value) {
+    const list = g.lots || []
+    const idx = list.findIndex((x) => x.id === s.id)
+    if (idx === -1) continue
+    list.splice(idx, 1)
+    const res = await tossLot(s, () => load(true))
+    if (res.status === 'tossed') await load(true)
+    else list.splice(idx, 0, s)
+    return
+  }
+}
 // Open a package (orthogonal to using it) — turns a sealed carton into an open one.
 async function openPkg(s) { await api.post(`/stock/${s.id}/open`); await refresh() }
 // Freeze / thaw — a preservation change that recomputes the effective shelf life.
@@ -629,6 +651,8 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
           <td style="text-align:right;white-space:nowrap">
             <button v-if="s.packageState === 'sealed'" class="ghost sm" @click="openPkg(s)">Open</button>
             <button class="secondary sm" @click="openConsume(s)">Use</button>
+            <button v-if="focus === 'expiring' && canToss(s)" class="tonal sm"
+              :disabled="tossing[s.id]" @click="tossIt(s)">Toss it</button>
             <button class="ghost sm" @click="openSheet(s)" title="More">⋯</button></td>
         </tr>
       </tbody>

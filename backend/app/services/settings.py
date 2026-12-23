@@ -4,6 +4,8 @@ Used for the chat LLM provider: values set here override the add-on / env
 defaults, so a provider can be configured in Home Assistant *or* in the Edibl UI
 and is remembered either way.
 """
+import json
+
 from flask import current_app
 
 from ..extensions import db
@@ -169,6 +171,118 @@ def clear_llm(gid):
      .filter(Setting.group_id == gid, Setting.key.in_(LLM_KEYS))
      .delete(synchronize_session=False))
     db.session.commit()
+
+
+# --- AI usage: daily token budget + per-provider price table ------------------
+# Budget: str(int) tokens per day; missing or empty means no budget. Prices: a
+# JSON object {provider: {"in": $/1M prompt tokens, "out": $/1M completion
+# tokens}}; a missing provider or rate means unknown, so consumers show tokens
+# only and never a fabricated $0 (ai_usage.estimate_cost enforces that).
+# Neither value is ever a secret — the settings API accepts numbers only.
+AI_BUDGET_KEY = "ai_budget"
+AI_PRICES_KEY = "ai_prices"
+
+
+def get_ai_budget(gid):
+    """This household's daily AI token budget, or None when unset. A corrupt or
+    negative stored value also reads as no budget: the enqueue gate must never
+    be poisoned by hand-edited data (a negative budget would block everything)."""
+    try:
+        raw = (_all(gid).get(AI_BUDGET_KEY) or "").strip()
+        n = int(raw) if raw else None
+    except Exception:  # noqa: BLE001 — best-effort read, never break the caller
+        return None
+    return n if n is not None and n >= 0 else None
+
+
+def set_ai_budget(gid, n):
+    """Set the daily AI token budget, or clear it with None. The API layer
+    validates the value (whole number >= 0) before it gets here."""
+    _set(gid, AI_BUDGET_KEY, "" if n is None else str(int(n)))
+    db.session.commit()
+
+
+def get_ai_prices(gid):
+    """The household's per-provider AI token price table:
+    {provider: {"in": x, "out": y}} in $/1M tokens. A missing provider or rate
+    means unknown. Absent or corrupt row -> {} (best-effort read)."""
+    try:
+        raw = (_all(gid).get(AI_PRICES_KEY) or "").strip()
+        data = json.loads(raw) if raw else {}
+    except Exception:  # noqa: BLE001 — best-effort read, never break the caller
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def set_ai_prices(gid, prices):
+    """Store the price table ({} clears). The API layer validates the shape
+    (object of non-negative numeric in/out rates) before it gets here."""
+    _set(gid, AI_PRICES_KEY, json.dumps(prices or {}, sort_keys=True))
+    db.session.commit()
+
+
+# Retention for the usage ledger (ai_usage_daily): how many days of rows
+# record() keeps per household. There is no scheduler — record() purges as
+# part of metering (see services/ai_usage.py), so the ledger cannot grow
+# without bound even on an instance that never opens the usage panel.
+AI_USAGE_KEEP_DAYS_KEY = "ai_usage_keep_days"
+AI_USAGE_KEEP_DAYS_DEFAULT = 365
+
+
+def get_ai_usage_keep_days(gid, session=None):
+    """Days of AI-usage ledger history to keep for ``gid``; 0 = keep forever.
+
+    A missing row (never configured) or a corrupt/negative stored value reads
+    as the default (``AI_USAGE_KEEP_DAYS_DEFAULT``); a stored empty string or
+    '0' is an explicit keep-forever. ``ai_usage.record`` runs its purge inside
+    its OWN transaction, so it passes that ``session`` here — reading through
+    the request-scoped ``db.session`` instead would let metering autoflush the
+    caller's pending work. Best-effort like ``get_currency``: never raises
+    into an AI call.
+    """
+    sess = db.session if session is None else session
+    try:
+        row = (sess.query(Setting)
+               .filter_by(group_id=gid, key=AI_USAGE_KEEP_DAYS_KEY)
+               .first())
+        stored = row.value if row is not None else None
+    except Exception:  # noqa: BLE001 — best-effort read, never break metering
+        return AI_USAGE_KEEP_DAYS_DEFAULT
+    if stored is None:
+        return AI_USAGE_KEEP_DAYS_DEFAULT      # never configured
+    raw = (stored or "").strip()
+    if not raw:
+        return 0                               # explicitly cleared: keep forever
+    try:
+        n = int(raw)
+    except ValueError:
+        return AI_USAGE_KEEP_DAYS_DEFAULT      # garbage -> default, never raise
+    return n if n >= 0 else AI_USAGE_KEEP_DAYS_DEFAULT
+
+
+def set_ai_usage_keep_days(gid, value):
+    """Set the ledger retention in days; blank/None means 0 = keep forever.
+
+    Anything else must be a non-negative whole number (bools and fractional
+    floats are refused — they would silently truncate or mean something
+    else); ValueError otherwise, which the API turns into a 422. Stores the
+    canonical int as a string (" 45 " -> "45") and returns it.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        n = 0
+    else:
+        if isinstance(value, bool) or (isinstance(value, float)
+                                       and not value.is_integer()):
+            raise ValueError("ai_usage_keep_days must be a whole number >= 0")
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            raise ValueError("ai_usage_keep_days must be a whole number >= 0") from None
+        if n < 0:
+            raise ValueError("ai_usage_keep_days must be a whole number >= 0")
+    _set(gid, AI_USAGE_KEEP_DAYS_KEY, str(n))
+    db.session.commit()
+    return n
 
 
 def get_mymeal_overrides(gid):

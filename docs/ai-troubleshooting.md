@@ -40,7 +40,7 @@ Where a setting differs per app, substitute the env prefix and UI location from 
 - **Symptom:** Chat returns HTTP **503** "No AI provider configured"; `POST /jobs/<kind>` finishes with `status:"error"`, `error:"No AI provider configured…"`; enrichment does nothing.
 - **Apps:** all.
 - **Cause:** `AI_PROVIDER` (HomeHoard/myMeal) or `llm_provider` (Edibl) is blank.
-- **Fix:** Set a provider in the UI — HomeHoard **Tools → AI provider**, Edibl/myMeal **Settings** — or via the add-on option / env var (`<PREFIX>_AI_PROVIDER` = `ollama` | `openai` | `claude`; Edibl uses `<PREFIX>_LLM_PROVIDER`, and also accepts `anthropic`/`homeassistant`).
+- **Fix:** Set a provider in the UI — HomeHoard **Tools → AI provider**, Edibl/myMeal **Settings → AI** — or via the add-on option / env var (`<PREFIX>_AI_PROVIDER` = `ollama` | `openai` | `claude`; Edibl uses `<PREFIX>_LLM_PROVIDER`, and also accepts `anthropic`/`homeassistant`).
 - **Verify:** `GET /settings/ai` (HomeHoard) shows a non-empty `provider`; re-run the job → `status:"done"`.
 
 ### T-02 — Provider selected but "not fully configured"
@@ -58,15 +58,15 @@ Where a setting differs per app, substitute the env prefix and UI location from 
 - **Symptom:** Want to use a local SLM but there's no "LM Studio" option.
 - **Apps:** all.
 - **Cause:** Local SLMs are reached through the **OpenAI-compatible** provider, not a dedicated option.
-- **Fix:** Choose provider **`openai`** and set the **base URL** to the server's OpenAI endpoint (usually ends in `/v1`), plus the model name. Examples: LM Studio `http://<host>:1234/v1`, vLLM/llama.cpp `http://<host>:8000/v1`, Ollama's OpenAI shim `http://<host>:11434/v1`. Env: `<PREFIX>_OPENAI_BASE_URL` (Edibl: `<PREFIX>_LLM_BASE_URL`). A key is optional for most local servers.
+- **Fix:** Choose provider **`openai`** and set the **base URL** to the server's OpenAI endpoint (usually ends in `/v1`), plus the model name. Examples: LM Studio `http://<host>:1234/v1`, vLLM/llama.cpp `http://<host>:8000/v1`, Ollama's OpenAI shim `http://<host>:11434/v1`. Env: `<PREFIX>_OPENAI_BASE_URL` (Edibl: `<PREFIX>_LLM_BASE_URL`). A key is optional for most local servers. Edibl note: plain HTTP to a **LAN** host is refused by default — see **T-04** for the owner opt-in.
 - **Verify:** In HomeHoard's picker click **List models** — it should return the server's models. Then run a job.
 
-### T-04 — Base URL rejected (422 "base URL host is not allowed")
-- **Symptom:** Saving the provider base URL returns **422** "base URL host is not allowed" or "must be http or https".
-- **Apps:** all (HomeHoard enforces on save + model probe; Edibl/myMeal accept any host).
-- **Cause:** SSRF guard blocks **link-local / cloud-metadata** addresses (`169.254.x.x`, `fe80::`, IPv4-mapped equivalents) to stop the server being pointed at internal metadata endpoints.
-- **Fix:** Use a normal loopback or LAN address (`http://localhost:1234/v1`, `http://192.168.x.x:1234/v1`) — those are allowed. Don't use `169.254.*`.
-- **Verify:** Re-save → 200; provider becomes active.
+### T-04 — Base URL rejected (422 "base URL host is not allowed" / plain-HTTP LAN)
+- **Symptom:** Saving the provider base URL (or clicking **List models**) returns **422** "base URL host is not allowed", "must be http or https", or (Edibl) "plain HTTP base URLs are only allowed on loopback/private LAN networks; enable the owner option EDIBL_LLM_ALLOW_INSECURE_LAN (add-on option llm_allow_insecure_lan) to allow plain HTTP on your local network". The same Edibl check also runs at **use** for a URL set only via env/add-on options (no save): chat then replies "The '<provider>' assistant is unreachable (… refusing to reach that base URL …)", and jobs using it fail with that reason.
+- **Apps:** all (HomeHoard enforces on save + model probe; Edibl enforces on save + at use; myMeal accepts any host).
+- **Cause:** An SSRF guard keeps the app from being pointed at internal endpoints. Two independent rules: **(1)** **link-local / cloud-metadata** addresses (`169.254.x.x` incl. `169.254.169.254`, `fe80::`, IPv4-mapped equivalents) are always refused — no setting relaxes them. **(2)** (Edibl) plain **HTTP** is allowed only on loopback; a base URL on the private LAN (10/8, 172.16/12, 192.168/16) additionally needs the owner opt-in `EDIBL_LLM_ALLOW_INSECURE_LAN` (add-on option `llm_allow_insecure_lan`, default **off**) — self-hosted servers (Ollama, LM Studio, vLLM) often run on the LAN without a certificate.
+- **Fix:** Never use `169.254.*`. Loopback (`http://localhost:1234/v1`) is always allowed. For a plain-HTTP LAN URL, either serve it over **https://**, or enable the Edibl opt-in: add-on **Configuration → `llm_allow_insecure_lan`**, or env `EDIBL_LLM_ALLOW_INSECURE_LAN=true`. Turning it on means **prompts and API keys travel unencrypted** on your LAN — Edibl's **Data** page then shows a persistent warning banner on the AI card while the flag is on. Link-local stays blocked even when the opt-in is on.
+- **Verify:** Re-save → 200; provider becomes active. With the opt-in on, `GET /assistant/settings` reports `allowInsecureLan:true` and the Data-page banner is shown.
 
 ### T-05 — Local server unreachable from the add-on container
 - **Symptom:** Job errors with a connection/timeout; **List models** returns empty.
@@ -179,7 +179,7 @@ Where a setting differs per app, substitute the env prefix and UI location from 
 - **Symptom:** Chat panel shows a setup message or 503.
 - **Apps:** HomeHoard, Edibl, myMeal (all have chat).
 - **Cause:** Same as **T-01**.
-- **Fix:** Configure a provider.
+- **Fix:** Configure a provider in the app UI first — Edibl/myMeal **Settings → AI**, HomeHoard **Tools → AI provider** — or via the add-on option / env var (see **T-01**).
 - **Verify:** Chat answers.
 
 ### T-41 — Chat answers but never looks anything up / won't act
@@ -241,3 +241,4 @@ Substitute `<PREFIX>` and locations per app.
 - One active background job per household + kind; re-enqueue resumes it.
 - Confidence threshold default is `0.8`; only existing labels/tags (and known Edibl categories) auto-apply.
 - Provider/model overrides are per-run on organize/enrich only, and never switch providers.
+- Edibl: plain-HTTP LLM base URLs are allowed on loopback by default; the private LAN (10/8, 172.16/12, 192.168/16) only with the owner opt-in (`EDIBL_LLM_ALLOW_INSECURE_LAN` / add-on option `llm_allow_insecure_lan`, default off). Link-local / cloud-metadata (`169.254.*`, `fe80::`) is refused **even with** the opt-in — that is by design, not a bug.

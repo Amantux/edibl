@@ -163,3 +163,37 @@ def test_downgrade_0015_drops_only_ai_usage_daily(tmp_path):
               c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     c.close()
     assert "ai_usage_daily" in tables
+
+
+# ---- downgrade 0016: drops ONLY the previous column, the row survives -------- #
+
+def test_downgrade_0016_drops_only_previous_column(tmp_path):
+    db = str(tmp_path / "s.db")
+    r = _alembic(db, "upgrade", "head")
+    assert r.returncode == 0, r.stderr[-800:]
+    c = sqlite3.connect(db)
+    _insert(c, "groups", {"id": "g", "name": "G"})
+    _insert(c, "ai_suggestions", {"id": "s", "kind": "categorize",
+                                  "status": "accepted", "label": "dairy",
+                                  "previous": '"other"', "group_id": "g"})
+    c.commit()
+    cols = [row[1] for row in c.execute("PRAGMA table_info(ai_suggestions)")]
+    assert "previous" in cols
+    c.close()
+    r = _alembic(db, "downgrade", "0015_ai_usage_daily")   # runs 0016 down
+    assert r.returncode == 0, f"0016 downgrade failed:\n{r.stderr[-800:]}"
+    c = sqlite3.connect(db)
+    cols = {row[1] for row in c.execute("PRAGMA table_info(ai_suggestions)")}
+    assert "previous" not in cols                          # the before-image went away
+    assert {"kind", "status", "label", "payload", "resolved_at",
+            "product_id", "group_id"} <= cols             # the rest survived
+    assert c.execute("SELECT COUNT(*) FROM ai_suggestions").fetchone()[0] == 1
+    assert c.execute("SELECT label FROM ai_suggestions").fetchone()[0] == "dairy"
+    c.close()
+    # Re-upgrading restores the column cleanly (the guard now sees it missing).
+    r = _alembic(db, "upgrade", "head")
+    assert r.returncode == 0, r.stderr[-800:]
+    c = sqlite3.connect(db)
+    cols = [row[1] for row in c.execute("PRAGMA table_info(ai_suggestions)")]
+    c.close()
+    assert "previous" in cols

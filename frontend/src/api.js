@@ -19,7 +19,15 @@ async function request(method, path, body) {
   if (res.status === 401) { setToken(null); if (!location.hash.includes('/login')) location.hash = '#/login' }
   const ct = res.headers.get('content-type') || ''
   const data = ct.includes('application/json') ? await res.json() : await res.text()
-  if (!res.ok) throw new Error((data && data.error) || res.statusText)
+  if (!res.ok) {
+    // Carry the HTTP status and parsed body so callers can branch on
+    // machine-readable error codes (e.g. Review's 409 changed_since_accept);
+    // e.message behavior for existing callers is unchanged.
+    const err = new Error((data && data.error) || res.statusText)
+    err.status = res.status
+    err.data = data
+    throw err
+  }
   return data
 }
 

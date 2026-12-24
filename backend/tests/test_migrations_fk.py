@@ -10,13 +10,16 @@ because the downgrades were fixed later and for the same reason.
 import os
 import sqlite3
 import subprocess
+import sys
 
 
 # ---- shared harness ----
 
 def _alembic(db, *args):
     env = dict(os.environ, EDIBL_DATABASE_URL=f"sqlite:///{db}")
-    return subprocess.run(["python3", "-m", "alembic", *args],
+    # sys.executable, not "python3": the interpreter running pytest is the one
+    # the project's dependencies (alembic, flask) were installed into.
+    return subprocess.run([sys.executable, "-m", "alembic", *args],
                           capture_output=True, text=True, env=env,
                           cwd=os.path.dirname(os.path.dirname(__file__)))
 

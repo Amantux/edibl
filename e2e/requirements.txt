@@ -1,2 +1,11 @@
+# The journeys boot the REAL backend (conftest.py runs backend/run.py), so the
+# backend's runtime dependencies are e2e dependencies too: installing this file
+# alone must be enough for `pytest e2e` (the flow e2e/README.md documents).
+# Without them the backend subprocess dies at import and every journey errors
+# in setup. CI installs this file together with backend/requirements.txt —
+# pip dedupes, so listing the backend's requirements here changes nothing
+# there and makes the standalone flow work.
+-r ../backend/requirements.txt
+
 playwright>=1.62.0
 pytest>=9.1.1

@@ -20,6 +20,9 @@ import json
 import logging
 import os
 import re
+import socket
+import ssl
+from contextlib import contextmanager
 from datetime import datetime
 
 from flask import current_app
@@ -49,6 +52,7 @@ from ..services.inventory import (
     thaw_lot,
 )
 from .sanitize import safe_upstream_detail
+from .url_guard import GUARD_BLOCKED, GUARD_CONNECT_FAILED, GuardRejected
 
 _LOGGER = logging.getLogger("edibl.assistant")
 
@@ -1152,10 +1156,48 @@ def _assert_base_url_ok(cfg) -> None:
     guard. Runs on every outbound call. Empty base_url (the homeassistant
     provider uses the Supervisor) is allowed by llm_url_ok.
     """
-    from .url_guard import llm_url_ok
+    from .url_guard import GUARD_BLOCKED, llm_url_ok
     ok, err = llm_url_ok(cfg.get("base_url") or "")
     if not ok:
-        raise ValueError(f"refusing to reach that base URL: {err}")
+        raise GuardRejected(GUARD_BLOCKED, f"refusing to reach that base URL: {err}")
+
+
+def _connect_reject(exc) -> GuardRejected:
+    """The structured fail-closed guard-rejection for a failed pinned-IP connect.
+
+    The validated pinned endpoint refused us: the TCP connect was refused, the TLS
+    handshake failed, or the connect timed out. Fail-closed by design — the caller
+    surfaces this rejection and must NOT retry the original hostname or fall back to
+    an unpinned path. The reason is scrubbed (secrets never leave) before it is logged
+    or returned, via the shared upstream-detail redaction.
+    """
+    reason = safe_upstream_detail(exc)
+    _LOGGER.warning("pinned endpoint connect failed: %s", reason)
+    return GuardRejected(GUARD_CONNECT_FAILED,
+                         f"pinned endpoint refused the connection: {reason}")
+
+
+@contextmanager
+def _pinned_client(cfg, timeout=None):
+    """Own the outbound client for a validated (pinned) base URL, failing closed.
+
+    The connect to the validated pinned address, the TLS handshake around it, and the
+    connect timeout are wrapped in one try/except: httpx surfaces transport failures
+    (connect refused, TLS handshake, timeout) as its TransportError hierarchy while the
+    raw socket errors are OSError subclasses — so this covers socket.error / OSError,
+    ssl.SSLError / TLS failures and timeout errors alike. Any such failure raises the
+    structured :class:`GuardRejected` connect-failure rejection via :func:`_connect_reject`
+    — the caller fails closed and never retries the original hostname or falls back to
+    an unpinned path.
+    """
+    import httpx
+
+    t = timeout if timeout is not None else (cfg.get("timeout") or 60)
+    with httpx.Client(timeout=t) as client:
+        try:
+            yield client
+        except (OSError, ssl.SSLError, socket.timeout, httpx.TransportError) as exc:
+            raise _connect_reject(exc) from exc
 
 
 def _cfg(gid=None):
@@ -1224,7 +1266,7 @@ def job_cfg(gid, kind, opts=None):
         from .url_guard import llm_url_ok
         ok, err = llm_url_ok(base_url)
         if not ok:
-            raise ValueError(f"the async AI server URL is not allowed: {err}")
+            raise GuardRejected(GUARD_BLOCKED, f"the async AI server URL is not allowed: {err}")
         cfg["base_url"] = base_url
     if api_key:
         cfg["api_key"] = api_key
@@ -1319,8 +1361,6 @@ def reset_settings(gid):
 
 def _fetch_models(cfg):
     """Query the provider for its available models. Best-effort; raises on error."""
-    import httpx
-
     from .url_guard import llm_url_ok
 
     p = cfg["provider"]
@@ -1331,9 +1371,9 @@ def _fetch_models(cfg):
     # link-local — the cloud metadata endpoint — is refused.
     ok, err = llm_url_ok(cfg["base_url"])
     if not ok:
-        raise ValueError(f"refusing to reach that base URL: {err}")
+        raise GuardRejected(GUARD_BLOCKED, f"refusing to reach that base URL: {err}")
 
-    with httpx.Client(timeout=min(cfg["timeout"], 15)) as client:
+    with _pinned_client(cfg, timeout=min(cfg["timeout"], 15)) as client:
         if p == "ollama":
             r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
             r.raise_for_status()
@@ -1513,8 +1553,6 @@ def _stream_turn(client, url, headers, body, is_ollama):
 def _stream_openai_style(gid, user_messages, cfg, actions):
     """Streaming twin of :func:`_loop_openai_style` (OpenAI + Ollama). Yields text
     delta + tool events; RETURNS the final reply string."""
-    import httpx
-
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
     convo += [{"role": m["role"], "content": m.get("content", "")}
@@ -1524,7 +1562,7 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with _pinned_client(cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools(), "stream": True}
@@ -1552,11 +1590,9 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
 # --------------------------------------------------------------------------- #
 def _complete(cfg, system, user):
     """Return the model's text for one system+user prompt (no tool calling)."""
-    import httpx
-
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
     provider = cfg["provider"]
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with _pinned_client(cfg) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1681,12 +1717,10 @@ _EXTRACT_IMAGE_USER = "Extract the food/grocery items from this receipt or order
 def _complete_vision(cfg, system, user, image_b64, media_type):
     """One completion where the user turn includes an image. Requires a vision
     model (gpt-4o / claude / llava). image_b64 is raw base64 (no data: prefix)."""
-    import httpx
-
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
 
     provider = cfg["provider"]
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with _pinned_client(cfg) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1906,8 +1940,6 @@ def _openai_tools():
 
 
 def _loop_openai_style(gid, user_messages, cfg, actions):
-    import httpx
-
     is_ollama = cfg["provider"] == "ollama"
     convo = [{"role": "system", "content": _system_prompt()}]
     convo += [{"role": m["role"], "content": m.get("content", "")}
@@ -1917,7 +1949,7 @@ def _loop_openai_style(gid, user_messages, cfg, actions):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
 
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with _pinned_client(cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools()}
@@ -1953,8 +1985,6 @@ def _anthropic_tools():
 
 
 def _loop_anthropic(gid, user_messages, cfg, actions):
-    import httpx
-
     convo = [{"role": m["role"], "content": m.get("content", "")}
              for m in user_messages if m.get("role") in ("user", "assistant")]
     headers = {"Content-Type": "application/json",
@@ -1962,7 +1992,7 @@ def _loop_anthropic(gid, user_messages, cfg, actions):
                "anthropic-version": "2023-06-01"}
     url = cfg["base_url"] + "/v1/messages"
 
-    with httpx.Client(timeout=cfg["timeout"]) as client:
+    with _pinned_client(cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "max_tokens": 1024,
                     "system": _system_prompt(), "tools": _anthropic_tools(),

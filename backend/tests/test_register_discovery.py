@@ -1,6 +1,9 @@
 """HA Supervisor discovery payload: hostname resolution and MCP advertisement."""
+import http.server
 import importlib.util
 import pathlib
+import threading
+import urllib.error
 
 import pytest
 
@@ -81,3 +84,47 @@ def test_no_supervisor_token_is_a_clean_noop(disco, monkeypatch, capsys):
     disco.TOKEN = None
     disco.main()
     assert "SUPERVISOR_TOKEN not set" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_supervisor_token_never_follows_a_redirect(disco, monkeypatch, code):
+    """Real sockets: the first server redirects, the second must hear nothing."""
+    seen = []
+
+    def server(on_request):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                on_request(self)
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+
+    def record(handler):
+        seen.append(handler.headers.get("Authorization"))
+        handler.send_response(200)
+        handler.end_headers()
+        handler.wfile.write(b"{}")
+
+    other = server(record)
+
+    def redirect(handler):
+        handler.send_response(code)
+        handler.send_header("Location", f"http://127.0.0.1:{other.server_port}/x")
+        handler.end_headers()
+
+    first = server(redirect)
+    monkeypatch.setattr(disco, "BASE", f"http://127.0.0.1:{first.server_port}")
+    monkeypatch.setattr(disco, "TOKEN", "sup")
+    try:
+        with pytest.raises(urllib.error.HTTPError) as err:
+            disco._api("GET", "/addons/self/info")
+        assert err.value.code == code
+        assert seen == []
+    finally:
+        for srv in (first, other):
+            srv.shutdown()
+            srv.server_close()

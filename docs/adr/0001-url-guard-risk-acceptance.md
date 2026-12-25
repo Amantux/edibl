@@ -6,6 +6,31 @@ founding-household owner. **Owner sign-off: PENDING — UNFILLED.** The sign-off
 §5 (Residual acceptor and sign-off) stays empty until the owner approves this acceptance;
 nothing below may be read as an accepted residual before that approval is recorded here.
 
+> **Revision 1 — 2026-12-25 (#122, #126). Marked change.** The policy this ADR inventories
+> was changed; the authoritative statement of the current rules is **ADR-0007 "Revision 1"**
+> (`docs/url-guard-threat-model.md`). In short:
+>
+> - **Failed assumption:** "owner == operator". With open registration every registrant owns
+>   a household and can set UI overrides, so a household owner is not trusted with the
+>   operator's network position or credentials.
+> - **Supervisor-token rule:** `SUPERVISOR_TOKEN` is sent only to exactly
+>   `http://supervisor/core`; the Home Assistant provider ignores any other base URL.
+> - **Provenance rule:** a connected-app URL from a UI override may use plain HTTP only to
+>   loopback or (as an add-on) the add-on container range `172.30.33.0/24`; other private
+>   addresses need the URL to be operator-set (env). Sibling errors are curated.
+> - **Redirect rule:** a base URL with any global address may not redirect to a different
+>   host that resolves to anything non-global; no hop may land on loopback or the Home
+>   Assistant network from a base that is not itself there; ≤5 hops; credentials stripped on
+>   any origin change; the provisioner follows no redirects.
+> - **Pinning is still not shipped** — DNS rebinding stays residual 1 below.
+>
+> Line references in the inventory below are as of 2026-11-27 and are not refreshed here.
+> Passages the revision overturns are marked **[Superseded by Revision 1]**.
+>
+> ⚠ The **Gate** section requires owner sign-off before any guard change lands, and the
+> sign-off line is still unfilled. #122 / #126 change the guard; merging them is the owner's
+> call under that gate — this revision does not fill the sign-off.
+
 ## Context
 
 Edibl holds household inventory data and makes outbound calls to two kinds of target:
@@ -40,7 +65,8 @@ formalised here as the "no vacuous self-check" gate described in the Gate sectio
   `ipaddress` `is_link_local` is refused (`backend/app/services/url_guard.py:70-72`) — this is
   the cloud metadata endpoint (`169.254.169.254`) and the IPv6 link-local range (`fe80::`). The
   owner opt-in never relaxes it.
-- **Loopback / private LAN:** deliberately allowed, where a self-hosted Ollama or a sibling
+- **Loopback / private LAN:** **[Superseded by Revision 1 for the sibling URL and the HA
+  provider]** deliberately allowed, where a self-hosted Ollama or a sibling
   add-on legitimately runs — plain HTTP on loopback always, plain HTTP on the RFC1918 private
   LAN only with the owner opt-in (`LLM_ALLOW_INSECURE_LAN`), https anywhere.
 - **Per-hop redirect policy:** `backend/app/services/url_guard.py::llm_hop_hook` (definition at
@@ -129,7 +155,8 @@ formalised here as the "no vacuous self-check" gate described in the Gate sectio
 
 **Sibling-app outbound calls**
 
-- `backend/app/services/integrations.py::_url_blocked` (definition at `:25`) → `_get` (`:40`) /
+- **[Superseded by Revision 1 — now `_url_refusal` → `url_guard.sibling_url_ok`, provenance-aware; errors curated.]**
+  `backend/app/services/integrations.py::_url_blocked` (definition at `:25`) → `_get` (`:40`) /
   `_write` (`:57`) / `_client` (`:19`); consumed by `mymeal_get/post/put/delete`,
   `homehoard_get`, and the assistant myMeal bridge tools. It applies the shared `llm_url_ok`
   policy at the default setting — the owner's plain-HTTP LAN opt-in is LLM-only and is

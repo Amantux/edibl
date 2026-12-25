@@ -5,7 +5,6 @@ not configured or unreachable, callers get a clear {configured/reachable:false}
 rather than an exception. Edibl is the source of truth for inventory; these are
 for pulling recipes/plans (myMeal) or cross-querying non-food items (HomeHoard).
 """
-from .sanitize import safe_upstream_detail
 import logging
 import os
 
@@ -36,6 +35,16 @@ def _url_refusal(base_url, operator_set=False):
     return None if ok else (err or "connected-app URL is not allowed")
 
 
+def _curated_error(exc):
+    """What a sibling failure may tell the caller: the status class at most —
+    never the upstream body, the exception text or the target URL (that turns
+    the integration into a port/status oracle for whoever set the URL)."""
+    import httpx
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"connected app answered with an HTTP {exc.response.status_code // 100}xx error"
+    return "connected app is unreachable"
+
+
 def _get(base_url, token, path, params=None, operator_set=False):
     if not base_url:
         return {"configured": False, "reachable": False}
@@ -50,7 +59,7 @@ def _get(base_url, token, path, params=None, operator_set=False):
     except Exception as e:  # noqa: BLE001 - bounded, best-effort
         _LOGGER.warning("integration GET %s%s failed: %s", base_url, path, e)
         return {"configured": True, "reachable": False,
-                "error": safe_upstream_detail(e)}
+                "error": _curated_error(e)}
 
 
 def _write(method, base_url, token, path, payload=None, operator_set=False):
@@ -70,7 +79,7 @@ def _write(method, base_url, token, path, payload=None, operator_set=False):
     except Exception as e:  # noqa: BLE001 - bounded, best-effort
         _LOGGER.warning("integration %s %s%s failed: %s", method, base_url, path, e)
         return {"configured": True, "reachable": False,
-                "error": safe_upstream_detail(e)}
+                "error": _curated_error(e)}
 
 
 def _mymeal_overrides():

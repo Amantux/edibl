@@ -212,6 +212,30 @@ def test_refusal_carries_the_curated_reason(addon):
     assert "set by the operator" in res["error"]
 
 
+# --- Error text crossing the API boundary -----------------------------------
+
+
+def test_status_errors_reveal_the_status_class_only(second_client, addon, monkeypatch):
+    """The reviewer's status/port oracle: the raw HTTPStatusError text named the
+    target URL and the exact status."""
+    _capture(monkeypatch, status=401)
+    second_client.put("/api/v1/integrations/mymeal", json={"url": "http://local-mymeal:8080"})
+    r = second_client.post("/api/v1/integrations/mymeal/test").get_json()
+    assert r["error"] == "connected app answered with an HTTP 4xx error"
+    assert "172.30" not in str(r) and "local-mymeal" not in str(r)
+
+
+def test_connection_errors_are_curated(addon, monkeypatch):
+    def handler(request):
+        raise httpx.ConnectError("[Errno 111] Connection refused to 172.30.33.5:8080")
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **k: real(
+        transport=httpx.MockTransport(handler), **k))
+    res = integrations._get("http://local-mymeal:8080", "t", "/have")
+    assert res["error"] == "connected app is unreachable"
+
+
 # --- Discovery probe ---------------------------------------------------------
 
 

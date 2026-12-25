@@ -46,3 +46,21 @@ def test_blank_base_url_checks_the_provider_default(monkeypatch):
     monkeypatch.setenv("SUPERVISOR_TOKEN", "example-supervisor-token")
     assistant._assert_base_url_ok(cfg)
     assistant._assert_base_url_ok({"provider": "", "base_url": ""})  # no provider
+
+
+# --- Malformed host (from #84) -----------------------------------------------
+
+
+@pytest.mark.parametrize("ctx", CONTEXTS)
+def test_malformed_host_is_refused_not_raised(ctx):
+    ok, err = validate_url("http://[::1/x", context=ctx)
+    assert not ok and err.endswith("is not a valid URL")
+
+
+def test_malformed_base_url_is_a_422_not_a_500(auth_client):
+    r = auth_client.put("/api/v1/assistant/settings",
+                        json={"baseUrl": "http://[::1/x"})
+    assert r.status_code == 422
+    assert r.get_json() == {"error": "base URL is not a valid URL"}
+    r = auth_client.put("/api/v1/integrations/mymeal", json={"url": "http://[::1/x"})
+    assert r.status_code == 422

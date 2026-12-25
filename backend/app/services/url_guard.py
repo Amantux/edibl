@@ -88,10 +88,15 @@ def _parse_and_resolve(url, label):
     """
     if not url:
         return None, None, None, None
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname
+    except ValueError:
+        # e.g. "http://[::1/x" (unbalanced IPv6 bracket): refuse cleanly rather
+        # than let urlparse's ValueError become a 500 (from #84).
+        return f"{label} is not a valid URL", None, None, None
     if parsed.scheme not in ("http", "https"):
         return f"{label} must be http or https", parsed, None, None
-    host = parsed.hostname
     if not host:
         return f"{label} has no host", parsed, None, None
     try:

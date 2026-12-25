@@ -8,7 +8,8 @@ on:
 
 concurrency:
   # Cancel superseded runs on the same PR; never cancel a push to the default
-  # branch (protects the version bump + image build/publish from interruption).
+  # branch: a cancelled CI run on master concludes 'cancelled', and the add-on
+  # release (addon.yml, gated on this workflow) would then never run for it.
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

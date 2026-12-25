@@ -50,7 +50,7 @@ def _spy_urlopen(monkeypatch):
         sent.append(req.full_url)
         raise _Sent()
 
-    monkeypatch.setattr(pg_provision.urllib.request, "urlopen", spy)
+    monkeypatch.setattr(pg_provision, "_open", spy)
     return sent
 
 

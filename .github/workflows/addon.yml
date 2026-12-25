@@ -9,20 +9,31 @@ name: Build add-on
 # published. Because `workflow_run` always executes the workflow file from the
 # default branch, the commit under test is taken explicitly from
 # `workflow_run.head_sha` — never `github.sha`, which is master's current tip.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && 'Manual rebuild of master'
+  || format('Release check after CI {0}: {1}', github.event.workflow_run.conclusion,
+  github.event.workflow_run.display_title) }}
+
 on:
   workflow_run:
     workflows: ["CI"]
     types: [completed]
     branches: [master]
-  # Manual rebuild of master's current version (no bump). Still requires a green
-  # CI run on the commit being built.
+  # Re-publish the CURRENT release exactly (no bump): only allowed when master's
+  # tip is the bot's bump commit and CI passed on the commit under it. This is the
+  # recovery path after a failed build (see "Recovering a failed release" below).
   workflow_dispatch:
 
-# One release at a time, queued rather than cancelled: cancelling a run midway
-# can leave a bumped version with no published image.
-concurrency:
-  group: addon-release
-  cancel-in-progress: false
+# Recovering a failed release: open the failed run and use "Re-run failed jobs".
+# "Re-run all jobs" re-runs `gate`, which now sees master's tip at the bump
+# commit, not the tested commit, and correctly skips (a green no-op). If the
+# failed run is too old to re-run, use "Run workflow" (workflow_dispatch).
+#
+# No workflow-level concurrency: every CI completion on a branch named master
+# starts this workflow, so a workflow-level group would let a non-candidate run
+# (a failed CI, a re-run of an old CI run) cancel a PENDING real release. The
+# bump is serialised on the `version` job instead, and double releases are
+# prevented by the fast-forward-only push, not by queueing.
 
 # Least privilege by default: the build job installs/executes third-party
 # tooling and must not inherit a token that can push commits. Only `version`
@@ -54,7 +65,12 @@ jobs:
           DISPATCH_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          skip() { echo "Not releasing: $1"; echo "release=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          skip() {
+            echo "::notice title=Not releasing::$1"
+            printf '### Not releasing\n\n%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
 
           git init -q . && git remote add origin "https://github.com/$REPO.git"
           tip=$(git ls-remote origin refs/heads/master | cut -f1)
@@ -69,12 +85,23 @@ jobs:
           else
             [ "$REF" = "refs/heads/master" ] || skip "manual runs must target master"
             sha="$DISPATCH_SHA"
-            # The bot's bump commit never gets a CI run of its own (GITHUB_TOKEN
-            # pushes trigger nothing), so for a rebuild the commit CI must have
-            # passed on is the newest non-bump commit.
             git fetch -q --depth=20 origin master
-            tested=$(git log --format='%H %s' FETCH_HEAD | \
-                       grep -v ' chore(ha): auto-bump ' | head -1 | cut -d' ' -f1)
+            # A manual run republishes the current release; it never bumps. So
+            # master's tip must BE a release (the bot's bump commit): if it were a
+            # human commit, a no-bump build would overwrite the previous
+            # version's tag with code that version never contained. An
+            # unreleased tip is released by re-running its CI run instead.
+            subject=$(git log -1 --format=%s FETCH_HEAD)
+            case "$subject" in
+              "chore(ha): auto-bump add-on to "*) ;;
+              *) skip "master's tip is not a release ($subject); re-run its CI run to release it" ;;
+            esac
+            # The bump commit never gets a CI run of its own (GITHUB_TOKEN pushes
+            # trigger nothing), so the commit CI must have passed on is the newest
+            # non-bump commit. One git process, no pipe: `git log | grep | head`
+            # can SIGPIPE git under pipefail.
+            tested=$(git log -1 --format=%H --invert-grep \
+                       --grep='^chore(ha): auto-bump ' FETCH_HEAD)
             ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$tested&event=push&status=success" \
                    --jq '.total_count')
             [ "$ok" -gt 0 ] || skip "no successful CI run for $tested"
@@ -90,14 +117,19 @@ jobs:
           echo "Releasing $sha"
 
   # Bump addon/config.yaml's patch version (and the HACS manifest) and commit it
-  # on top of the tested commit, so Supervisor sees a new version. Skipped for
-  # manual runs and for the bot's own bump commit (the commit message carries
-  # [skip bump]). The bump is pushed with GITHUB_TOKEN, which GitHub does not let
-  # trigger further workflow runs, so it cannot loop and needs no CI of its own.
+  # on top of the tested commit, so Supervisor sees a new version. The bump is
+  # pushed with GITHUB_TOKEN, which GitHub does not let trigger further workflow
+  # runs, so it cannot loop and needs no CI of its own.
   version:
     needs: gate
     if: needs.gate.outputs.release == 'true'
     runs-on: ubuntu-latest
+    # Serialise bumps. Only runs that passed `gate` reach this job, so a pending
+    # run here is only ever replaced by a newer gated one (whose commit contains
+    # it). Never cancel a running bump.
+    concurrency:
+      group: addon-version
+      cancel-in-progress: false
     permissions:
       contents: write   # commits + pushes the auto-bumped add-on version
     outputs:
@@ -109,29 +141,53 @@ jobs:
           ref: ${{ needs.gate.outputs.sha }}
           fetch-depth: 0
       - id: bump
+        env:
+          EVENT: ${{ github.event_name }}
+          TESTED: ${{ needs.gate.outputs.sha }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || \
-             git log -1 --pretty=%B | grep -q '\[skip bump\]'; then
-            v=$(grep -oP '^version:\s*"\K[\d.]+' addon/config.yaml)
-            echo "No bump (manual run or bot commit); building $v"
+          skip() {
+            echo "::notice title=Not releasing::$1"
+            printf '### Not releasing\n\n%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+            echo "version=" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          current=$(grep -oP '^version:\s*"\K[\d.]+' addon/config.yaml)
+
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            # gate already required HEAD to be the bot's bump commit.
+            v="$current"
+            echo "Manual run: republishing $v without a bump"
           else
-            # Only release when something shippable changed since the last bump.
-            last=$(git log -1 --format=%H --grep='^chore(ha): auto-bump' || true)
-            if [ -n "$last" ] && ! git diff --name-only "$last"..HEAD | \
-                 grep -qE '^(addon/|backend/|docker-entrypoint\.sh$|\.github/workflows/addon\.yml$)'; then
-              echo "Nothing shippable changed since $last; not releasing."
-              echo "version=" >> "$GITHUB_OUTPUT"
-              exit 0
+            # Release only when something that goes into the image changed since
+            # the last bump. Checked BEFORE the [skip bump] split, so a human
+            # `[skip bump]` docs-only commit releases nothing at all.
+            # `git diff --quiet` is one process: no pipe to SIGPIPE.
+            last=$(git log -1 --format=%H --grep='^chore(ha): auto-bump ' || true)
+            if [ -n "$last" ] && git diff --quiet "$last" HEAD -- \
+                 addon backend docker-entrypoint.sh .github/workflows/addon.yml; then
+              skip "nothing shippable changed since the last release (${last:0:12})"
             fi
-            v=$(python3 addon/bump-version.py)
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -am "chore(ha): auto-bump add-on to $v [skip bump]"
-            # Fast-forward only: if master moved, this fails rather than rebasing
-            # the bump over commits CI has not vetted. The newer commit releases.
-            git push origin HEAD:master
-            echo "Bumped add-on to $v"
+            # Subject only: a squash merge concatenates every commit body, so a
+            # mere mention of the marker in a body must not suppress a bump.
+            if git log -1 --format=%s | grep -qF '[skip bump]'; then
+              v="$current"
+              echo "Commit subject says [skip bump]; republishing $v"
+            else
+              v=$(python3 addon/bump-version.py)
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git commit -am "chore(ha): auto-bump add-on to $v [skip bump]"
+              # Fast-forward only: never rebase the bump over commits CI has not
+              # vetted. If master moved since `gate`, the newer commit's own CI
+              # releases it; that is a clean skip, not a failure.
+              if ! git push origin HEAD:master; then
+                now=$(git ls-remote origin refs/heads/master | cut -f1)
+                [ "$now" != "$TESTED" ] || { echo "push rejected with master unchanged" >&2; exit 1; }
+                skip "master moved on ($now) before the bump could land; superseded"
+              fi
+              echo "Bumped add-on to $v"
+            fi
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

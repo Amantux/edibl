@@ -145,6 +145,14 @@ def location_out(loc, with_counts=True):
     return data
 
 
+def _food_identity_out(p):
+    """A product's PERSISTED food identity exactly as stored, or None."""
+    if not getattr(p, "food_key", ""):
+        return None
+    return {"foodKey": p.food_key,
+            "datasetVersion": p.food_key_dataset_version or ""}
+
+
 def product_out(p):
     from ..services.tracking import effective_tracking_mode
     # Local, like the import above: services import models, so a module-level
@@ -182,9 +190,7 @@ def product_out(p):
         # every product list expand a 10 MB snapshot to decorate rows would be a
         # real cost for a string most callers ignore. `GET /products/<id>/
         # food-identity` resolves it and reports whether it is still current.
-        "foodIdentity": ({"foodKey": p.food_key,
-                          "datasetVersion": p.food_key_dataset_version or ""}
-                         if getattr(p, "food_key", "") else None),
+        "foodIdentity": _food_identity_out(p),
         "createdAt": iso(p.created_at),
     }
 

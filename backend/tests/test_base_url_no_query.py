@@ -10,7 +10,7 @@ query string.
 import httpx
 import pytest
 
-from app.services import assistant
+from app.services import assistant, integrations
 from app.services.url_guard import llm_target_ok, llm_url_ok
 
 BAD = ["http://127.0.0.1:11434/?", "http://127.0.0.1:11434/x?a=1",
@@ -42,6 +42,8 @@ def test_refused_at_use_before_any_client(monkeypatch, url):
            "timeout": 5}
     with pytest.raises(ValueError, match="query string"):
         assistant._complete(cfg, "s", "u", purpose="chat")
+    res = integrations._get(url, "t", "/units")
+    assert res["reachable"] is False and "query string" in res["error"]
 
 
 def test_a_redirect_target_may_carry_a_query_string():

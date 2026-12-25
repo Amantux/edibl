@@ -231,9 +231,10 @@ def set_mymeal_settings():
         # The point-of-use guard in integrations._get/_write is the real
         # boundary (env/options bypass this), but a save-time error is better
         # UX than a silent later failure.
-        from ..services.url_guard import llm_url_ok
+        from ..services.url_guard import sibling_url_ok
 
-        ok, err = llm_url_ok(url)
+        # Saved from the UI = a household override, never operator-set.
+        ok, err = sibling_url_ok(url, operator_set=False)
         if not ok:
             return jsonify({"error": err or "URL is not allowed"}), 422
         kwargs["url"] = url

@@ -29,6 +29,24 @@ _PRIVATE_LAN = (
     ipaddress.ip_network("192.168.0.0/16"),
 )
 
+# The Home Assistant Supervisor's add-on network, from the Supervisor source
+# (home-assistant/supervisor @2fe5dc97, supervisor/const.py:70-72):
+#   DOCKER_IPV4_NETWORK_MASK  = 172.30.32.0/23   (the whole "hassio" bridge)
+#   DOCKER_IPV4_NETWORK_RANGE = 172.30.33.0/24   (IPRange add-on containers get)
+#   DOCKER_IPV6_NETWORK_MASK  = fd0c:ac1e:2100::/48
+# supervisor/docker/network.py:183-210 hands the low 172.30.32.x addresses to the
+# gateway (.1), Supervisor (.2), DNS (.3), audio, cli and observer. Only the
+# add-on allocation range is admitted for a sibling, never those.
+_ADDON_RANGE_V4 = ipaddress.ip_network("172.30.33.0/24")
+# The IPv6 subnet has no separate add-on range, so a v6 address in it is only
+# accepted alongside a v4 address in _ADDON_RANGE_V4 for the same name (a
+# dual-stack add-on), never on its own.
+_HASSIO_V6 = ipaddress.ip_network("fd0c:ac1e:2100::/48")
+
+# Private networks an OPERATOR-set sibling URL (env / add-on option) may use
+# over plain HTTP: RFC1918 plus IPv6 unique-local fc00::/7.
+_PRIVATE_NETWORKS = _PRIVATE_LAN + (ipaddress.ip_network("fc00::/7"),)
+
 # The Home Assistant provider's one and only endpoint: HA Core's API proxied by
 # the Supervisor. The Supervisor token is sent to it, so the provider never
 # talks to any other base URL (services/assistant.py), and the guard trusts
@@ -151,6 +169,60 @@ def llm_target_ok(url, allow_insecure_lan=False):
     )
 
 
+
+def sibling_url_ok(url, operator_set=False):
+    """Return (ok, error) for a connected-app (myMeal / HomeHoard) base URL.
+
+    The bearer token rides on this connection and the response is shown to the
+    household, so the URL must not become a way to drive or read arbitrary
+    devices on the LAN. *operator_set* is True when the URL in effect came from
+    env / an add-on option (the operator) rather than a household's UI
+    override — with open registration, any registrant owns a household.
+
+    - No query string or fragment (a path is appended).
+    - Link-local and unspecified addresses: always refused.
+    - https: any other address.
+    - plain HTTP, every resolved address must be one of: loopback; running as
+      an add-on (SUPERVISOR_TOKEN), the add-on container range 172.30.33.0/24
+      (a sibling's ``http://local-<slug>``), plus its fd0c:ac1e:2100::/48 v6
+      twin; or, only when *operator_set*, RFC1918 / fc00::/7 (a compose
+      network such as ``http://mymeal:8000``). Public plain HTTP: refused.
+
+    Blank → ok; unresolvable host → ok (the request itself fails).
+    """
+    label = "connected-app URL"
+    err = _query_or_fragment_error(url, label)
+    if err:
+        return False, err
+    err, parsed, _host, addrs = _parse_and_resolve(url, label)
+    if err or addrs is None:
+        return err is None, err
+    for addr in addrs:
+        if addr.is_link_local or addr.is_unspecified:
+            return False, f"{label} host is not allowed"
+    if parsed.scheme == "https":
+        return True, None
+    as_addon = bool(os.environ.get("SUPERVISOR_TOKEN"))
+    addon_v4 = as_addon and any(
+        addr.version == 4 and addr in _ADDON_RANGE_V4 for addr in addrs)
+
+    def _plain_http_ok(addr):
+        if addr.is_loopback:
+            return True
+        if addon_v4 and (addr in _ADDON_RANGE_V4 or addr in _HASSIO_V6):
+            return True
+        return operator_set and any(addr in net for net in _PRIVATE_NETWORKS)
+
+    if all(_plain_http_ok(addr) for addr in addrs):
+        return True, None
+    if not operator_set and all(
+            addr.is_loopback or any(addr in net for net in _PRIVATE_NETWORKS)
+            for addr in addrs):
+        return False, (f"plain HTTP {label}s on a private network are only "
+                       "allowed when set by the operator in the environment "
+                       "(EDIBL_MYMEAL_URL); use https://")
+    return False, (f"plain HTTP {label}s are only allowed on loopback or a "
+                   "Home Assistant add-on; use https:// for any other host")
 
 # --- Per-hop redirect policy -------------------------------------------------
 #

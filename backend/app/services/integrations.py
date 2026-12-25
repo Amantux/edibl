@@ -22,27 +22,26 @@ def _client(base_url, token):
     return httpx.Client(base_url=base_url.rstrip("/"), headers=headers, timeout=_TIMEOUT)
 
 
-def _url_blocked(base_url):
-    """SSRF guard at the point of USE for the sibling URL.
+def _url_refusal(base_url, operator_set=False):
+    """SSRF guard at the point of USE for a sibling URL: the curated refusal
+    reason, or None when the URL may be reached.
 
-    Same policy Edibl already applies to the owner-supplied LLM base URL
-    (url_guard.llm_url_ok): block link-local (169.254.169.254) while allowing
-    loopback/private LAN, where a sibling add-on legitimately runs. The myMeal
-    URL is set by the same owner at the same trust level and also arrives via
-    env / add-on options that bypass any save-time check, so it must be
-    validated here — right before the bearer token is attached.
+    Policy: url_guard.sibling_url_ok (the LLM opt-in does not apply). The URL is
+    set by a household owner (UI override) or the operator (env), and the env
+    path bypasses any save-time check, so it is validated here — right before the
+    bearer token is attached. *operator_set* says which one is in effect.
     """
-    from .url_guard import llm_url_ok
-    ok, _err = llm_url_ok(base_url or "")
-    return not ok
+    from .url_guard import sibling_url_ok
+    ok, err = sibling_url_ok(base_url or "", operator_set=operator_set)
+    return None if ok else (err or "connected-app URL is not allowed")
 
 
-def _get(base_url, token, path, params=None):
+def _get(base_url, token, path, params=None, operator_set=False):
     if not base_url:
         return {"configured": False, "reachable": False}
-    if _url_blocked(base_url):
-        return {"configured": True, "reachable": False,
-                "error": "connected-app URL is not allowed"}
+    refusal = _url_refusal(base_url, operator_set)
+    if refusal:
+        return {"configured": True, "reachable": False, "error": refusal}
     try:
         with _client(base_url, token) as c:
             r = c.get(path, params=params or {})
@@ -54,14 +53,14 @@ def _get(base_url, token, path, params=None):
                 "error": safe_upstream_detail(e)}
 
 
-def _write(method, base_url, token, path, payload=None):
+def _write(method, base_url, token, path, payload=None, operator_set=False):
     """POST/PUT/DELETE to a sibling. Same {configured, reachable, data} envelope
     as `_get`; DELETE (204, no body) yields data=None."""
     if not base_url:
         return {"configured": False, "reachable": False}
-    if _url_blocked(base_url):
-        return {"configured": True, "reachable": False,
-                "error": "connected-app URL is not allowed"}
+    refusal = _url_refusal(base_url, operator_set)
+    if refusal:
+        return {"configured": True, "reachable": False, "error": refusal}
     try:
         with _client(base_url, token) as c:
             r = c.request(method, path, json=payload)
@@ -83,32 +82,41 @@ def _mymeal_overrides():
         return {}
 
 
-def mymeal_cfg():
-    """Effective myMeal connection: UI-set (persisted) > add-on/env."""
+def _mymeal_conn():
+    """(url, token, operator_set): the effective myMeal connection and whether
+    its URL came from the operator (env) rather than a household's UI override
+    — the sibling guard needs to know which (url_guard.sibling_url_ok)."""
     cfg = current_app.config
     ov = _mymeal_overrides()
     return (ov.get("mymeal_url") or cfg["MYMEAL_URL"],
-            ov.get("mymeal_token") or cfg["MYMEAL_TOKEN"])
+            ov.get("mymeal_token") or cfg["MYMEAL_TOKEN"],
+            not ov.get("mymeal_url"))
+
+
+def mymeal_cfg():
+    """Effective myMeal connection: UI-set (persisted) > add-on/env."""
+    url, token, _operator_set = _mymeal_conn()
+    return url, token
 
 
 def mymeal_get(path, params=None):
-    url, token = mymeal_cfg()
-    return _get(url, token, path, params)
+    url, token, operator_set = _mymeal_conn()
+    return _get(url, token, path, params, operator_set=operator_set)
 
 
 def mymeal_post(path, payload=None):
-    url, token = mymeal_cfg()
-    return _write("POST", url, token, path, payload)
+    url, token, operator_set = _mymeal_conn()
+    return _write("POST", url, token, path, payload, operator_set=operator_set)
 
 
 def mymeal_put(path, payload=None):
-    url, token = mymeal_cfg()
-    return _write("PUT", url, token, path, payload)
+    url, token, operator_set = _mymeal_conn()
+    return _write("PUT", url, token, path, payload, operator_set=operator_set)
 
 
 def mymeal_delete(path):
-    url, token = mymeal_cfg()
-    return _write("DELETE", url, token, path)
+    url, token, operator_set = _mymeal_conn()
+    return _write("DELETE", url, token, path, operator_set=operator_set)
 
 
 def mymeal_suggest():
@@ -136,7 +144,9 @@ def mymeal_recipe(recipe_id):
 
 def homehoard_get(path, params=None):
     cfg = current_app.config
-    return _get(cfg["HOMEHOARD_URL"], cfg["HOMEHOARD_TOKEN"], path, params)
+    # Env / add-on options only — operator-set.
+    return _get(cfg["HOMEHOARD_URL"], cfg["HOMEHOARD_TOKEN"], path, params,
+                operator_set=True)
 
 
 def mymeal_public():
@@ -188,8 +198,13 @@ def _probe_mymeal(host, port):
     """Probe a candidate. Returns {reachable, status, error}. `reachable` is True
     on any status < 500 (a 401/403 still means 'something is there')."""
     import httpx
+    url = f"http://{host}:{port}{MYMEAL_HEALTH_PATH}"
+    # Candidates come from the Supervisor add-on list and fixed names, never
+    # from a household, and the probe carries no token: operator-level trust.
+    if _url_refusal(url, operator_set=True):
+        return {"reachable": False, "status": None, "error": "not allowed"}
     try:
-        r = httpx.get(f"http://{host}:{port}{MYMEAL_HEALTH_PATH}", timeout=_PROBE_TIMEOUT)
+        r = httpx.get(url, timeout=_PROBE_TIMEOUT)
         return {"reachable": r.status_code < 500, "status": r.status_code, "error": None}
     except Exception as e:  # noqa: BLE001 — absence is the normal case, not an error
         return {"reachable": False, "status": None, "error": type(e).__name__}

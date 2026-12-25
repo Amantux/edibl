@@ -43,6 +43,12 @@ _HASSIO_V6 = ipaddress.ip_network("fd0c:ac1e:2100::/48")
 # over plain HTTP: RFC1918 plus IPv6 unique-local fc00::/7.
 _PRIVATE_NETWORKS = _PRIVATE_LAN + (ipaddress.ip_network("fc00::/7"),)
 
+# What the LLM owner opt-in admits for plain HTTP: the private networks plus
+# the 100.64.0.0/10 CGNAT space Tailscale assigns to its peers (from #108). An
+# explicit list, not ipaddress.is_private, which reads False for 100.64/10 and
+# is otherwise too broad (TEST-NET, benchmarking, 0.0.0.0/8).
+_LLM_LOCAL_NETWORKS = _PRIVATE_NETWORKS + (ipaddress.ip_network("100.64.0.0/10"),)
+
 # The Home Assistant provider's one and only endpoint: HA Core's API proxied by
 # the Supervisor. The Supervisor token is sent to it, so the provider never
 # talks to any other base URL (services/assistant.py), and the guard trusts
@@ -122,7 +128,8 @@ def _query_or_fragment_error(url, label):
 # HTTP may go; HTTPS is otherwise allowed. The rules live in _plain_http_*.
 #
 #   llm          plain HTTP: loopback; as an add-on exactly http://supervisor/core;
-#                the private LAN only with the owner opt-in. Key + prompts.
+#                a private network or 100.64/10 only with the owner opt-in
+#                (LLM_ALLOW_INSECURE_LAN). Key + prompts.
 #   sibling      plain HTTP: loopback; as an add-on the add-on container range;
 #                other private networks only when operator-set. Bearer token +
 #                read-back to the household.
@@ -149,7 +156,7 @@ _CONTEXTS = {
 _SERVICE_NETWORKS = {
     "provisioner": _PRIVATE_NETWORKS,
     "barcode": _PRIVATE_NETWORKS,
-    "mcp": _PRIVATE_NETWORKS + (ipaddress.ip_network("100.64.0.0/10"),),
+    "mcp": _LLM_LOCAL_NETWORKS,
 }
 
 
@@ -204,13 +211,13 @@ def _plain_http_llm(url, host, addrs, allow_insecure_lan):
 
     Loopback (the single-box install); running as an add-on, exactly the Home
     Assistant provider's fixed endpoint (trusted by URL, not address range);
-    the private LAN only with the owner opt-in."""
+    a private network or Tailscale's 100.64/10 only with the owner opt-in."""
     if all(addr.is_loopback for addr in addrs):
         return True, None
     if os.environ.get("SUPERVISOR_TOKEN") and is_ha_core_url(url):
         return True, None
     if allow_insecure_lan and all(
-            any(addr in net for net in _PRIVATE_LAN) for addr in addrs):
+            any(addr in net for net in _LLM_LOCAL_NETWORKS) for addr in addrs):
         # Host only in the log line — never the path, query or userinfo.
         _LOGGER.debug("plain-HTTP LLM base URL allowed on local network: %s", host)
         return True, None

@@ -329,9 +329,9 @@ FIELDS: tuple[Field, ...] = (
           ha_option="llm_base_url"),
     Field("LLM_ALLOW_INSECURE_LAN", parse_bool, False,
           "Owner opt-in: allow a plain-HTTP LLM base URL on the private LAN "
-          "(10/8, 172.16/12, 192.168/16). Off by default — HTTPS is required "
-          "for non-loopback hosts, and link-local (cloud metadata) is always "
-          "refused.",
+          "(10/8, 172.16/12, 192.168/16, fc00::/7) or the 100.64/10 CGNAT space "
+          "Tailscale uses. Off by default — HTTPS is required for public "
+          "hosts, and link-local (cloud metadata) is always refused.",
           ha_option="llm_allow_insecure_lan"),
     Field("LLM_API_KEY", as_str, "", "API key for the configured LLM provider. "
           "Only sent to EDIBL_LLM_BASE_URL, or that provider's default when "

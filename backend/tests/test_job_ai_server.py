@@ -119,6 +119,7 @@ def test_clearing_the_async_key_is_explicit(app, auth_client, gid):
 
 @pytest.mark.parametrize("bad", [
     "http://169.254.169.254",          # cloud metadata
+    "http://8.8.8.8/v1",               # public host over plain HTTP
     "file:///etc/passwd",
     "not-a-url",
 ])
@@ -154,3 +155,31 @@ def test_a_private_lan_server_needs_the_opt_in(app, auth_client):
                                          "baseUrl": "http://192.168.1.50:11434"}})
     assert r.status_code == 200
     assert r.get_json()["enrich"]["baseUrl"] == "http://192.168.1.50:11434"
+
+
+def test_the_opt_in_never_admits_a_public_host(app, auth_client):
+    """The opt-in admits local networks only — a public http base URL stays a
+    422 even with it on. https is the only way to a public host."""
+    app.config["LLM_ALLOW_INSECURE_LAN"] = True
+    r = auth_client.put("/api/v1/assistant/job-settings",
+                        json={"enrich": {"provider": "ollama",
+                                         "baseUrl": "http://8.8.8.8/v1"}})
+    assert r.status_code == 422
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in r.get_json()["error"]
+
+
+def test_a_cgnat_tailscale_server_needs_the_opt_in_too(app, auth_client):
+    """100.64.0.0/10 is the peer space Tailscale assigns — plain HTTP there
+    rides the same owner opt-in as the RFC1918 LAN."""
+    r = auth_client.put("/api/v1/assistant/job-settings",
+                        json={"enrich": {"provider": "ollama",
+                                         "baseUrl": "http://100.64.0.1:11434"}})
+    assert r.status_code == 422
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in r.get_json()["error"]
+
+    app.config["LLM_ALLOW_INSECURE_LAN"] = True
+    r = auth_client.put("/api/v1/assistant/job-settings",
+                        json={"enrich": {"provider": "ollama",
+                                         "baseUrl": "http://100.64.0.1:11434"}})
+    assert r.status_code == 200
+    assert r.get_json()["enrich"]["baseUrl"] == "http://100.64.0.1:11434"

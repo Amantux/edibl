@@ -54,7 +54,7 @@ class EdiblCoordinator(DataUpdateCoordinator):
         except aiohttp.ClientResponseError as err:
             raise UpdateFailed(f"Edibl API returned {err.status}") from err
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise UpdateFailed(f"Edibl unreachable: {err}") from err
+            raise UpdateFailed(f"Edibl unreachable ({type(err).__name__})") from err
 
     async def _post(self, path: str, payload: dict) -> None:
         async with self._session.post(

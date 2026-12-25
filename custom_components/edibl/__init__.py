@@ -76,7 +76,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 call.data["name"], call.data["quantity"], call.data["unit"]
             )
         except Exception as err:  # noqa: BLE001 — surface as a service error
-            raise HomeAssistantError(f"Edibl request failed: {err}") from err
+            # Don't echo aiohttp's text into the HA UI/logs for automations; the
+            # chained cause keeps the detail in the traceback.
+            raise HomeAssistantError(
+                f"Edibl request failed ({type(err).__name__}). Check that the "
+                "Edibl add-on is running, then try again."
+            ) from err
 
     hass.services.async_register(
         DOMAIN, SERVICE_ADD_TO_SHOPPING, _handle_add, schema=_ADD_SHOPPING_SCHEMA

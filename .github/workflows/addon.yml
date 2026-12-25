@@ -1,17 +1,28 @@
 name: Build add-on
 
-# Auto-bump the add-on patch version on every release push, then build multi-arch
-# images and publish them to GHCR — so Home Assistant always sees an update and
-# pulls a prebuilt image (no build on your device).
+# Auto-bump the add-on patch version after CI has PASSED on master, then build
+# multi-arch images and publish them to GHCR — so Home Assistant always sees an
+# update and pulls a prebuilt image (no build on your device).
+#
+# Releases are gated on the `CI` workflow: this runs on `workflow_run` of CI, never
+# on `push`, so a commit whose tests failed (or were cancelled/skipped) cannot be
+# published. Because `workflow_run` always executes the workflow file from the
+# default branch, the commit under test is taken explicitly from
+# `workflow_run.head_sha` — never `github.sha`, which is master's current tip.
 on:
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [master]
-    paths:
-      - "addon/**"
-      - "backend/**"
-      - "docker-entrypoint.sh"
-      - ".github/workflows/addon.yml"
+  # Manual rebuild of master's current version (no bump). Still requires a green
+  # CI run on the commit being built.
   workflow_dispatch:
+
+# One release at a time, queued rather than cancelled: cancelling a run midway
+# can leave a bumped version with no published image.
+concurrency:
+  group: addon-release
+  cancel-in-progress: false
 
 # Least privilege by default: the build job installs/executes third-party
 # tooling and must not inherit a token that can push commits. Only `version`
@@ -20,19 +31,82 @@ permissions:
   contents: read
 
 jobs:
-  # Bump addon/config.yaml's patch version and commit it back, so Supervisor sees
-  # a new version. Skipped on manual runs and on the bot's own bump commit (the
-  # commit message carries [skip bump]) to avoid loops.
+  # Decide whether this run may release, and exactly which commit. Read-only.
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read   # look up CI conclusions for the manual-dispatch path
+    outputs:
+      release: ${{ steps.gate.outputs.release }}
+      sha: ${{ steps.gate.outputs.sha }}
+    steps:
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          WR_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WR_EVENT: ${{ github.event.workflow_run.event }}
+          WR_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WR_SHA: ${{ github.event.workflow_run.head_sha }}
+          DISPATCH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          skip() { echo "Not releasing: $1"; echo "release=false" >> "$GITHUB_OUTPUT"; exit 0; }
+
+          git init -q . && git remote add origin "https://github.com/$REPO.git"
+          tip=$(git ls-remote origin refs/heads/master | cut -f1)
+
+          if [ "$EVENT" = "workflow_run" ]; then
+            # Only a CI run that PASSED on a push to master. cancelled / skipped /
+            # failure / timed_out / pull_request runs all count as "not passed".
+            [ "$WR_CONCLUSION" = "success" ] || skip "CI concluded '$WR_CONCLUSION'"
+            [ "$WR_EVENT" = "push" ]         || skip "CI ran for '$WR_EVENT', not a push"
+            [ "$WR_BRANCH" = "master" ]      || skip "CI ran for branch '$WR_BRANCH'"
+            sha="$WR_SHA"
+          else
+            [ "$REF" = "refs/heads/master" ] || skip "manual runs must target master"
+            sha="$DISPATCH_SHA"
+            # The bot's bump commit never gets a CI run of its own (GITHUB_TOKEN
+            # pushes trigger nothing), so for a rebuild the commit CI must have
+            # passed on is the newest non-bump commit.
+            git fetch -q --depth=20 origin master
+            tested=$(git log --format='%H %s' FETCH_HEAD | \
+                       grep -v ' chore(ha): auto-bump ' | head -1 | cut -d' ' -f1)
+            ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$tested&event=push&status=success" \
+                   --jq '.total_count')
+            [ "$ok" -gt 0 ] || skip "no successful CI run for $tested"
+          fi
+
+          # Only the tip of master may release. A newer commit means the tested one
+          # is superseded: its own CI will release instead, and we never publish a
+          # tree that mixes in commits CI has not vetted.
+          [ "$tip" = "$sha" ] || skip "master moved on ($tip); $sha is superseded"
+
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Releasing $sha"
+
+  # Bump addon/config.yaml's patch version (and the HACS manifest) and commit it
+  # on top of the tested commit, so Supervisor sees a new version. Skipped for
+  # manual runs and for the bot's own bump commit (the commit message carries
+  # [skip bump]). The bump is pushed with GITHUB_TOKEN, which GitHub does not let
+  # trigger further workflow runs, so it cannot loop and needs no CI of its own.
   version:
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write   # commits + pushes the auto-bumped add-on version
     outputs:
       version: ${{ steps.bump.outputs.version }}
+      sha: ${{ steps.bump.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: master
+          ref: ${{ needs.gate.outputs.sha }}
           fetch-depth: 0
       - id: bump
         run: |
@@ -42,18 +116,29 @@ jobs:
             v=$(grep -oP '^version:\s*"\K[\d.]+' addon/config.yaml)
             echo "No bump (manual run or bot commit); building $v"
           else
+            # Only release when something shippable changed since the last bump.
+            last=$(git log -1 --format=%H --grep='^chore(ha): auto-bump' || true)
+            if [ -n "$last" ] && ! git diff --name-only "$last"..HEAD | \
+                 grep -qE '^(addon/|backend/|docker-entrypoint\.sh$|\.github/workflows/addon\.yml$)'; then
+              echo "Nothing shippable changed since $last; not releasing."
+              echo "version=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             v=$(python3 addon/bump-version.py)
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -am "chore(ha): auto-bump add-on to $v [skip bump]"
-            git pull --rebase --autostash origin master || true
-            git push origin master
+            # Fast-forward only: if master moved, this fails rather than rebasing
+            # the bump over commits CI has not vetted. The newer commit releases.
+            git push origin HEAD:master
             echo "Bumped add-on to $v"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
+    if: needs.version.outputs.version != ''
     name: Build ${{ matrix.arch }} (${{ needs.version.outputs.version }})
     # Native runners per architecture. home-assistant/builder used to emulate
     # aarch64 under QEMU inside its own container; the replacement actions set up
@@ -73,10 +158,11 @@ jobs:
           - arch: aarch64
             os: ubuntu-24.04-arm
     steps:
-      # Check out the branch head so we get the just-bumped config.yaml.
+      # Check out the exact bump commit (tested commit + version bump), not
+      # whatever master is by now.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: master
+          ref: ${{ needs.version.outputs.sha }}
 
       # The replacement actions do NOT read build.yaml (the old builder did), so
       # the base image has to be passed explicitly. Read it from build.yaml

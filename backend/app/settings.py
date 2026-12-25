@@ -325,7 +325,8 @@ FIELDS: tuple[Field, ...] = (
           ha_option="llm_provider"),
     Field("LLM_BASE_URL", as_str, "",
           "Base URL of the LLM server (local Ollama, an OpenAI-compatible "
-          "gateway, or blank for the provider default).",
+          "gateway, or blank for the provider default). "
+          "Only used for EDIBL_LLM_PROVIDER when that is set.",
           ha_option="llm_base_url"),
     Field("LLM_ALLOW_INSECURE_LAN", parse_bool, False,
           "Owner opt-in: allow a plain-HTTP LLM base URL on the private LAN "

@@ -1191,12 +1191,13 @@ def _saved_key(ov, provider):
 
 def _provider_base_url(ov, provider):
     """The base URL ``provider`` would use for chat: the UI's (it belongs to the
-    current chat provider), else the operator's LLM_BASE_URL, else the default."""
+    current chat provider), else the operator's LLM_BASE_URL (it belongs to
+    LLM_PROVIDER, or to any provider when that is blank), else the default."""
     c = current_app.config
     env_provider = c.get("LLM_PROVIDER") or ""
     if ov.get("llm_base_url") and provider == (ov.get("llm_provider") or env_provider):
         return ov["llm_base_url"]
-    if c.get("LLM_BASE_URL"):
+    if c.get("LLM_BASE_URL") and env_provider in ("", provider):
         return c["LLM_BASE_URL"]
     return _DEFAULTS.get(provider, ("", ""))[0]
 

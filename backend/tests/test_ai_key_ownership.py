@@ -238,6 +238,15 @@ def test_startup_is_idempotent_and_per_household(app, auth_client, second_client
 # --- which base URL a provider uses -------------------------------------------------
 
 
+def test_the_env_url_is_not_used_for_another_vendor(app, auth_client, gid, wire):
+    """An OpenAI key went to the operator's Anthropic URL."""
+    _env(app, provider="anthropic", url="https://claude-gw.example", key="ENV")
+    _put(auth_client, CHAT, {"provider": "openai", "apiKey": K})
+    _run_chat(app, gid)
+    auth_client.post("/api/v1/assistant/models", json={})
+    assert {h for h, _ in wire} == {"api.openai.com"} and wire.leaked("ENV") == []
+
+
 @pytest.mark.parametrize("env_provider", ["", "openai"])
 def test_the_env_url_is_still_used_for_its_own_provider(app, auth_client, gid, wire,
                                                         env_provider):
@@ -245,6 +254,17 @@ def test_the_env_url_is_still_used_for_its_own_provider(app, auth_client, gid, w
     _env(app, provider=env_provider, url="https://gw.example/v1", key="ENV")
     _put(auth_client, CHAT, {"provider": "openai"})
     _run_chat(app, gid)
+    assert [h for h, _ in wire] == wire.leaked("ENV") == ["gw.example"]
+
+
+def test_an_inactive_providers_key_state_matches_its_real_url(app, auth_client, wire):
+    """Chat is on Ollama; the OpenAI view and probe must describe what OpenAI
+    would really use: the operator's gateway, with the operator's key."""
+    _env(app, provider="openai", url="https://gw.example/v1", key="ENV")
+    view = _put(auth_client, CHAT, {"provider": "ollama", "baseUrl": "http://127.0.0.1:11434"})
+    assert view["hasKeys"] == {"openai": True, "anthropic": False, "ollama": False}
+    r = auth_client.post("/api/v1/assistant/test", json={"provider": "openai"}).get_json()
+    assert r["reachable"] and r["hint"] is None
     assert [h for h, _ in wire] == wire.leaked("ENV") == ["gw.example"]
 
 

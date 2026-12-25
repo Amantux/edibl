@@ -1143,21 +1143,28 @@ def _job_key(ov, c, provider):
     return ""
 
 
-def _assert_base_url_ok(cfg) -> None:
+def _assert_base_url_ok(cfg, base_url=None,
+                        refused="refusing to reach that base URL") -> None:
     """SSRF guard at the point of USE for the LLM base URL.
 
-    llm_url_ok runs at save-time, in list_models and in job opts — but the chat
-    and completion paths built cfg via _cfg() (which reads LLM_BASE_URL / add-on
-    options directly) and posted to it with the API key attached, never
-    checking. An env/options link-local value therefore bypassed every other
-    guard. Runs on every outbound call. Empty base_url (the homeassistant
-    provider uses the Supervisor) is allowed by llm_url_ok.
+    The decision itself lives in url_guard.llm_url_ok; this helper applies it and
+    raises when the host is refused. llm_url_ok runs at save-time, in list_models
+    and in job opts — but the chat and completion paths built cfg via _cfg()
+    (which reads LLM_BASE_URL / add-on options directly) and posted to it with
+    the API key attached, never checking. An env/options link-local value
+    therefore bypassed every other guard. Runs on every outbound call. Empty
+    base_url (the homeassistant provider uses the Supervisor) is allowed by
+    llm_url_ok.
+
+    ``base_url`` overrides ``cfg["base_url"]`` (the async per-run AI server opt);
+    ``refused`` names the refused target in the error, for that context.
     """
     from .url_guard import llm_url_ok
-    ok, err = llm_url_ok(cfg.get("base_url") or "",
+    url = base_url if base_url is not None else (cfg.get("base_url") or "")
+    ok, err = llm_url_ok(url,
                          allow_insecure_lan=cfg.get("allow_insecure_lan", False))
     if not ok:
-        raise ValueError(f"refusing to reach that base URL: {err}")
+        raise ValueError(f"{refused}: {err}")
 
 
 def _usage_of(data, provider):
@@ -1292,11 +1299,8 @@ def job_cfg(gid, kind, opts=None):
         # Validated at the point of USE: this can also arrive through per-run
         # opts, which never pass the settings endpoint's guard. The owner
         # opt-in comes from the chat cfg (_cfg()), not from the per-run opts.
-        from .url_guard import llm_url_ok
-        ok, err = llm_url_ok(base_url,
-                             allow_insecure_lan=cfg.get("allow_insecure_lan", False))
-        if not ok:
-            raise ValueError(f"the async AI server URL is not allowed: {err}")
+        _assert_base_url_ok(cfg, base_url=base_url,
+                            refused="the async AI server URL is not allowed")
         cfg["base_url"] = base_url
     if api_key:
         cfg["api_key"] = api_key
@@ -1429,8 +1433,6 @@ def reset_settings(gid):
 
 def _fetch_models(cfg):
     """Query the provider for its available models. Best-effort; raises on error."""
-    from .url_guard import llm_url_ok
-
     p = cfg["provider"]
     # Validate at the point of USE, before any HTTP client exists: the /assistant
     # settings endpoint guards what it saves, but a base URL supplied through the
@@ -1438,10 +1440,7 @@ def _fetch_models(cfg):
     # the secure default; loopback is the single-box install; a plain-HTTP
     # private-LAN server (the common self-hosted Ollama case) needs the owner
     # opt-in; link-local — the cloud metadata endpoint — is always refused.
-    ok, err = llm_url_ok(cfg["base_url"],
-                         allow_insecure_lan=cfg.get("allow_insecure_lan", False))
-    if not ok:
-        raise ValueError(f"refusing to reach that base URL: {err}")
+    _assert_base_url_ok(cfg)
 
     with _llm_client(min(cfg["timeout"], 15), cfg["base_url"],
                      cfg.get("allow_insecure_lan", False)) as client:

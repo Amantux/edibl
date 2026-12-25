@@ -175,3 +175,23 @@ def test_ha_core_url_refuses_dot_segments(auth_client, addon, url):
     r = auth_client.put("/api/v1/assistant/settings",
                         json={"provider": "openai", "baseUrl": url})
     assert r.status_code == 422, url
+
+
+@pytest.mark.parametrize("target", ["http://supervisor/host/reboot",
+                                    "http://supervisor/core/api/other"])
+def test_a_supervisor_request_follows_no_redirect(app, addon, monkeypatch, target):
+    """With the LAN opt-in on, a 307 from /core to another Supervisor path was
+    followed with the token and the body."""
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(307, headers={"Location": target})
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **k: real(
+        transport=httpx.MockTransport(handler), **k))
+    app.config.update(LLM_PROVIDER="homeassistant", LLM_ALLOW_INSECURE_LAN=True)
+    with app.app_context(), pytest.raises(httpx.HTTPStatusError):
+        assistant._complete(assistant._cfg(), "s", "u", purpose="chat")
+    assert seen == ["http://supervisor/core/api/conversation/process"]

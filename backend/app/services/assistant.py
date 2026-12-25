@@ -1245,6 +1245,9 @@ def _llm_client(timeout, cfg):
     configured base URL; each followed hop is re-validated against it. The owner
     opt-in the base URL was checked with is carried through, so an allowed
     plain-HTTP LAN base URL is not refused by its own hop check.
+
+    The Home Assistant provider follows none: its request carries the Supervisor
+    token, and /core has no reason to send it to another Supervisor path.
     """
     import httpx
 
@@ -1256,7 +1259,7 @@ def _llm_client(timeout, cfg):
 
     return httpx.Client(
         timeout=timeout,
-        follow_redirects=True,
+        follow_redirects=cfg["provider"] != "homeassistant",
         event_hooks={"request": [llm_hop_hook(
                          cfg["base_url"],
                          allow_insecure_lan=cfg.get("allow_insecure_lan", False))],

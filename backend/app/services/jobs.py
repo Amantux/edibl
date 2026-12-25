@@ -37,6 +37,26 @@ def register(kind: str):
     return deco
 
 
+def guarded_job_cfg(gid: str, kind: str, opts: dict) -> dict:
+    """The LLM config for an AI job (assistant.job_cfg), with its base URL
+    checked up front.
+
+    A URL-guard refusal becomes a JobError carrying the guard's curated reason,
+    so the user sees *why* the job failed whatever run_job does with other
+    exceptions (job.error is shown in the UI). Checking once here also stops a
+    refused base URL from being swallowed per item by the best-effort
+    completion helpers, which would end the job "done" with nothing done.
+    """
+    from .assistant import _assert_base_url_ok, job_cfg
+    from .url_guard import GuardRejected
+    try:
+        cfg = job_cfg(gid, kind, opts)
+        _assert_base_url_ok(cfg)
+    except GuardRejected as exc:
+        raise JobError(exc.reason) from exc
+    return cfg
+
+
 def known_kinds() -> tuple[str, ...]:
     return tuple(_HANDLERS)
 
@@ -224,7 +244,6 @@ def _enrich_job(job: Job) -> dict:
     Ollama web search, and top up missing nutrition from barcodes. Commits per item
     so progress + partial results survive."""
     from . import enrich
-    from .assistant import job_cfg
     from ..api.products import _apply_description, _describe_fields  # local: api↔services
     from ..models import Product
 
@@ -240,7 +259,7 @@ def _enrich_job(job: Job) -> dict:
                     "allergensScreened": allergens_screened}
         raise JobError("Web search isn't configured (set an Ollama search key).")
     # Per-run override > the stored "Enrichment" async preference > chat provider.
-    cfg = job_cfg(gid, "enrich", job.params or {})
+    cfg = guarded_job_cfg(gid, "enrich", job.params or {})
 
     def missing_q():
         return (db.session.query(Product)

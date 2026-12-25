@@ -38,8 +38,8 @@ def _confidence(value) -> float:
 def _job_cfg_or_raise(gid, kind, opts):
     """Config for an organize job, honouring per-run opts > the stored "Background"
     async preference > the chat provider (see assistant.job_cfg)."""
-    from .jobs import JobError
-    cfg = assistant.job_cfg(gid, kind, opts)
+    from .jobs import JobError, guarded_job_cfg
+    cfg = guarded_job_cfg(gid, kind, opts)
     if cfg["provider"] not in assistant._PROVIDERS:
         raise JobError("No LLM provider configured (set one in Settings).")
     return cfg

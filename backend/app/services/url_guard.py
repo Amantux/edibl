@@ -85,7 +85,27 @@ def _parse_and_resolve(url, label):
     return None, parsed, host, addrs
 
 
+def _query_or_fragment_error(url, label):
+    """A base URL gets a path appended (``/api/chat``, ``/units``…). A ``?`` or
+    ``#`` in it would swallow that path and let the caller choose the real
+    target path (``http://supervisor/host/reboot?``), so refuse both."""
+    if url and ("?" in url or "#" in url):
+        return f"{label} must not contain a query string (?) or fragment (#)"
+    return None
+
+
 def llm_url_ok(url, allow_insecure_lan=False):
+    """Return (ok, error) for an LLM *base* URL: :func:`llm_target_ok` plus no
+    query string or fragment (a path is appended to it). Called at save time
+    and at the point of use; the per-hop redirect check uses llm_target_ok,
+    since a redirect target may legitimately carry a query string."""
+    err = _query_or_fragment_error(url, "base URL")
+    if err:
+        return False, err
+    return llm_target_ok(url, allow_insecure_lan=allow_insecure_lan)
+
+
+def llm_target_ok(url, allow_insecure_lan=False):
     """Return (ok, error). Blank URL → ok (falls back to the configured default).
 
     Checks the resolved address now; it is not hardened against DNS-rebinding,
@@ -129,6 +149,7 @@ def llm_url_ok(url, allow_insecure_lan=False):
         "enable the owner option EDIBL_LLM_ALLOW_INSECURE_LAN (add-on option "
         "llm_allow_insecure_lan) to allow plain HTTP on your local network"
     )
+
 
 
 # --- Per-hop redirect policy -------------------------------------------------
@@ -193,7 +214,7 @@ def llm_hop_hook(base_url: str, allow_insecure_lan: bool = False):
 
     def _hook(request) -> None:
         url = str(request.url)
-        ok, err = llm_url_ok(url, allow_insecure_lan=allow_insecure_lan)
+        ok, err = llm_target_ok(url, allow_insecure_lan=allow_insecure_lan)
         if not ok:
             raise ValueError(f"refusing to reach that base URL: {err}")
         if not same_origin(url, base_url):

@@ -99,7 +99,7 @@ def test_llm_url_ok_never_allows_link_local(url, opt_in):
 def test_llm_url_ok_refuses_plain_http_off_the_permitted_networks(url):
     ok, err = llm_url_ok(url)
     assert not ok
-    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in err
+    assert "use https://" in err and "EDIBL_LLM_ALLOW_INSECURE_LAN" not in err
 
 
 @pytest.mark.parametrize("url", [

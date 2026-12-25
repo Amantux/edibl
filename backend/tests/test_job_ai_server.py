@@ -165,7 +165,9 @@ def test_the_opt_in_never_admits_a_public_host(app, auth_client):
                         json={"enrich": {"provider": "ollama",
                                          "baseUrl": "http://8.8.8.8/v1"}})
     assert r.status_code == 422
-    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in r.get_json()["error"]
+    # The opt-in would not change this verdict, so it is not suggested.
+    assert "use https://" in r.get_json()["error"]
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" not in r.get_json()["error"]
 
 
 def test_a_cgnat_tailscale_server_needs_the_opt_in_too(app, auth_client):

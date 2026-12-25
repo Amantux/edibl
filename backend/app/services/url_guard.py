@@ -269,16 +269,21 @@ def _plain_http_llm(url, host, addrs, allow_insecure_lan):
         return True, None
     if os.environ.get("SUPERVISOR_TOKEN") and is_ha_core_url(url):
         return True, None
-    if allow_insecure_lan and all(
-            any(addr in net for net in _LLM_LOCAL_NETWORKS) for addr in addrs):
+    local = all(addr.is_loopback
+                or any(addr in net for net in _LLM_LOCAL_NETWORKS) for addr in addrs)
+    if allow_insecure_lan and local:
         # Host only in the log line — never the path, query or userinfo.
         _LOGGER.debug("plain-HTTP LLM base URL allowed on local network: %s", host)
         return True, None
-    return False, (
-        "plain HTTP base URLs are only allowed on loopback/private LAN networks; "
-        "enable the owner option EDIBL_LLM_ALLOW_INSECURE_LAN (add-on option "
-        "llm_allow_insecure_lan) to allow plain HTTP on your local network"
-    )
+    if local:
+        # Only here would the opt-in change the verdict, so only here name it.
+        return False, (
+            "plain HTTP base URLs are only allowed on loopback/private LAN networks; "
+            "enable the owner option EDIBL_LLM_ALLOW_INSECURE_LAN (add-on option "
+            "llm_allow_insecure_lan) to allow plain HTTP on your local network"
+        )
+    return False, ("plain HTTP base URLs are not allowed for a public host; "
+                   "use https://")
 
 
 def _plain_http_sibling(label, addrs, operator_set):

@@ -74,10 +74,11 @@ def test_https_and_loopback_are_unaffected_by_the_flag(flag):
 @pytest.mark.parametrize("url", ("http://8.8.8.8/v1", "http://93.184.216.34/v1"))
 def test_public_http_is_refused_with_or_without_the_opt_in(url, flag):
     # The API key and prompts never travel in cleartext to a public host —
-    # the opt-in admits local networks only, never the Internet.
+    # the opt-in admits local networks only, never the Internet — so the
+    # refusal does not suggest it.
     ok, err = llm_url_ok(url, allow_insecure_lan=flag)
     assert ok is False
-    assert TOKEN in err
+    assert TOKEN not in err and "use https://" in err
 
 
 @pytest.mark.parametrize("url", ("http://100.63.255.255/v1", "http://100.128.0.1/v1"))
@@ -85,7 +86,7 @@ def test_addresses_just_outside_the_cgnat_range_are_public(url):
     # One address below and one above 100.64.0.0/10: public, opt-in or not.
     ok, err = llm_url_ok(url, allow_insecure_lan=True)
     assert ok is False
-    assert TOKEN in err
+    assert TOKEN not in err
 
 
 def test_unresolvable_hosts_keep_failing_open():
@@ -242,3 +243,19 @@ def test_completion_on_plain_http_lan_logs_the_host_once(monkeypatch, caplog):
     assert len(recs) == 1
     assert "192.168.1.5" in recs[0].getMessage()
     assert "sk-lan-test-key" not in caplog.text
+
+
+@pytest.mark.parametrize("ips", [["192.168.1.10", "93.184.216.34"],
+                                 ["fd12::7", "2606:4700::1111"]])
+def test_a_name_mixing_lan_and_public_is_refused_without_suggesting_the_opt_in(
+        monkeypatch, ips):
+    """Enabling the opt-in would not admit a name with a public address, so the
+    refusal must not send the owner off to flip it."""
+    import socket
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: [
+        (socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "",
+         (ip, 0)) for ip in ips])
+    for flag in (False, True):
+        ok, err = llm_url_ok("http://mixed-llm:11434", allow_insecure_lan=flag)
+        assert ok is False and TOKEN not in err

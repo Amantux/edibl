@@ -1,4 +1,5 @@
 """JSON serialization with computed freshness fields."""
+import math
 from datetime import datetime, date
 from decimal import Decimal, InvalidOperation
 
@@ -128,12 +129,16 @@ def _base_quantity(s):
     ("floz", "dozen", "pcs") or keep a second copy of the factors, and two lots
     of one food in different units add up without anyone guessing.
 
-    None — never 0 — in the two cases where no honest number exists:
+    None — never 0 — in the three cases where no honest number exists:
       * a presence / unknown lot ("some", "unknown amount"), exactly where
         `quantity` is already null;
       * a unit with no base (a pack, a can, a serving, a level, anything
         unregistered). Those compare unit-for-unit against the raw
-        `quantity` + `unit`, which are unchanged.
+        `quantity` + `unit`, which are unchanged;
+      * an amount that is not a finite, non-negative number once converted. A
+        stored quantity near the top of a float's range is finite in kg and
+        infinite in grams, and `Infinity` is not JSON: one such lot would make
+        the whole response unparseable for every strict client.
 
     Deliberately NOT food-aware: a litre of milk stays 1000 ml here and is not
     turned into grams. Crossing mass<->volume needs a food, and that belongs to
@@ -145,12 +150,14 @@ def _base_quantity(s):
     if not _numeric_kind(s):
         return None
     from ..services.quantity import Quantity
-    q = Quantity(value=s.quantity, unit=s.unit,
-                 kind=getattr(s, "quantity_kind", "exact") or "exact")
+    q = Quantity(value=s.quantity, unit=s.unit)
     base = q.to_base() if q.base_unit else None
     if base is None:
         return None
-    return {"value": float(base), "unit": q.base_unit}
+    value = float(base)
+    if not math.isfinite(value) or value < 0:
+        return None
+    return {"value": value, "unit": q.base_unit}
 
 
 def event_out(ev):

@@ -19,6 +19,8 @@ are real deployments rather than hypotheticals:
   * a NEW myMeal against an old Edibl is myMeal's half (its tests feed it rows
     without these fields).
 """
+import json
+
 import pytest
 
 from app.extensions import db
@@ -198,6 +200,54 @@ def test_a_kind_edibl_does_not_recognise_is_null_in_both_fields(
 
     assert row["quantity"] is None
     assert row["baseQuantity"] is None
+
+
+def _strict_json(response):
+    """Parsed the way a strict client parses: `Infinity` and `NaN` are not
+    JSON, and Python's own parser accepts them unless told otherwise."""
+    def refuse(token):
+        raise ValueError(f"{token} is not JSON")
+
+    return json.loads(response.get_data(as_text=True), parse_constant=refuse)
+
+
+@pytest.mark.parametrize("quantity, unit", [
+    (1e308, "kg"),       # finite as stored, infinite in grams
+    (1e308, "l"),
+    (1e308, "dozen"),
+    (-5, "g"),           # not a supply
+    (-1e308, "kg"),
+])
+def test_a_base_amount_that_is_not_a_usable_number_is_null(
+        app, auth_client, add_stock, quantity, unit):
+    """One such lot must not cost every reader the whole response: before the
+    base amount existed this stock listing was valid JSON, and it still is."""
+    add_stock("Oats", 500, unit="g")
+    with app.app_context():
+        from app.models import StockLot
+        lot = StockLot.query.one()
+        lot.quantity, lot.unit = quantity, unit
+        db.session.commit()
+
+    response = auth_client.get("/api/v1/stock")
+    (row,) = _strict_json(response)["items"]
+
+    assert row["baseQuantity"] is None
+    assert (row["quantity"], row["unit"]) == (quantity, unit)   # as stored
+
+
+def test_the_largest_amount_that_still_fits_is_still_reported(
+        app, auth_client, add_stock):
+    add_stock("Oats", 500, unit="g")
+    with app.app_context():
+        from app.models import StockLot
+        lot = StockLot.query.one()
+        lot.quantity, lot.unit = 1e305, "kg"
+        db.session.commit()
+
+    (row,) = _strict_json(auth_client.get("/api/v1/stock"))["items"]
+
+    assert row["baseQuantity"] == {"value": 1e308, "unit": "g"}
 
 
 def test_a_fluid_ounce_lot_has_no_base_amount_today(auth_client, add_stock):

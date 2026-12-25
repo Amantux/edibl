@@ -51,7 +51,7 @@ from ..services.inventory import (
     thaw_lot,
 )
 from .sanitize import safe_upstream_detail
-from .url_guard import HA_CORE_URL, same_base_url
+from .url_guard import HA_CORE_URL, GuardRejected, same_base_url
 
 _LOGGER = logging.getLogger("edibl.assistant")
 
@@ -1106,8 +1106,12 @@ _DEFAULTS = {
 }
 
 
-class OperatorKeyWithheld(ValueError):
-    """The endpoint refused us because the operator's key was not sent to it."""
+class OperatorKeyWithheld(GuardRejected):
+    """The endpoint refused us because the operator's key was not sent to it.
+    A GuardRejected: like a refused URL it is a configuration problem every
+    later call hits too, so a job must fail with it rather than skip the item."""
+
+    code = "credential_withheld"
 
 
 _KEY_WITHHELD = (
@@ -1196,7 +1200,7 @@ def _assert_base_url_ok(cfg, base_url=None,
     ``base_url`` overrides ``cfg["base_url"]`` (the async per-run AI server opt);
     ``refused`` names the refused target in the error, for that context.
     """
-    from .url_guard import GuardRejected, llm_url_ok
+    from .url_guard import llm_url_ok
     url = base_url if base_url is not None else (cfg.get("base_url") or "")
     # A blank value falls back to the provider's default base URL, so check
     # that default rather than waving the blank through (from #107).

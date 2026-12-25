@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..extensions import db
 from .metrics import Timer
+from .url_guard import GuardRejected
 from ..models import Job, utcnow
 
 _LOGGER = logging.getLogger("edibl.jobs")
@@ -48,7 +49,6 @@ def guarded_job_cfg(gid: str, kind: str, opts: dict) -> dict:
     completion helpers, which would end the job "done" with nothing done.
     """
     from .assistant import _assert_base_url_ok, job_cfg
-    from .url_guard import GuardRejected
     try:
         cfg = job_cfg(gid, kind, opts)
         _assert_base_url_ok(cfg)
@@ -270,7 +270,10 @@ def _enrich_job(job: Job) -> dict:
     bump(job, done=0, total=len(products))
     described = 0
     for i, p in enumerate(products, 1):
-        result = enrich.describe(_describe_fields(p), cfg=cfg)
+        try:
+            result = enrich.describe(_describe_fields(p), cfg=cfg)
+        except GuardRejected as exc:
+            raise JobError(exc.reason) from exc
         if result:
             _apply_description(p, result)
             described += 1

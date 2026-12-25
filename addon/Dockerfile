@@ -21,7 +21,23 @@ WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
-RUN npm run build
+# vite.config.js reads ../addon/config.yaml for __APP_VERSION__ (bug reports
+# carry it) and silently falls back to 'dev' when the file is absent — so put it
+# where that relative path lands, and assert the built bundle really carries
+# the add-on's version rather than trusting the fallback not to fire.
+COPY addon/config.yaml /addon/config.yaml
+RUN npm run build \
+    && v="$(sed -nE 's/^version:[[:space:]]*["'\'']?([^"'\'' ]+)["'\'']?.*/\1/p' /addon/config.yaml | head -n 1)" \
+    && [ -n "$v" ] \
+    && found= \
+    && for q in '"' "'" '`'; do \
+        if grep -rqF "$q$v$q" dist/assets; then found=1; fi; \
+    done \
+    && if [ -z "$found" ]; then \
+        echo "built SPA does not carry add-on version '$v' (vite fell back to 'dev'?)" >&2; \
+        exit 1; \
+    fi \
+    && echo "SPA built for add-on version $v"
 
 FROM ${BUILD_FROM}
 

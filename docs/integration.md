@@ -43,6 +43,29 @@ curl -X POST http://edibl:7746/api/v1/plan/check \
   -d '{"ingredients":[{"name":"Rice","quantity":200,"unit":"g"},{"name":"Beans"}]}'
 ```
 
+## 1a. What myMeal reads from `GET /api/v1/stock` (the pantry-match contract)
+
+myMeal answers "what can I cook with what I have" by reading `/stock` and
+matching each lot to recipe ingredients itself — the matching is about recipes,
+which are myMeal's. These are the fields of `items[]` it depends on. **The
+contract is additive only**: a field here is never renamed or removed, and both
+apps must keep working across a version mismatch in either direction
+(`backend/tests/test_stock_contract.py` pins this side).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `product.name` | string | Product name. The fallback match when either side has no food identity. |
+| `product.foodIdentity` | `{foodKey: string, datasetVersion: string}` \| `null` | The FoodCore identity persisted on the product (ADR-0006), exactly as stored. `null` = none. `datasetVersion` is the snapshot the key was chosen in; a key only means something against that snapshot, so a consumer compares it with its own. |
+| `quantity` | number \| `null` | Raw amount in `unit`. `null` for a presence / unknown lot. |
+| `unit` | string | Raw unit, as stored. |
+| `baseQuantity` | `{value: number, unit: "g" \| "ml" \| "count"}` \| `null` | `quantity` + `unit` normalised to the dimension's base unit, so lots in different units add up and the consumer never learns Edibl's unit spellings. `null` when there is no honest number: a presence / unknown lot, or a unit with no base (pack, can, serving, a level, anything unregistered) — those compare unit-for-unit on `quantity` + `unit`. Never food-aware: a litre stays 1000 ml. |
+| `quantityKind` | string | `exact` / `estimated` / `approximate` / `presence` / `unknown`. |
+| `expiryDate` | ISO datetime \| `null` | Effective expiry. |
+
+`product.foodIdentity` and `baseQuantity` were added together; a consumer that
+finds them absent is talking to an older Edibl and must fall back to name
+matching and treat amounts as not comparable — never as enough.
+
 ## 2. Edibl → myMeal / HomeHoard (outbound queries)
 
 Configure the sibling base URLs + tokens; calls are bounded and degrade

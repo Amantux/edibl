@@ -119,6 +119,35 @@ def _quantity_text(s):
     return Quantity(value=s.quantity, unit=s.unit, kind=kind).describe()
 
 
+def _base_quantity(s):
+    """The lot's amount in its dimension's BASE unit, or None when it has none.
+
+    `{"value": 2000.0, "unit": "g"}` for a 2 kg lot; the unit is always one of
+    g / ml / count. This is the half of "how much is there" another app can
+    actually do arithmetic on: it never has to learn Edibl's unit spellings
+    ("floz", "dozen", "pcs") or keep a second copy of the factors, and two lots
+    of one food in different units add up without anyone guessing.
+
+    None — never 0 — in the two cases where no honest number exists:
+      * a presence / unknown lot ("some", "unknown amount"), exactly where
+        `quantity` is already null;
+      * a unit with no base (a pack, a can, a serving, a level, anything
+        unregistered). Those compare unit-for-unit against the raw
+        `quantity` + `unit`, which are unchanged.
+
+    Deliberately NOT food-aware: a litre of milk stays 1000 ml here and is not
+    turned into grams. Crossing mass<->volume needs a food, and that belongs to
+    whoever is asking about a specific one (`foodIdentity` says which).
+    """
+    from ..services.quantity import Quantity
+    q = Quantity(value=s.quantity, unit=s.unit,
+                 kind=getattr(s, "quantity_kind", "exact") or "exact")
+    base = q.to_base() if q.base_unit else None
+    if base is None:
+        return None
+    return {"value": float(base), "unit": q.base_unit}
+
+
 def event_out(ev):
     """An inventory-ledger entry, with its plain-language summary."""
     return {
@@ -219,7 +248,14 @@ def stock_out(s):
         "product": {"id": s.product.id, "name": s.product.name,
                     "category": s.product.category, "brand": s.product.brand,
                     "family": s.product.family or "", "staple": bool(s.product.staple),
-                    "nutrition": s.product.nutrition or None}
+                    "nutrition": s.product.nutrition or None,
+                    # The product's persisted food identity, in the same shape
+                    # `product_out` uses. On the LOT because this is what a
+                    # recipe app reads to decide "is this stock the food my
+                    # ingredient names?" by key instead of by name, and it
+                    # reads stock, not the product catalogue. As stored — no
+                    # dataset is opened to serialise a stock list.
+                    "foodIdentity": _food_identity_out(s.product)}
         if s.product else None,
         # Convenience grouping key: the product's family, else its name.
         "groupKey": (s.product.family or s.product.name) if s.product else "",
@@ -232,6 +268,9 @@ def stock_out(s):
         # number; `quantityText` ("some" / "unknown amount") is the human form.
         "quantity": (s.quantity if _numeric_kind(s) else None),
         "unit": s.unit, "storageMethod": s.storage_method,
+        # `quantity` + `unit` normalised to g / ml / count, or null. Additive:
+        # the two fields above are unchanged. See `_base_quantity`.
+        "baseQuantity": _base_quantity(s),
         # Orthogonal package facet + how sure we are of the amount. `quantityText`
         # renders "some"/"unknown amount"/"about 2" so the UI never shows a false
         # number for a presence/unknown lot. Raw `quantity` kept for back-compat.

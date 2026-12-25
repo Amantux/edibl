@@ -421,8 +421,11 @@ const needsKey = computed(() => (s.value?.needsKey || {})[form.value.provider])
 const showKey = computed(() => ['ollama', 'openai', 'anthropic'].includes(form.value.provider))
 const canList = computed(() => (s.value?.canListModels || {})[form.value.provider])
 
-watch(() => form.value.provider, () => {
+watch(() => form.value.provider, (p) => {
   models.value = []; modelsMsg.value = ''; testMsg.value = ''
+  // A base URL belongs to its provider. Reset it before loadModels, which would
+  // otherwise send the new provider's saved key to the old provider's server.
+  form.value.baseUrl = p === s.value?.provider ? s.value.baseUrl : ''
   if (canList.value) loadModels()
 })
 

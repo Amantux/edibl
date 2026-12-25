@@ -98,4 +98,5 @@ def push_notification(gid, *, title="Edibl kitchen"):
         return {"sent": True, "message": msg}
     except Exception as e:  # noqa: BLE001 — best-effort
         _LOGGER.warning("HA notify failed: %s", e)
-        return {"sent": False, "reason": str(e)}
+        from .sanitize import safe_upstream_detail
+        return {"sent": False, "reason": safe_upstream_detail(e)}

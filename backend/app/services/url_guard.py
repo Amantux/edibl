@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import os
 import socket
 from urllib.parse import urlsplit, urlparse
 
@@ -28,7 +29,27 @@ _PRIVATE_LAN = (
     ipaddress.ip_network("192.168.0.0/16"),
 )
 
+# The Home Assistant provider's one and only endpoint: HA Core's API proxied by
+# the Supervisor. The Supervisor token is sent to it, so the provider never
+# talks to any other base URL (services/assistant.py), and the guard trusts
+# exactly this origin + /core path when running as an add-on.
+HA_CORE_URL = "http://supervisor/core"
+
 _LOGGER = logging.getLogger(__name__)
+
+
+def is_ha_core_url(url) -> bool:
+    """True for HA_CORE_URL itself or a path under it — no userinfo, port,
+    query or fragment, so nothing can steer the request elsewhere."""
+    try:
+        p = urlsplit(url or "")
+        port = p.port
+    except ValueError:
+        return False
+    return (p.scheme == "http" and p.hostname == "supervisor" and port is None
+            and not p.username and not p.password and not p.query
+            and not p.fragment and "?" not in url and "#" not in url
+            and (p.path == "/core" or p.path.startswith("/core/")))
 
 
 def _parse_and_resolve(url, label):
@@ -92,6 +113,11 @@ def llm_url_ok(url, allow_insecure_lan=False):
     # so a name resolving to both a LAN and a public address cannot smuggle
     # traffic out.
     if all(addr.is_loopback for addr in addrs):
+        return True, None
+    # Running as an add-on, the Home Assistant provider's fixed endpoint
+    # (http://supervisor/core) is reached over the host-local Supervisor
+    # network; trusted by exact URL, not by address range.
+    if os.environ.get("SUPERVISOR_TOKEN") and is_ha_core_url(url):
         return True, None
     if allow_insecure_lan and all(
             any(addr in net for net in _PRIVATE_LAN) for addr in addrs):

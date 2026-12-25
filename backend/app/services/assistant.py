@@ -50,6 +50,7 @@ from ..services.inventory import (
     thaw_lot,
 )
 from .sanitize import safe_upstream_detail
+from .url_guard import HA_CORE_URL
 
 _LOGGER = logging.getLogger("edibl.assistant")
 
@@ -1099,8 +1100,23 @@ _DEFAULTS = {
     "anthropic": ("https://api.anthropic.com", "claude-opus-4-8"),
     # Reuse Home Assistant's own configured conversation agent via the Supervisor
     # API (no separate LLM config). Requires homeassistant_api on the add-on.
-    "homeassistant": ("http://supervisor/core", ""),
+    # Fixed: see _use_ha_core.
+    "homeassistant": (HA_CORE_URL, ""),
 }
+
+
+def _use_ha_core(cfg):
+    """The Home Assistant provider always talks to HA_CORE_URL.
+
+    Its credential is the add-on's Supervisor token (or a key the owner saved
+    for it), so a custom base URL would hand that token to whatever URL a
+    household owner typed — including another Supervisor API path or the
+    internet. Any stored / env / per-run base URL is ignored for this provider;
+    the settings endpoints refuse one at save time. Returns cfg.
+    """
+    if cfg.get("provider") == "homeassistant":
+        cfg["base_url"] = HA_CORE_URL
+    return cfg
 
 
 def _llm_overrides(gid=None):
@@ -1240,7 +1256,7 @@ def _cfg(gid=None):
     if provider == "homeassistant" and not api_key:
         # Add-ons receive a Supervisor token in the environment.
         api_key = os.environ.get("SUPERVISOR_TOKEN", "")
-    return {
+    return _use_ha_core({
         "provider": provider,
         "base_url": ov.get("llm_base_url") or c.get("LLM_BASE_URL") or base,
         "api_key": api_key,
@@ -1255,7 +1271,7 @@ def _cfg(gid=None):
         "allow_insecure_lan": c.get("LLM_ALLOW_INSECURE_LAN", False),
         # Household this cfg serves — the ledger key for usage metering.
         "gid": gid,
-    }
+    })
 
 
 def job_cfg(gid, kind, opts=None):
@@ -1304,7 +1320,7 @@ def job_cfg(gid, kind, opts=None):
         cfg["base_url"] = base_url
     if api_key:
         cfg["api_key"] = api_key
-    return cfg
+    return _use_ha_core(cfg)
 
 
 def _ollama_headers(cfg):
@@ -1472,14 +1488,14 @@ def _resolve_llm_cfg(provider, base_url, api_key, saved):
     same = provider == saved["provider"]
     # For a provider that isn't the active chat one, use ITS own stored key
     # (per-provider storage), so listing models for a background-task provider works.
-    return {
+    return _use_ha_core({
         "provider": provider,
         "base_url": base_url or (saved["base_url"] if same else "") or b,
         "api_key": api_key or (saved["api_key"] if same
                                else _job_key(_llm_overrides(), current_app.config, provider)),
         "timeout": saved["timeout"],
         "allow_insecure_lan": saved.get("allow_insecure_lan", False),
-    }
+    })
 
 
 def list_models(provider=None, base_url=None, api_key=None):

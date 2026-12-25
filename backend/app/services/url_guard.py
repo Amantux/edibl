@@ -420,6 +420,10 @@ def _host_local_kind(addr):
     return None
 
 
+# Request-extension key marking a chain whose initial request was already checked.
+_REDIRECTED = "edibl_redirected"
+
+
 def llm_hop_hook(base_url: str, allow_insecure_lan: bool = False):
     """Build the httpx ``request`` event hook enforcing the redirect policy.
 
@@ -429,8 +433,9 @@ def llm_hop_hook(base_url: str, allow_insecure_lan: bool = False):
     credentials are dropped when the hop changes origin (scheme, host or port).
     Raise to fail closed; a same-origin hop forwards its headers unchanged.
 
-    Every hop is held to the base URL's own policy (with the opt-in it was checked
-    with), and two redirect rules on top, judged on ALL resolved addresses:
+    Every request is held to the base URL's own policy (with the opt-in it was
+    checked with), so the initial one gets the verdict the base URL got. A real
+    hop also gets two redirect rules, judged on ALL resolved addresses:
 
     1. If the base URL has ANY global address, a hop to a different host must
        resolve only to global addresses — a public endpoint cannot bounce the
@@ -452,8 +457,13 @@ def llm_hop_hook(base_url: str, allow_insecure_lan: bool = False):
 
     def _hook(request) -> None:
         url = str(request.url)
+        # httpx copies a request's extensions onto the redirect it builds from it,
+        # so only a hop arrives marked. An unmarked request elsewhere than the
+        # base URL is treated as a hop too: fail closed if that ever changes.
+        is_hop = _REDIRECTED in request.extensions or not same_origin(url, base_url)
+        request.extensions[_REDIRECTED] = True
         ok, err = llm_target_ok(url, allow_insecure_lan=allow_insecure_lan)
-        if ok:
+        if ok and is_hop:
             addrs = _resolved(url) or []
             if (base_public and (request.url.host or "").lower() != base_host
                     and not all(a.is_global for a in addrs)):

@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+from contextlib import contextmanager
 from datetime import datetime
 
 from flask import current_app
@@ -1195,7 +1196,7 @@ def _assert_base_url_ok(cfg, base_url=None,
     ``base_url`` overrides ``cfg["base_url"]`` (the async per-run AI server opt);
     ``refused`` names the refused target in the error, for that context.
     """
-    from .url_guard import llm_url_ok
+    from .url_guard import GuardRejected, llm_url_ok
     url = base_url if base_url is not None else (cfg.get("base_url") or "")
     # A blank value falls back to the provider's default base URL, so check
     # that default rather than waving the blank through (from #107).
@@ -1203,7 +1204,7 @@ def _assert_base_url_ok(cfg, base_url=None,
     ok, err = llm_url_ok(url,
                          allow_insecure_lan=cfg.get("allow_insecure_lan", False))
     if not ok:
-        raise ValueError(f"{refused}: {err}")
+        raise GuardRejected(f"{refused}: {err}")
 
 
 def _usage_of(data, provider):
@@ -1239,6 +1240,7 @@ def _meter(cfg, purpose, prompt_tokens, completion_tokens):
                         exc_info=True)
 
 
+@contextmanager
 def _llm_client(timeout, cfg):
     """httpx client for the LLM endpoints, under the consolidated redirect policy.
 
@@ -1251,23 +1253,36 @@ def _llm_client(timeout, cfg):
 
     The Home Assistant provider follows none: its request carries the Supervisor
     token, and /core has no reason to send it to another Supervisor path.
+
+    A connect failure (refused, TLS handshake, connect timeout) to the allowed
+    endpoint becomes :class:`EndpointUnreachable` (code ``connect_failed``) with
+    a scrubbed reason (from #114): one attempt, no retry. httpx maps connect-phase socket
+    and TLS errors to ConnectError / ConnectTimeout; read-phase errors keep
+    their own type.
     """
     import httpx
 
-    from .url_guard import llm_hop_hook
+    from .url_guard import EndpointUnreachable, llm_hop_hook
 
     def _explain_withheld_key(response):
         if cfg.get("env_key_withheld") and response.status_code in (401, 403):
             raise OperatorKeyWithheld(_KEY_WITHHELD)
 
-    return httpx.Client(
+    with httpx.Client(
         timeout=timeout,
         follow_redirects=cfg["provider"] != "homeassistant",
         event_hooks={"request": [llm_hop_hook(
                          cfg["base_url"],
                          allow_insecure_lan=cfg.get("allow_insecure_lan", False))],
                      "response": [_explain_withheld_key]},
-    )
+    ) as client:
+        try:
+            yield client
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            reason = safe_upstream_detail(exc)
+            _LOGGER.warning("LLM endpoint connect failed: %s", reason)
+            raise EndpointUnreachable(
+                f"could not connect to the LLM endpoint ({reason})") from exc
 
 
 def _cfg(gid=None):

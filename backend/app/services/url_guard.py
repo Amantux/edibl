@@ -115,6 +115,38 @@ def _parse_and_resolve(url, label):
     return None, parsed, host, addrs
 
 
+# Structured outcome codes (from #114), so callers and logs branch on the
+# failure MODE, never on prose.
+GUARD_BLOCKED = "ssrf_blocked"          # the policy refused the target
+GUARD_CONNECT_FAILED = "connect_failed"  # an allowed target could not be connected
+
+
+class GuardRejected(ValueError):
+    """The guard's policy refused an outbound URL (code ``ssrf_blocked``).
+
+    Subclasses ValueError because the existing callers and tests catch that.
+    ``str()`` is the curated reason — safe to return across the API boundary.
+    """
+
+    code = GUARD_BLOCKED
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class EndpointUnreachable(Exception):
+    """An ALLOWED endpoint could not be connected to (refused, TLS handshake,
+    connect timeout) — code ``connect_failed``. Deliberately not a
+    GuardRejected: nothing was refused, and the user must not be told so."""
+
+    code = GUARD_CONNECT_FAILED
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _query_or_fragment_error(url, label):
     """A base URL gets a path appended (``/api/chat``, ``/units``…). A ``?`` or
     ``#`` in it would swallow that path and let the caller choose the real
@@ -220,10 +252,10 @@ def validate_url(url, *, context, allow_insecure_lan=False, operator_set=False,
 
 def assert_url_ok(url, *, context):
     """Point-of-use form of :func:`validate_url` for the operator-only contexts
-    (provisioner, mcp): raise ``ValueError`` with the curated reason."""
+    (provisioner, mcp): raise :class:`GuardRejected` with the curated reason."""
     ok, err = validate_url(url, context=context, operator_set=True)
     if not ok:
-        raise ValueError(f"refusing to reach that {_CONTEXTS[context][0]}: {err}")
+        raise GuardRejected(f"refusing to reach that {_CONTEXTS[context][0]}: {err}")
 
 
 def _plain_http_llm(url, host, addrs, allow_insecure_lan):
@@ -382,7 +414,7 @@ def llm_hop_hook(base_url: str, allow_insecure_lan: bool = False):
         url = str(request.url)
         ok, err = llm_target_ok(url, allow_insecure_lan=allow_insecure_lan)
         if not ok:
-            raise ValueError(f"refusing to reach that base URL: {err}")
+            raise GuardRejected(f"refusing to reach that base URL: {err}")
         if not same_origin(url, base_url):
             strip_credentials(request)
 

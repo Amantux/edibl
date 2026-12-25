@@ -5,7 +5,9 @@ import { api } from '../api'
 import { ui } from '../ui'
 import { useLiveRefresh } from '../live'
 import AddStockModal from '../components/AddStockModal.vue'
+import { useToss } from '../composables/useToss'
 const router = useRouter()
+const { tossing, canToss, tossLot } = useToss()
 const d = ref(null)
 const runout = ref([])
 const lifecycle = ref([])
@@ -46,6 +48,20 @@ async function addToList(sug) {
     reorder.value = reorder.value.filter((s) => s.productId !== sug.productId)
     ui.success(`Added ${sug.name} to the shopping list (low).`)
   } catch (e) { ui.error(e.message || 'Could not add to list.') }
+}
+// One-tap toss on a "use it or lose it" row: drop the row optimistically, then
+// consume the whole lot. On failure the row goes back where it was (the
+// composable already toasted the error); on success it stays gone and a silent
+// reload keeps the totals and the attention line consistent. The reload passed
+// to tossLot brings the row back after an Undo.
+async function tossIt(s) {
+  const list = d.value.expiring
+  const idx = list.findIndex((x) => x.id === s.id)
+  if (idx === -1) return
+  list.splice(idx, 1)
+  const res = await tossLot(s, () => loadDash(true))
+  if (res.status === 'tossed') loadDash(true)
+  else list.splice(idx, 0, s)
 }
 </script>
 
@@ -94,7 +110,7 @@ async function addToList(sug) {
       <div class="row"><h2 style="margin:0">⏰ Use it or lose it</h2><div class="grow"></div>
         <button v-if="d.expiring.length" class="ghost sm" @click="go('/stock?focus=expiring')">See all →</button></div>
       <table v-if="d.expiring.length" style="margin-top:10px">
-        <thead><tr><th>Item</th><th>Where</th><th>Qty</th><th>Expires</th></tr></thead>
+        <thead><tr><th>Item</th><th>Where</th><th>Qty</th><th>Expires</th><th></th></tr></thead>
         <tbody>
           <tr v-for="s in d.expiring.slice(0,6)" :key="s.id" class="clickable" @click="go('/stock?focus=expiring')">
             <td><strong>{{ s.product?.name }}</strong></td>
@@ -102,6 +118,8 @@ async function addToList(sug) {
             <td>{{ s.quantityKind === 'exact' ? (s.quantity + ' ' + s.unit) : s.quantityText }}</td>
             <td><span class="badge" :class="s.expiryStatus">
               {{ s.daysToExpiry < 0 ? 'expired' : s.daysToExpiry + 'd' }}</span></td>
+            <td style="text-align:right"><button v-if="canToss(s)" class="tonal sm"
+              :disabled="tossing[s.id]" @click.stop="tossIt(s)">Toss it</button></td>
           </tr>
         </tbody>
       </table>

@@ -93,6 +93,37 @@ def test_provider_error_does_not_500(app, monkeypatch):
         db.session.flush()
         result = assistant.run_chat(g.id, [{"role": "user", "content": "hi"}])
     assert result["provider"] == "openai:error" and "unreachable" in result["reply"]
+    # The error must point at the in-app Settings → AI surface, not only the
+    # add-on options — the user is already inside the app when this fires.
+    assert "Settings" in result["reply"]
+
+
+def test_unreachable_stream_reply_points_to_settings(app, monkeypatch):
+    """Same guidance on the streaming path (run_chat_stream's done event)."""
+    _configure(app, "openai")
+
+    def _boom(*a, **k):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(httpx, "Client", _boom)
+    with app.app_context():
+        g = Group(name="H")
+        db.session.add(g)
+        db.session.flush()
+        events = list(assistant.run_chat_stream(g.id, [{"role": "user", "content": "hi"}]))
+    done = events[-1]
+    assert done["type"] == "done" and done["provider"] == "openai:error"
+    assert "unreachable" in done["reply"] and "Settings" in done["reply"]
+
+
+def test_setup_message_points_to_in_app_settings(app):
+    """First-run guidance leads with the in-app Settings → AI surface; the
+    add-on options / EDIBL_LLM_PROVIDER env stay as the headless alternative."""
+    with app.app_context():
+        cfg = assistant.config_public()
+    assert cfg["enabled"] is False and cfg["setup"] == assistant.SETUP_MESSAGE
+    assert "Settings" in assistant.SETUP_MESSAGE and "AI" in assistant.SETUP_MESSAGE
+    assert "add-on options" in assistant.SETUP_MESSAGE
 
 
 # --- receipt / order extraction ---------------------------------------------
@@ -325,10 +356,213 @@ def test_list_models_rejects_unknown_provider(auth_client):
                             json={"provider": "grok"}).status_code == 422
 
 
+# --- Test-connection verdict (POST /assistant/test) --------------------------
+def test_test_connection_not_configured(app):
+    app.config["LLM_PROVIDER"] = ""
+    with app.app_context():
+        verdict = assistant.test_connection()
+    assert verdict["configured"] is False
+    assert verdict["reachable"] is False and verdict["model_count"] == 0
+    assert "Choose an AI provider" in verdict["hint"]
+
+
+def test_test_connection_reachable_counts_models(app, monkeypatch):
+    """A good loopback URL with a provider that answers: the verdict reuses the
+    existing _fetch_models ping and counts its models."""
+    app.config["LLM_PROVIDER"] = "ollama"
+    app.config["LLM_BASE_URL"] = "http://127.0.0.1:11434"
+    monkeypatch.setattr(
+        httpx, "Client",
+        lambda *a, **k: _FakeGetClient(
+            {"models": [{"name": "llama3.1"}, {"name": "mistral"}]}))
+    with app.app_context():
+        verdict = assistant.test_connection()
+    assert verdict["configured"] is True and verdict["guard_ok"] is True
+    assert verdict["reachable"] is True and verdict["model_count"] == 2
+    assert verdict["provider"] == "ollama"
+
+
+def test_test_connection_unreachable_reports_detail(app, monkeypatch):
+    """A provider that refuses: reachable False with the sanitized failure as
+    the hint — never a stack trace, never the key."""
+    app.config["LLM_PROVIDER"] = "ollama"
+    app.config["LLM_BASE_URL"] = "http://127.0.0.1:11434"
+
+    def _boom(*a, **k):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(httpx, "Client", _boom)
+    with app.app_context():
+        verdict = assistant.test_connection()
+    assert verdict["guard_ok"] is True
+    assert verdict["reachable"] is False and verdict["model_count"] == 0
+    assert "ConnectError" in verdict["hint"]
+
+
+def test_test_connection_homeassistant_has_no_model_list(app):
+    """Same handling as list_models: no model list to fetch, so nothing is
+    pinged — the verdict says so instead of claiming a connection."""
+    app.config["LLM_PROVIDER"] = "homeassistant"
+    with app.app_context():
+        verdict = assistant.test_connection()
+    assert verdict["configured"] is True
+    assert verdict["reachable"] is False and verdict["model_count"] == 0
+    assert "Home Assistant" in verdict["hint"]
+
+
+def test_test_connection_requires_auth(client):
+    assert client.post("/api/v1/assistant/test", json={}).status_code == 401
+
+
+def test_test_connection_rejects_unknown_provider(auth_client):
+    assert auth_client.post("/api/v1/assistant/test",
+                            json={"provider": "grok"}).status_code == 422
+
+
+def test_test_connection_endpoint_never_returns_the_key(auth_client, monkeypatch):
+    monkeypatch.setattr(
+        httpx, "Client",
+        lambda *a, **k: _FakeGetClient({"models": [{"name": "llama3.1"}]}))
+    r = auth_client.post("/api/v1/assistant/test", json={
+        "provider": "ollama", "baseUrl": "http://127.0.0.1:11434",
+        "apiKey": "sk-secret-test-key"})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["reachable"] is True and body["model_count"] == 1
+    assert "sk-secret-test-key" not in r.get_data(as_text=True)
+
+
 def test_settings_persist_agent_id(auth_client):
     auth_client.put("/api/v1/assistant/settings",
                     json={"provider": "homeassistant", "agentId": "conversation.ollama"})
     assert auth_client.get("/api/v1/assistant/settings").get_json()["agentId"] == "conversation.ollama"
+
+
+# --- daily AI budget + per-provider token prices (AI usage settings) ---------
+def test_ai_budget_and_prices_default_unset(auth_client):
+    g = auth_client.get("/api/v1/assistant/settings").get_json()
+    assert g["dailyBudgetTokens"] is None
+    assert g["tokenPrices"] == {}
+
+
+def test_ai_budget_and_prices_round_trip(auth_client):
+    body = auth_client.put("/api/v1/assistant/settings", json={
+        "dailyBudgetTokens": 500000,
+        "tokenPrices": {"openai": {"in": 0.15, "out": 0.6},
+                        "ollama": {"in": 0, "out": 0}}}).get_json()
+    assert body["dailyBudgetTokens"] == 500000
+    assert body["tokenPrices"] == {"openai": {"in": 0.15, "out": 0.6},
+                                   "ollama": {"in": 0, "out": 0}}
+    # The public GET serves the same values back so the usage panel can load them.
+    g = auth_client.get("/api/v1/assistant/settings").get_json()
+    assert g["dailyBudgetTokens"] == 500000
+    assert g["tokenPrices"]["openai"]["in"] == 0.15
+
+
+def test_ai_usage_settings_survive_an_unrelated_provider_save(auth_client):
+    """The provider form saves often; it must not clobber the usage settings
+    (same rule as the masked API key)."""
+    auth_client.put("/api/v1/assistant/settings",
+                    json={"dailyBudgetTokens": 1000,
+                          "tokenPrices": {"openai": {"in": 1.0, "out": 2.0}}})
+    auth_client.put("/api/v1/assistant/settings", json={"provider": "ollama"})
+    g = auth_client.get("/api/v1/assistant/settings").get_json()
+    assert g["dailyBudgetTokens"] == 1000
+    assert g["tokenPrices"] == {"openai": {"in": 1.0, "out": 2.0}}
+
+
+def test_ai_budget_rejects_bad_values(auth_client):
+    for bad in (-1, -0.5, 1.5, "abc", "12.5", True, [], {}):
+        r = auth_client.put("/api/v1/assistant/settings",
+                            json={"dailyBudgetTokens": bad})
+        assert r.status_code == 422, bad
+    # A rejected value changes nothing.
+    assert auth_client.get("/api/v1/assistant/settings").get_json()["dailyBudgetTokens"] is None
+
+
+def test_ai_prices_reject_bad_values(auth_client):
+    for bad in ({"openai": {"in": -0.1, "out": 1.0}},          # negative rate
+                {"openai": {"in": "sk-secret", "out": 1.0}},    # string = secret vector
+                {"openai": {"in": True, "out": 1.0}},           # bool is not a number
+                {"openai": 0.15},                               # entry not an object
+                [1, 2],                                         # table not an object
+                "openai"):                                      # table not an object
+        r = auth_client.put("/api/v1/assistant/settings", json={"tokenPrices": bad})
+        assert r.status_code == 422, bad
+    # Nothing was stored — and a mistyped secret never reached the table.
+    assert auth_client.get("/api/v1/assistant/settings").get_json()["tokenPrices"] == {}
+
+
+def test_ai_prices_accept_partial_and_zero_entries(auth_client):
+    """A missing rate means unknown (estimate_cost -> None, never $0), so a
+    provider may carry only one side of its price; 0 is a real (free) rate."""
+    body = auth_client.put("/api/v1/assistant/settings",
+                           json={"tokenPrices": {"openai": {"in": 0.15},
+                                                 "ollama": {"in": 0, "out": 0}}}).get_json()
+    assert body["tokenPrices"] == {"openai": {"in": 0.15},
+                                   "ollama": {"in": 0, "out": 0}}
+
+
+def test_ai_budget_and_prices_clear(auth_client):
+    set_both = {"dailyBudgetTokens": 1000,
+                "tokenPrices": {"openai": {"in": 1.0, "out": 2.0}}}
+    auth_client.put("/api/v1/assistant/settings", json=set_both)
+    # 0 clears the budget; {} clears the table.
+    auth_client.put("/api/v1/assistant/settings",
+                    json={"dailyBudgetTokens": 0, "tokenPrices": {}})
+    g = auth_client.get("/api/v1/assistant/settings").get_json()
+    assert g["dailyBudgetTokens"] is None and g["tokenPrices"] == {}
+    # null/empty strings clear too.
+    auth_client.put("/api/v1/assistant/settings", json=set_both)
+    auth_client.put("/api/v1/assistant/settings",
+                    json={"dailyBudgetTokens": "", "tokenPrices": ""})
+    g = auth_client.get("/api/v1/assistant/settings").get_json()
+    assert g["dailyBudgetTokens"] is None and g["tokenPrices"] == {}
+
+
+def test_ai_usage_settings_are_per_household(auth_client, second_client):
+    auth_client.put("/api/v1/assistant/settings",
+                    json={"dailyBudgetTokens": 4242,
+                          "tokenPrices": {"openai": {"in": 1.0, "out": 2.0}}})
+    second_client.put("/api/v1/assistant/settings",
+                      json={"dailyBudgetTokens": 77,
+                            "tokenPrices": {"anthropic": {"in": 3.0, "out": 15.0}}})
+    a = auth_client.get("/api/v1/assistant/settings").get_json()
+    b = second_client.get("/api/v1/assistant/settings").get_json()
+    assert a["dailyBudgetTokens"] == 4242
+    assert a["tokenPrices"] == {"openai": {"in": 1.0, "out": 2.0}}
+    assert b["dailyBudgetTokens"] == 77
+    assert b["tokenPrices"] == {"anthropic": {"in": 3.0, "out": 15.0}}
+
+
+def test_ai_usage_settings_survive_a_provider_reset(auth_client, app):
+    """'Reset to add-on default' clears the provider overrides, not the usage
+    settings — a budget reset would be a surprising data loss."""
+    app.config["LLM_PROVIDER"] = ""  # no add-on provider configured
+    auth_client.put("/api/v1/assistant/settings",
+                    json={"provider": "ollama", "dailyBudgetTokens": 1000,
+                          "tokenPrices": {"openai": {"in": 1.0, "out": 2.0}}})
+    r = auth_client.delete("/api/v1/assistant/settings").get_json()
+    assert r["source"] == "none"                    # provider overrides gone
+    assert r["dailyBudgetTokens"] == 1000           # usage settings kept
+    assert r["tokenPrices"] == {"openai": {"in": 1.0, "out": 2.0}}
+
+
+def test_ai_budget_service_round_trip(app, gid):
+    """The service layer the enqueue gate (jobs) and the usage endpoint read
+    from: budget as int|None, prices as a dict, clears both ways."""
+    from app.services import settings as settings_svc
+    with app.app_context():
+        assert settings_svc.get_ai_budget(gid) is None
+        settings_svc.set_ai_budget(gid, 5000)
+        assert settings_svc.get_ai_budget(gid) == 5000
+        settings_svc.set_ai_budget(gid, None)
+        assert settings_svc.get_ai_budget(gid) is None
+        assert settings_svc.get_ai_prices(gid) == {}
+        settings_svc.set_ai_prices(gid, {"openai": {"in": 0.15, "out": 0.6}})
+        assert settings_svc.get_ai_prices(gid) == {"openai": {"in": 0.15, "out": 0.6}}
+        settings_svc.set_ai_prices(gid, {})
+        assert settings_svc.get_ai_prices(gid) == {}
 
 
 # --------------------------------------------------------------------------- #

@@ -104,7 +104,7 @@ def _llm_pick(name, category, storage_method, locs):
                   "the number of the area, nothing else.")
         user = (f"Item: {name} (category={category or '?'}, storage={storage_method or '?'}).\n"
                 f"Areas:\n{catalog}")
-        reply = _complete(cfg, system, user) or ""
+        reply = _complete(cfg, system, user, purpose="placement") or ""
         digits = "".join(c for c in reply if c.isdigit())
         if digits and int(digits) < len(locs):
             return locs[int(digits)]
@@ -140,7 +140,8 @@ def describe_area(gid, loc, *, use_llm=True):
                 user = (f"Area: {loc.name} (kind={loc.kind}). "
                         f"Currently holds categories: {', '.join(top_cats) or 'none yet'}. "
                         f"Example items: {', '.join(names) or 'none'}.")
-                reply = (_complete(cfg, system, user) or "").strip().strip('"')
+                reply = (_complete(cfg, system, user,
+                                  purpose="describe-area") or "").strip().strip('"')
                 if reply:
                     return reply[:240]
         except Exception:  # noqa: BLE001 — fall through to the heuristic

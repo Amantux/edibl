@@ -58,7 +58,10 @@ _LOGGER = logging.getLogger(__name__)
 
 def is_ha_core_url(url) -> bool:
     """True for HA_CORE_URL itself or a path under it — no userinfo, port,
-    query or fragment, so nothing can steer the request elsewhere."""
+    query, fragment or dot segment, so nothing can steer the request elsewhere.
+    httpx collapses ``/core/../host/reboot`` to ``/host/reboot``; a percent sign
+    or backslash is refused outright, since either can spell a dot segment that
+    a server further along decodes."""
     try:
         p = urlsplit(url or "")
         port = p.port
@@ -67,6 +70,8 @@ def is_ha_core_url(url) -> bool:
     return (p.scheme == "http" and p.hostname == "supervisor" and port is None
             and not p.username and not p.password and not p.query
             and not p.fragment and "?" not in url and "#" not in url
+            and "%" not in p.path and "\\" not in p.path
+            and not {".", ".."} & set(p.path.split("/"))
             and (p.path == "/core" or p.path.startswith("/core/")))
 
 

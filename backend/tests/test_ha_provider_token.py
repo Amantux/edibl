@@ -159,3 +159,19 @@ def test_ha_core_url_has_no_query_or_fragment(url):
     separate base-URL query check (B) to refuse a bare '?'."""
     from app.services.url_guard import is_ha_core_url
     assert not is_ha_core_url(url)
+
+
+@pytest.mark.parametrize("url", [
+    "http://supervisor/core/../host/reboot", "http://supervisor/core/./x",
+    "http://supervisor/core/..", "http://supervisor/core/%2e%2e/host/reboot",
+    "http://supervisor/core/.%2E/host", "http://supervisor/core/..%2fhost",
+    "http://supervisor/core/%252e%252e/host", "http://supervisor/core\\..\\host",
+    "http://supervisor/core/..\\host"])
+def test_ha_core_url_refuses_dot_segments(auth_client, addon, url):
+    """httpx collapses /core/../host to /host before sending, so the save said
+    200 for a URL every later call refused."""
+    from app.services.url_guard import is_ha_core_url
+    assert not is_ha_core_url(url)
+    r = auth_client.put("/api/v1/assistant/settings",
+                        json={"provider": "openai", "baseUrl": url})
+    assert r.status_code == 422, url

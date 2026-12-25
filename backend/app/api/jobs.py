@@ -13,12 +13,43 @@ from ..services.jobs import enqueue, known_kinds, JobError
 bp = Blueprint("jobs", __name__)
 
 
+def _summary(j: Job) -> str | None:
+    """One short human-readable line for the activity feed, or None.
+
+    error → the error message ("Failed" if somehow empty); done → a per-kind
+    line built from the result dict; pending/running, unknown kinds, and
+    non-dict results → None. Future job kinds (e.g. a chore kind) add a branch
+    here when their feature lands — no speculative generic mapper."""
+    if j.status == "error":
+        return j.error or "Failed"
+    if j.status != "done" or not isinstance(j.result, dict):
+        return None
+    r = j.result
+    if j.kind == "enrich":
+        line = f"Described {r.get('described', 0)} products"
+        if r.get("remaining", 0):
+            line += f", {r['remaining']} still missing"
+        return line
+    if j.kind == "categorize":
+        return (f"Applied {r.get('applied', 0)} "
+                f"· {r.get('queued', 0)} queued for review")
+    if j.kind == "cluster":
+        return f"Proposed {r.get('proposed', 0)} groups"
+    if j.kind == "reprocess":
+        line = f"Reclassified {r.get('reclassified', 0)} products"
+        if r.get("expiryUpdated", 0):
+            line += f", {r['expiryUpdated']} expiries updated"
+        return line
+    return None
+
+
 def _job_out(j: Job) -> dict:
     return {
         "id": j.id, "kind": j.kind, "status": j.status,
         "total": j.total, "done": j.done,
         "result": j.result or None, "error": j.error or None,
         "params": j.params or {},
+        "summary": _summary(j),
         "createdAt": j.created_at.isoformat() if j.created_at else None,
         "updatedAt": j.updated_at.isoformat() if j.updated_at else None,
     }
@@ -62,9 +93,16 @@ def get_job(job_id):
 @bp.get("/jobs")
 @login_required
 def list_jobs():
+    # Optional ?limit= (newest-first stays); missing/invalid/<1 → the historical
+    # default of 20 (useJobRunner.resume relies on it), clamped to at most 50.
+    try:
+        limit = int(request.args.get("limit"))
+    except (TypeError, ValueError):
+        limit = 20
+    limit = 20 if limit < 1 else min(limit, 50)
     q = db.session.query(Job).filter(Job.group_id == current_group().id)
     kind = request.args.get("kind")
     if kind:
         q = q.filter(Job.kind == kind)
-    jobs = q.order_by(Job.created_at.desc()).limit(20).all()
+    jobs = q.order_by(Job.created_at.desc()).limit(limit).all()
     return jsonify({"items": [_job_out(j) for j in jobs]})

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { api } from '../api'
+import { dataChanged } from '../live'
 import { ui } from '../ui'
 
 const categorize = ref([])
@@ -25,14 +26,14 @@ function drop(s, list) { list.value = list.value.filter(x => x.id !== s.id) }
 async function accept(s, list) {
   if (isActing(s.id)) return
   acting.value = [...acting.value, s.id]
-  try { const r = await api.post(`/suggestions/${s.id}/accept`); drop(s, list); ui.success(`Applied “${r.label}”.`) }
+  try { const r = await api.post(`/suggestions/${s.id}/accept`); dataChanged(); drop(s, list); ui.success(`Applied “${r.label}”.`) }
   catch (e) { ui.error(e.message || 'Could not apply.') }
   finally { acting.value = acting.value.filter(x => x !== s.id) }
 }
 async function reject(s, list) {
   if (isActing(s.id)) return
   acting.value = [...acting.value, s.id]
-  try { await api.post(`/suggestions/${s.id}/reject`); drop(s, list) }
+  try { await api.post(`/suggestions/${s.id}/reject`); dataChanged(); drop(s, list) }
   catch (e) { ui.error(e.message || 'Could not reject.') }
   finally { acting.value = acting.value.filter(x => x !== s.id) }
 }

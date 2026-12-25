@@ -1132,6 +1132,9 @@ def _operator_base_url(c):
 def _finish_cfg(cfg):
     """Last step of every LLM config: attach an OPERATOR credential, or don't.
 
+    The Home Assistant provider takes no household key: one stored for another
+    vendor would reach the Supervisor in place of its token.
+
     Callers put only a household-saved or per-request key in ``api_key``. The
     base URL may be one any household owner typed — with open registration, any
     registrant — so the operator's secrets are added here, by destination:
@@ -1146,7 +1149,7 @@ def _finish_cfg(cfg):
     """
     c = current_app.config
     if cfg["provider"] == "homeassistant":
-        cfg["base_url"] = HA_CORE_URL
+        cfg["base_url"], cfg["api_key"] = HA_CORE_URL, ""
     cfg["env_key_withheld"] = False
     env_key = c.get("LLM_API_KEY") or ""
     if cfg["provider"] and not cfg["api_key"]:
@@ -1175,13 +1178,27 @@ def _llm_overrides(gid=None):
     return get_llm_overrides(gid)
 
 
-def _saved_key(ov, provider, active):
-    """The household's own key for a provider: its per-provider key, else — only
-    for the ACTIVE chat provider — the legacy single UI key. Never another
+def _saved_key(ov, provider):
+    """The household's own key for a provider: its per-provider key, else the
+    legacy single UI key if it was saved for this provider. Never another
     vendor's key. Operator credentials are added by _finish_cfg."""
     if not provider:
         return ""
-    return ov.get(f"{provider}_api_key") or (active and ov.get("llm_api_key")) or ""
+    return (ov.get(f"{provider}_api_key")
+            or (ov.get("llm_api_key_provider") == provider and ov.get("llm_api_key"))
+            or "")
+
+
+def _provider_base_url(ov, provider):
+    """The base URL ``provider`` would use for chat: the UI's (it belongs to the
+    current chat provider), else the operator's LLM_BASE_URL, else the default."""
+    c = current_app.config
+    env_provider = c.get("LLM_PROVIDER") or ""
+    if ov.get("llm_base_url") and provider == (ov.get("llm_provider") or env_provider):
+        return ov["llm_base_url"]
+    if c.get("LLM_BASE_URL"):
+        return c["LLM_BASE_URL"]
+    return _DEFAULTS.get(provider, ("", ""))[0]
 
 
 def _assert_base_url_ok(cfg, base_url=None,
@@ -1307,11 +1324,11 @@ def _cfg(gid=None):
     c = current_app.config
     ov = _llm_overrides(gid)
     provider = ov.get("llm_provider") or c.get("LLM_PROVIDER") or ""
-    base, model = _DEFAULTS.get(provider, ("", ""))
+    model = _DEFAULTS.get(provider, ("", ""))[1]
     return _finish_cfg({
         "provider": provider,
-        "base_url": ov.get("llm_base_url") or c.get("LLM_BASE_URL") or base,
-        "api_key": _saved_key(ov, provider, active=True),
+        "base_url": _provider_base_url(ov, provider),
+        "api_key": _saved_key(ov, provider),
         "model": ov.get("llm_model") or c.get("LLM_MODEL") or model,
         "agent_id": ov.get("llm_agent_id") or c.get("LLM_AGENT_ID") or "",
         "timeout": c.get("LLM_TIMEOUT", 60),
@@ -1331,7 +1348,8 @@ def job_cfg(gid, kind, opts=None):
     cluster). Precedence: per-run ``opts`` (provider/model) > the stored async
     preference for the kind > the chat provider.
 
-    Keys are stored per-provider, so switching a job to a DIFFERENT vendor uses that
+    An area's own key is used only for the provider it was saved for. Other keys
+    are stored per-provider, so switching a job to a DIFFERENT vendor uses that
     vendor's OWN key + default base URL (never the chat provider's key). Local Ollama
     needs none; Home Assistant uses its Supervisor token. A model-only change (or the
     same provider) keeps the chat provider's credentials."""
@@ -1344,11 +1362,11 @@ def job_cfg(gid, kind, opts=None):
         # preference (per-group, no env fallback) would be silently dropped.
         pref = job_override(gid, kind)
     except Exception:  # noqa: BLE001 — no app/request context
-        pref = {"provider": None, "model": None, "base_url": None, "api_key": None}
+        pref = {"provider": None, "model": None, "base_url": None, "api_key": None,
+                "api_key_provider": None}
     provider = (opts.get("provider") or pref["provider"] or "").strip()
     model = (opts.get("model") or pref["model"] or "").strip()
     base_url = (opts.get("baseUrl") or pref["base_url"] or "").strip()
-    api_key = (opts.get("apiKey") or pref["api_key"] or "").strip()
     cfg = dict(base)
     if provider and provider != base["provider"]:
         d_base, d_model = _DEFAULTS.get(provider, ("", ""))
@@ -1367,14 +1385,15 @@ def job_cfg(gid, kind, opts=None):
         _assert_base_url_ok(cfg, base_url=base_url,
                             refused="the async AI server URL is not allowed")
         cfg["base_url"] = base_url
-    # Its own key; else, for a different provider or server than chat's, the
+    # Its own key, if saved for this provider; else, for a different provider or server than chat's, the
     # household's key for that provider — not the chat cfg's, which may be another
     # vendor's or the operator's and must not follow a different base URL.
-    same = cfg["provider"] == base["provider"]
-    if api_key:
-        cfg["api_key"] = api_key
-    elif not same or cfg["base_url"] != base["base_url"]:
-        cfg["api_key"] = _saved_key(_llm_overrides(gid), cfg["provider"], active=same)
+    own_key = (opts.get("apiKey") or (pref["api_key_provider"] == cfg["provider"]
+                                      and pref["api_key"]) or "").strip()
+    if own_key:
+        cfg["api_key"] = own_key
+    elif (cfg["provider"], cfg["base_url"]) != (base["provider"], base["base_url"]):
+        cfg["api_key"] = _saved_key(_llm_overrides(gid), cfg["provider"])
     return _finish_cfg(cfg)
 
 
@@ -1437,8 +1456,8 @@ def settings_public(gid=None):
         # switch the provider dropdown (mirrors how the key resolves at run time).
         if p == cfg["provider"]:
             return bool(cfg["api_key"])
-        return bool(_finish_cfg({"provider": p, "base_url": _DEFAULTS[p][0],
-                                 "api_key": _saved_key(ov, p, active=False)})["api_key"])
+        return bool(_finish_cfg({"provider": p, "base_url": _provider_base_url(ov, p),
+                                 "api_key": _saved_key(ov, p)})["api_key"])
     return {
         "provider": cfg["provider"] or "",
         "baseUrl": ov.get("llm_base_url", ""),
@@ -1537,19 +1556,14 @@ def _resolve_llm_cfg(provider, base_url, api_key, saved):
     """Effective config for an explicitly requested provider/base URL/key — the
     Settings-form resolution shared by list_models and test_connection, so the
     Test-connection verdict probes exactly what the model picker would reach.
-    Args win; otherwise the saved chat config (``saved`` = _cfg(): UI overrides >
-    add-on/env > default) when it is the active provider, else that provider's
-    OWN stored key (per-provider storage) and default base URL."""
-    b, _m = _DEFAULTS.get(provider, ("", ""))
-    same = provider == saved["provider"]
-    # For a provider that isn't the active chat one, use ITS own stored key
-    # (per-provider storage), so listing models for a background-task provider works.
+    Args win; otherwise the provider's own saved key and the base URL it would
+    use, whether or not it is the active one (so listing models for a
+    background-task provider works). ``saved`` is _cfg()."""
+    ov = _llm_overrides()
     return _finish_cfg({
         "provider": provider,
-        "base_url": base_url or (saved["base_url"] if same else "") or b,
-        # The saved chat key may be the operator's: it stays with the saved URL.
-        "api_key": api_key or (saved["api_key"] if same and not base_url
-                               else _saved_key(_llm_overrides(), provider, active=same)),
+        "base_url": base_url or _provider_base_url(ov, provider),
+        "api_key": api_key or _saved_key(ov, provider),
         "timeout": saved["timeout"],
         "allow_insecure_lan": saved.get("allow_insecure_lan", False),
     })

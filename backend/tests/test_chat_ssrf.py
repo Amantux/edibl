@@ -60,7 +60,7 @@ def test_test_connection_refuses_a_link_local_base_url(app, monkeypatch):
         raise AssertionError("client opened for blocked URL")
 
     monkeypatch.setattr(httpx, "Client", spy)
-    _cfg_linklocal(monkeypatch)
+    app.config.update(LLM_PROVIDER="openai", LLM_BASE_URL="http://169.254.169.254")
 
     with app.app_context():
         verdict = assistant.test_connection()

@@ -180,12 +180,13 @@ def test_keyless_local_ollama_from_the_ui(app, auth_client, gid, wire, env):
     assert [hdrs.get("authorization") for _h, hdrs in wire] == [None]
 
 
-def test_a_withheld_key_is_explained(app, auth_client, gid, wire):
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_withheld_key_is_explained(app, auth_client, gid, wire, status):
     """The upgrade case: UI URL + env key used to work. The refusal must say what
     to do, on every surface, and not as a raw upstream error."""
     _env(app)
     _save(auth_client, baseUrl="https://mine.example/v1")
-    wire.status = 401
+    wire.status = status
     hint = "enter a key for this base URL next to it in Settings"
     assert hint in _read(app, gid, "chat")["reply"]
     assert hint in str(_read(app, gid, "stream"))

@@ -85,13 +85,15 @@ jobs:
           else
             [ "$REF" = "refs/heads/master" ] || skip "manual runs must target master"
             sha="$DISPATCH_SHA"
-            git fetch -q --depth=20 origin master
+            # Inspect the exact commit this run will build, not whatever master
+            # is by the time a second fetch runs.
+            git fetch -q --depth=20 origin "$sha"
             # A manual run republishes the current release; it never bumps. So
             # master's tip must BE a release (the bot's bump commit): if it were a
             # human commit, a no-bump build would overwrite the previous
             # version's tag with code that version never contained. An
             # unreleased tip is released by re-running its CI run instead.
-            subject=$(git log -1 --format=%s FETCH_HEAD)
+            subject=$(git log -1 --format=%s "$sha")
             case "$subject" in
               "chore(ha): auto-bump add-on to "*) ;;
               *) skip "master's tip is not a release ($subject); re-run its CI run to release it" ;;
@@ -101,7 +103,7 @@ jobs:
             # non-bump commit. One git process, no pipe: `git log | grep | head`
             # can SIGPIPE git under pipefail.
             tested=$(git log -1 --format=%H --invert-grep \
-                       --grep='^chore(ha): auto-bump ' FETCH_HEAD)
+                       --grep='^chore(ha): auto-bump ' "$sha")
             ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$tested&event=push&status=success" \
                    --jq '.total_count')
             [ "$ok" -gt 0 ] || skip "no successful CI run for $tested"
@@ -155,7 +157,12 @@ jobs:
           current=$(grep -oP '^version:\s*"\K[\d.]+' addon/config.yaml)
 
           if [ "$EVENT" = "workflow_dispatch" ]; then
-            # gate already required HEAD to be the bot's bump commit.
+            # gate required this to be the bot's bump commit; re-assert it on
+            # the commit actually checked out.
+            case "$(git log -1 --format=%s)" in
+              "chore(ha): auto-bump add-on to "*) ;;
+              *) echo "manual run: HEAD is not a release commit" >&2; exit 1 ;;
+            esac
             v="$current"
             echo "Manual run: republishing $v without a bump"
           else
@@ -168,11 +175,19 @@ jobs:
                  addon backend docker-entrypoint.sh .github/workflows/addon.yml; then
               skip "nothing shippable changed since the last release (${last:0:12})"
             fi
-            # Subject only: a squash merge concatenates every commit body, so a
-            # mere mention of the marker in a body must not suppress a bump.
-            if git log -1 --format=%s | grep -qF '[skip bump]'; then
+            # The marker counts only in the commit's title: the subject, or for
+            # a GitHub merge commit ("Merge pull request #N from …") the first
+            # non-empty body line, which is the PR title. Never deeper in the
+            # body: a squash merge concatenates every commit message, so a mere
+            # mention there must not suppress a bump.
+            title=$(git log -1 --format=%s)
+            if git rev-parse -q --verify HEAD^2 >/dev/null; then
+              # awk reads all its input (no early exit), so git cannot SIGPIPE.
+              title="$title $(git log -1 --format=%b | awk 'NF && !n {print; n=1}')"
+            fi
+            if printf '%s\n' "$title" | grep -qF '[skip bump]'; then
               v="$current"
-              echo "Commit subject says [skip bump]; republishing $v"
+              echo "Commit title says [skip bump]; republishing $v"
             else
               v=$(python3 addon/bump-version.py)
               git config user.name "github-actions[bot]"

@@ -1197,6 +1197,9 @@ def _assert_base_url_ok(cfg, base_url=None,
     """
     from .url_guard import llm_url_ok
     url = base_url if base_url is not None else (cfg.get("base_url") or "")
+    # A blank value falls back to the provider's default base URL, so check
+    # that default rather than waving the blank through (from #107).
+    url = url or _DEFAULTS.get(cfg.get("provider") or "", ("", ""))[0]
     ok, err = llm_url_ok(url,
                          allow_insecure_lan=cfg.get("allow_insecure_lan", False))
     if not ok:

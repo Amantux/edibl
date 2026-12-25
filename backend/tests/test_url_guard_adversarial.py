@@ -91,8 +91,9 @@ def test_llm_url_ok_never_allows_link_local(url, opt_in):
     assert err == "base URL host is not allowed"
 
 
+# The unspecified address (0.0.0.0) used to be refused here by the plain-HTTP
+# rule; it is now refused on any scheme — see test_url_guard_ranges.py.
 @pytest.mark.parametrize("url", [
-    "http://0.0.0.0:11434",     # unspecified address — not loopback, not dialable
     "http://8.8.8.8:8080/x",     # plain HTTP to a public host is refused too
 ])
 def test_llm_url_ok_refuses_plain_http_off_the_permitted_networks(url):

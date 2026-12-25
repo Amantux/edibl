@@ -124,8 +124,10 @@ def _query_or_fragment_error(url, label):
 # configured default), an unresolvable host passes (the request itself fails),
 # and every resolved address is judged — one disallowed address refuses the
 # URL. A base URL — one the app appends a path to — may not carry a query
-# string or fragment. Contexts differ in what is never allowed and where PLAIN
-# HTTP may go; HTTPS is otherwise allowed. The rules live in _plain_http_*.
+# string or fragment. The never-allowed addresses (_never_allowed: link-local —
+# the cloud metadata endpoint — unspecified, multicast, reserved) are refused
+# on any scheme in every context; HTTPS is otherwise allowed. Contexts differ
+# in where PLAIN HTTP may go:
 #
 #   llm          plain HTTP: loopback; as an add-on exactly http://supervisor/core;
 #                a private network or 100.64/10 only with the owner opt-in
@@ -160,6 +162,19 @@ _SERVICE_NETWORKS = {
 }
 
 
+def _never_allowed(addr):
+    """Addresses no context may reach, whatever the scheme or opt-in.
+
+    Link-local is the cloud metadata endpoint (169.254.169.254, fe80::).
+    Unspecified (0.0.0.0, ::) connects to the local host on most stacks, and
+    multicast / reserved (224/4, 240/4, 255.255.255.255) are never a real
+    endpoint (from #107). Loopback is excluded from the reserved test because
+    Python files ::1 under the reserved ::/8 block.
+    """
+    return (addr.is_link_local or addr.is_unspecified or addr.is_multicast
+            or (addr.is_reserved and not addr.is_loopback))
+
+
 def validate_url(url, *, context, allow_insecure_lan=False, operator_set=False,
                  is_base=True):
     """Return ``(ok, error)`` for an outbound URL under *context*'s policy.
@@ -183,7 +198,7 @@ def validate_url(url, *, context, allow_insecure_lan=False, operator_set=False,
     if err or addrs is None:
         return err is None, err
     for addr in addrs:
-        if addr.is_link_local or (context != "llm" and addr.is_unspecified):
+        if _never_allowed(addr):
             return False, f"{label} host is not allowed"
     if parsed.scheme == "https":
         return True, None

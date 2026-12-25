@@ -139,6 +139,11 @@ def _base_quantity(s):
     turned into grams. Crossing mass<->volume needs a food, and that belongs to
     whoever is asking about a specific one (`foodIdentity` says which).
     """
+    # The SAME gate `quantity` uses, asked first: `Quantity` reads a kind it
+    # does not recognise as exact, and this must never be the field that puts a
+    # number where `quantity` is null.
+    if not _numeric_kind(s):
+        return None
     from ..services.quantity import Quantity
     q = Quantity(value=s.quantity, unit=s.unit,
                  kind=getattr(s, "quantity_kind", "exact") or "exact")

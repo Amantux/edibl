@@ -181,6 +181,39 @@ def test_an_unmeasured_lot_reports_null_never_zero(auth_client, kind):
     assert row["baseQuantity"] is None
 
 
+def test_a_kind_edibl_does_not_recognise_is_null_in_both_fields(
+        app, auth_client, add_stock):
+    """`quantity` and `baseQuantity` must agree about whether there is a number.
+    `quantity` is null for any kind that is not exact/estimated/approximate;
+    the value object behind the base amount reads an unrecognised kind as
+    exact, so without the shared gate this lot served `null` and `500 g`."""
+    add_stock("Oats", 500, unit="g")
+    with app.app_context():
+        from app.models import StockLot
+        lot = StockLot.query.one()
+        lot.quantity_kind = "roughly"
+        db.session.commit()
+
+    row = _row(auth_client, "Oats")
+
+    assert row["quantity"] is None
+    assert row["baseQuantity"] is None
+
+
+def test_a_fluid_ounce_lot_has_no_base_amount_today(auth_client, add_stock):
+    """A known gap, pinned so it cannot change unnoticed. Intake stores every
+    fluid-ounce spelling as "fl oz", and the quantity table registers "floz"
+    and "fl_oz" but not that one — so it is an unregistered unit and gets the
+    honest answer for one: null, compared unit-for-unit. When the table learns
+    the spelling this becomes 29.57 ml per fl oz and this test should say so."""
+    add_stock("Vanilla", 4, unit="floz")
+
+    row = _row(auth_client, "Vanilla")
+
+    assert (row["quantity"], row["unit"]) == (4, "fl oz")
+    assert row["baseQuantity"] is None
+
+
 def test_an_estimated_amount_is_still_a_number(auth_client):
     """`quantityKind` already says how sure Edibl is; the base amount does not
     hide an estimate, it normalises it. The kind travels beside it."""

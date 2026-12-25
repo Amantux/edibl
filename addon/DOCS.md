@@ -26,7 +26,7 @@ Data is stored in the add-on's persistent `/data` (survives updates).
 | `llm_provider` | `ollama` / `openai` / `anthropic` / `homeassistant` — **required** for the chat assistant. |
 | `llm_base_url` | e.g. `http://homeassistant.local:11434` for the HA **Ollama** add-on. |
 | `llm_allow_insecure_lan` | **Off by default.** Owner opt-in to accept a plain-HTTP `llm_base_url` on loopback and the private LAN (10/8, 172.16/12, 192.168/16) — e.g. a local Ollama without a certificate. Prompts and API keys then travel unencrypted; link-local/cloud-metadata (169.254.x.x) stays blocked. |
-| `llm_api_key` | Only for `openai` / `anthropic`. |
+| `llm_api_key` | Only for `openai` / `anthropic`. Sent only to `llm_base_url` (or the default of `llm_provider` when that is blank); a provider or base URL chosen in the UI needs its own key, entered next to it. |
 | `llm_model` | `llama3.1`, `gpt-4o-mini`, `claude-opus-4-8`, … |
 | `llm_agent_id` | Only for `homeassistant`: which HA conversation agent to use (e.g. `conversation.ollama`). Blank = HA's default. |
 | `barcode_lookup` | Identify an unknown scanned product barcode (1D UPC/EAN) online — Open Food Facts → product DB → Ollama web-search — to prefill a new item. 2D QR codes aren't treated as product barcodes. Blank/off = no online lookup. |

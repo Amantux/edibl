@@ -50,7 +50,7 @@ from ..services.inventory import (
     thaw_lot,
 )
 from .sanitize import safe_upstream_detail
-from .url_guard import HA_CORE_URL
+from .url_guard import HA_CORE_URL, same_base_url
 
 _LOGGER = logging.getLogger("edibl.assistant")
 
@@ -1100,22 +1100,57 @@ _DEFAULTS = {
     "anthropic": ("https://api.anthropic.com", "claude-opus-4-8"),
     # Reuse Home Assistant's own configured conversation agent via the Supervisor
     # API (no separate LLM config). Requires homeassistant_api on the add-on.
-    # Fixed: see _use_ha_core.
+    # Fixed: see _finish_cfg.
     "homeassistant": (HA_CORE_URL, ""),
 }
 
 
-def _use_ha_core(cfg):
-    """The Home Assistant provider always talks to HA_CORE_URL.
+class OperatorKeyWithheld(ValueError):
+    """The endpoint refused us because the operator's key was not sent to it."""
 
-    Its credential is the add-on's Supervisor token (or a key the owner saved
-    for it), so a custom base URL would hand that token to whatever URL a
-    household owner typed — including another Supervisor API path or the
-    internet. Any stored / env / per-run base URL is ignored for this provider;
-    the settings endpoints refuse one at save time. Returns cfg.
+
+_KEY_WITHHELD = (
+    "the endpoint refused the request. The key in the server's configuration is "
+    "only sent to the base URL configured with it; enter a key for this base URL "
+    "next to it in Settings")
+
+
+def _operator_base_url(c):
+    """Where the operator's LLM_API_KEY belongs: the configured base URL, or the
+    configured provider's built-in default when none is set ("" = nowhere)."""
+    provider = c.get("LLM_PROVIDER") or ""
+    if provider == "homeassistant":
+        return HA_CORE_URL
+    return c.get("LLM_BASE_URL") or _DEFAULTS.get(provider, ("", ""))[0]
+
+
+def _finish_cfg(cfg):
+    """Last step of every LLM config: attach an OPERATOR credential, or don't.
+
+    Callers put only a household-saved or per-request key in ``api_key``. The
+    base URL may be one any household owner typed — with open registration, any
+    registrant — so the operator's secrets are added here, by destination:
+
+    - LLM_API_KEY only when the final base URL is the operator's own;
+    - the add-on's Supervisor token only for the Home Assistant provider, whose
+      base URL is always HA_CORE_URL (a stored / env / per-run one is ignored;
+      the settings endpoints refuse one at save time).
+
+    ``env_key_withheld`` records that a key exists but was not sent, so a 401/403
+    can say what to do about it (_llm_client). Returns cfg.
     """
-    if cfg.get("provider") == "homeassistant":
+    c = current_app.config
+    if cfg["provider"] == "homeassistant":
         cfg["base_url"] = HA_CORE_URL
+    cfg["env_key_withheld"] = False
+    env_key = c.get("LLM_API_KEY") or ""
+    if cfg["provider"] and not cfg["api_key"]:
+        if env_key and same_base_url(cfg["base_url"], _operator_base_url(c)):
+            cfg["base_url"], cfg["api_key"] = _operator_base_url(c), env_key
+        elif cfg["provider"] == "homeassistant":
+            cfg["api_key"] = os.environ.get("SUPERVISOR_TOKEN", "")
+        else:
+            cfg["env_key_withheld"] = bool(env_key)
     return cfg
 
 
@@ -1135,28 +1170,13 @@ def _llm_overrides(gid=None):
     return get_llm_overrides(gid)
 
 
-def _active_key(ov, c, provider):
-    """API key for the ACTIVE chat provider: its per-provider UI key, else the legacy
-    single UI key (back-compat with the pre-per-provider storage), else the env key."""
+def _saved_key(ov, provider, active):
+    """The household's own key for a provider: its per-provider key, else — only
+    for the ACTIVE chat provider — the legacy single UI key. Never another
+    vendor's key. Operator credentials are added by _finish_cfg."""
     if not provider:
         return ""
-    return (ov.get(f"{provider}_api_key")
-            or ov.get("llm_api_key")
-            or c.get("LLM_API_KEY") or "")
-
-
-def _job_key(ov, c, provider):
-    """API key for a provider a background job switched TO (not the chat provider):
-    only that provider's own stored key, or the env key when it is the env-configured
-    provider, or the Supervisor token for Home Assistant. Never the legacy single key
-    or the chat provider's key — no cross-vendor leak."""
-    if provider == "homeassistant":
-        return os.environ.get("SUPERVISOR_TOKEN", "")
-    if ov.get(f"{provider}_api_key"):
-        return ov[f"{provider}_api_key"]
-    if provider and provider == (c.get("LLM_PROVIDER") or ""):
-        return c.get("LLM_API_KEY") or ""
-    return ""
+    return ov.get(f"{provider}_api_key") or (active and ov.get("llm_api_key")) or ""
 
 
 def _assert_base_url_ok(cfg, base_url=None,
@@ -1216,7 +1236,7 @@ def _meter(cfg, purpose, prompt_tokens, completion_tokens):
                         exc_info=True)
 
 
-def _llm_client(timeout, base_url, allow_insecure_lan=False):
+def _llm_client(timeout, cfg):
     """httpx client for the LLM endpoints, under the consolidated redirect policy.
 
     Redirects are followed (a provider may answer with a 3xx to another path or
@@ -1230,11 +1250,17 @@ def _llm_client(timeout, base_url, allow_insecure_lan=False):
 
     from .url_guard import llm_hop_hook
 
+    def _explain_withheld_key(response):
+        if cfg.get("env_key_withheld") and response.status_code in (401, 403):
+            raise OperatorKeyWithheld(_KEY_WITHHELD)
+
     return httpx.Client(
         timeout=timeout,
         follow_redirects=True,
-        event_hooks={"request": [llm_hop_hook(base_url,
-                                              allow_insecure_lan=allow_insecure_lan)]},
+        event_hooks={"request": [llm_hop_hook(
+                         cfg["base_url"],
+                         allow_insecure_lan=cfg.get("allow_insecure_lan", False))],
+                     "response": [_explain_withheld_key]},
     )
 
 
@@ -1252,14 +1278,10 @@ def _cfg(gid=None):
     ov = _llm_overrides(gid)
     provider = ov.get("llm_provider") or c.get("LLM_PROVIDER") or ""
     base, model = _DEFAULTS.get(provider, ("", ""))
-    api_key = _active_key(ov, c, provider)
-    if provider == "homeassistant" and not api_key:
-        # Add-ons receive a Supervisor token in the environment.
-        api_key = os.environ.get("SUPERVISOR_TOKEN", "")
-    return _use_ha_core({
+    return _finish_cfg({
         "provider": provider,
         "base_url": ov.get("llm_base_url") or c.get("LLM_BASE_URL") or base,
-        "api_key": api_key,
+        "api_key": _saved_key(ov, provider, active=True),
         "model": ov.get("llm_model") or c.get("LLM_MODEL") or model,
         "agent_id": ov.get("llm_agent_id") or c.get("LLM_AGENT_ID") or "",
         "timeout": c.get("LLM_TIMEOUT", 60),
@@ -1302,9 +1324,6 @@ def job_cfg(gid, kind, opts=None):
         d_base, d_model = _DEFAULTS.get(provider, ("", ""))
         cfg["provider"] = provider
         cfg["base_url"] = d_base
-        # That provider's OWN stored key (per-provider storage) — never the chat
-        # provider's key. Home Assistant uses the Supervisor token.
-        cfg["api_key"] = _job_key(_llm_overrides(gid), current_app.config, provider)
         cfg["model"] = d_model
     if model:
         cfg["model"] = model
@@ -1318,9 +1337,15 @@ def job_cfg(gid, kind, opts=None):
         _assert_base_url_ok(cfg, base_url=base_url,
                             refused="the async AI server URL is not allowed")
         cfg["base_url"] = base_url
+    # Its own key; else, for a different provider or server than chat's, the
+    # household's key for that provider — not the chat cfg's, which may be another
+    # vendor's or the operator's and must not follow a different base URL.
+    same = cfg["provider"] == base["provider"]
     if api_key:
         cfg["api_key"] = api_key
-    return _use_ha_core(cfg)
+    elif not same or cfg["base_url"] != base["base_url"]:
+        cfg["api_key"] = _saved_key(_llm_overrides(gid), cfg["provider"], active=same)
+    return _finish_cfg(cfg)
 
 
 def _ollama_headers(cfg):
@@ -1380,8 +1405,10 @@ def settings_public(gid=None):
     def _key_saved(p):
         # Per-provider key status, so the UI shows the right saved-key state as you
         # switch the provider dropdown (mirrors how the key resolves at run time).
-        c = current_app.config
-        return bool(_active_key(ov, c, p) if p == cfg["provider"] else _job_key(ov, c, p))
+        if p == cfg["provider"]:
+            return bool(cfg["api_key"])
+        return bool(_finish_cfg({"provider": p, "base_url": _DEFAULTS[p][0],
+                                 "api_key": _saved_key(ov, p, active=False)})["api_key"])
     return {
         "provider": cfg["provider"] or "",
         "baseUrl": ov.get("llm_base_url", ""),
@@ -1458,8 +1485,7 @@ def _fetch_models(cfg):
     # opt-in; link-local — the cloud metadata endpoint — is always refused.
     _assert_base_url_ok(cfg)
 
-    with _llm_client(min(cfg["timeout"], 15), cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(min(cfg["timeout"], 15), cfg) as client:
         if p == "ollama":
             r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
             r.raise_for_status()
@@ -1488,11 +1514,12 @@ def _resolve_llm_cfg(provider, base_url, api_key, saved):
     same = provider == saved["provider"]
     # For a provider that isn't the active chat one, use ITS own stored key
     # (per-provider storage), so listing models for a background-task provider works.
-    return _use_ha_core({
+    return _finish_cfg({
         "provider": provider,
         "base_url": base_url or (saved["base_url"] if same else "") or b,
-        "api_key": api_key or (saved["api_key"] if same
-                               else _job_key(_llm_overrides(), current_app.config, provider)),
+        # The saved chat key may be the operator's: it stays with the saved URL.
+        "api_key": api_key or (saved["api_key"] if same and not base_url
+                               else _saved_key(_llm_overrides(), provider, active=same)),
         "timeout": saved["timeout"],
         "allow_insecure_lan": saved.get("allow_insecure_lan", False),
     })
@@ -1721,8 +1748,7 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
     total_p = total_c = 0
 
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg["timeout"], cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools(), "stream": True}
@@ -1766,8 +1792,7 @@ def _complete(cfg, system, user, purpose):
     no usage (homeassistant → 0 tokens, never dropped)."""
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
     provider = cfg["provider"]
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg["timeout"], cfg) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1914,8 +1939,7 @@ def _complete_vision(cfg, system, user, image_b64, media_type, purpose):
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
 
     provider = cfg["provider"]
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg["timeout"], cfg) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -2159,8 +2183,7 @@ def _loop_openai_style(gid, user_messages, cfg, actions, purpose="chat"):
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
     total_p = total_c = 0
 
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg["timeout"], cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools()}
@@ -2210,8 +2233,7 @@ def _loop_anthropic(gid, user_messages, cfg, actions, purpose="chat"):
     url = cfg["base_url"] + "/v1/messages"
     total_p = total_c = 0
 
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg["timeout"], cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "max_tokens": 1024,
                     "system": _system_prompt(), "tools": _anthropic_tools(),

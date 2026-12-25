@@ -80,7 +80,7 @@ docker compose run --rm app python3 -m app.config_check
 | `EDIBL_LLM_PROVIDER` | enum/int | `_(empty)_` | no | `llm_provider` | Which LLM backend the assistant uses. Blank = rules only. |
 | `EDIBL_LLM_BASE_URL` | string | `_(empty)_` | no | `llm_base_url` | Base URL of the LLM server (local Ollama, an OpenAI-compatible gateway, or blank for the provider default). |
 | `EDIBL_LLM_ALLOW_INSECURE_LAN` | boolean | `false` | no | `llm_allow_insecure_lan` | Owner opt-in: allow a plain-HTTP LLM base URL on the private LAN (10/8, 172.16/12, 192.168/16). Off by default — HTTPS is required for non-loopback hosts, and link-local (cloud metadata) is always refused. |
-| `EDIBL_LLM_API_KEY` | string | `_(empty)_` | **yes** | `llm_api_key` | API key for the configured LLM provider. Supports `EDIBL_LLM_API_KEY_FILE`. |
+| `EDIBL_LLM_API_KEY` | string | `_(empty)_` | **yes** | `llm_api_key` | API key for the configured LLM provider. Only sent to EDIBL_LLM_BASE_URL, or that provider's default when blank; a base URL set in the UI needs its own key. Supports `EDIBL_LLM_API_KEY_FILE`. |
 | `EDIBL_LLM_MODEL` | string | `_(empty)_` | no | `llm_model` | Model name for the configured LLM provider. |
 | `EDIBL_LLM_AGENT_ID` | string | `_(empty)_` | no | `llm_agent_id` | Only for the `homeassistant` provider: which HA conversation agent to target (e.g. conversation.ollama). Blank = HA's default agent. |
 | `EDIBL_LLM_TIMEOUT` | enum/int | `60` | no | — | Per-request timeout for LLM provider calls, in seconds. |
@@ -101,7 +101,7 @@ docker compose run --rm app python3 -m app.config_check
 | Variable | Type | Default | Secret | HA option | Notes |
 |---|---|---|---|---|---|
 | `EDIBL_MYMEAL_URL` | string | `_(empty)_` | no | — | Base URL of a companion myMeal instance. Blank disables the integration. Also settable in the UI, which is remembered. |
-| `EDIBL_MYMEAL_TOKEN` | string | `_(empty)_` | **yes** | — | API token Edibl presents to myMeal. Supports `EDIBL_MYMEAL_TOKEN_FILE`. |
+| `EDIBL_MYMEAL_TOKEN` | string | `_(empty)_` | **yes** | — | API token Edibl presents to myMeal. Only sent to EDIBL_MYMEAL_URL; a URL set in the UI needs its own token. Supports `EDIBL_MYMEAL_TOKEN_FILE`. |
 | `EDIBL_HOMEHOARD_URL` | string | `_(empty)_` | no | — | Base URL of a companion HomeHoard instance. Blank disables it. |
 | `EDIBL_HOMEHOARD_TOKEN` | string | `_(empty)_` | **yes** | — | API token Edibl presents to HomeHoard. Supports `EDIBL_HOMEHOARD_TOKEN_FILE`. |
 

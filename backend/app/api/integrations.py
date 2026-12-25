@@ -233,8 +233,9 @@ def set_mymeal_settings():
         # UX than a silent later failure.
         from ..services.url_guard import sibling_url_ok
 
-        # Saved from the UI = a household override, never operator-set.
-        ok, err = sibling_url_ok(url, operator_set=False)
+        # Saved from the UI = a household override, not operator-set — unless it
+        # names the operator's own URL (the form is prefilled with it).
+        ok, err = sibling_url_ok(url, operator_set=integ.is_operator_mymeal_url(url))
         if not ok:
             return jsonify({"error": err or "URL is not allowed"}), 422
         kwargs["url"] = url

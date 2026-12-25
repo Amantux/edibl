@@ -35,7 +35,7 @@ _HA_BASE_URL_ERROR = ("The Home Assistant provider always uses the built-in "
 def _ha_custom_base_url(provider, base_url):
     """True for a base URL other than the built-in one on the Home Assistant
     provider — it would receive the Supervisor token. Ignored at the point of
-    use as well (assistant._use_ha_core); refused here so the owner sees why."""
+    use as well (assistant._finish_cfg); refused here so the owner sees why."""
     base_url = (base_url or "").strip()
     return (provider == "homeassistant" and bool(base_url)
             and base_url.rstrip("/") != HA_CORE_URL)

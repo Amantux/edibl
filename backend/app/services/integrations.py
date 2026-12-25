@@ -35,17 +35,21 @@ def _url_refusal(base_url, operator_set=False):
     return None if ok else (err or "connected-app URL is not allowed")
 
 
-def _curated_error(exc):
+def _curated_error(exc, denied_hint=None):
     """What a sibling failure may tell the caller: the status class at most —
     never the upstream body, the exception text or the target URL (that turns
-    the integration into a port/status oracle for whoever set the URL)."""
+    the integration into a port/status oracle for whoever set the URL).
+    *denied_hint* replaces it when the app refused us for want of a credential
+    we deliberately did not send (_mymeal_conn)."""
     import httpx
     if isinstance(exc, httpx.HTTPStatusError):
+        if denied_hint and exc.response.status_code in (401, 403):
+            return denied_hint
         return f"connected app answered with an HTTP {exc.response.status_code // 100}xx error"
     return "connected app is unreachable"
 
 
-def _get(base_url, token, path, params=None, operator_set=False):
+def _get(base_url, token, path, params=None, operator_set=False, denied_hint=None):
     if not base_url:
         return {"configured": False, "reachable": False}
     refusal = _url_refusal(base_url, operator_set)
@@ -59,10 +63,11 @@ def _get(base_url, token, path, params=None, operator_set=False):
     except Exception as e:  # noqa: BLE001 - bounded, best-effort
         _LOGGER.warning("integration GET %s%s failed: %s", base_url, path, e)
         return {"configured": True, "reachable": False,
-                "error": _curated_error(e)}
+                "error": _curated_error(e, denied_hint)}
 
 
-def _write(method, base_url, token, path, payload=None, operator_set=False):
+def _write(method, base_url, token, path, payload=None, operator_set=False,
+           denied_hint=None):
     """POST/PUT/DELETE to a sibling. Same {configured, reachable, data} envelope
     as `_get`; DELETE (204, no body) yields data=None."""
     if not base_url:
@@ -79,7 +84,7 @@ def _write(method, base_url, token, path, payload=None, operator_set=False):
     except Exception as e:  # noqa: BLE001 - bounded, best-effort
         _LOGGER.warning("integration %s %s%s failed: %s", method, base_url, path, e)
         return {"configured": True, "reachable": False,
-                "error": _curated_error(e)}
+                "error": _curated_error(e, denied_hint)}
 
 
 def _mymeal_overrides():
@@ -91,41 +96,60 @@ def _mymeal_overrides():
         return {}
 
 
+_MYMEAL_TOKEN_WITHHELD = (
+    "myMeal refused the request: the token in the server's configuration is only "
+    "sent to the myMeal URL configured with it. Enter a token for this URL next "
+    "to it in Settings.")
+
+
+def is_operator_mymeal_url(url):
+    """True when *url* is the one the operator configured (EDIBL_MYMEAL_URL)."""
+    from .url_guard import same_base_url
+    return same_base_url(url, current_app.config["MYMEAL_URL"])
+
+
 def _mymeal_conn():
-    """(url, token, operator_set): the effective myMeal connection and whether
-    its URL came from the operator (env) rather than a household's UI override
-    — the sibling guard needs to know which (url_guard.sibling_url_ok)."""
+    """(url, token, call_kwargs): the effective myMeal connection.
+
+    The operator's token (EDIBL_MYMEAL_TOKEN) goes only to the operator's URL. A
+    household owner may point the UI override anywhere — with open registration
+    that is anyone who signs up — so an overridden URL gets only the token saved
+    with it. An override naming the operator's own URL counts as the operator's.
+    """
     cfg = current_app.config
     ov = _mymeal_overrides()
-    return (ov.get("mymeal_url") or cfg["MYMEAL_URL"],
-            ov.get("mymeal_token") or cfg["MYMEAL_TOKEN"],
-            not ov.get("mymeal_url"))
+    ui_url, env_token = ov.get("mymeal_url"), cfg["MYMEAL_TOKEN"]
+    operator_set = not ui_url or is_operator_mymeal_url(ui_url)
+    token = ov.get("mymeal_token") or (env_token if operator_set else "")
+    return (cfg["MYMEAL_URL"] if operator_set else ui_url, token,
+            {"operator_set": operator_set,
+             "denied_hint": _MYMEAL_TOKEN_WITHHELD if env_token and not token else None})
 
 
 def mymeal_cfg():
     """Effective myMeal connection: UI-set (persisted) > add-on/env."""
-    url, token, _operator_set = _mymeal_conn()
+    url, token, _kw = _mymeal_conn()
     return url, token
 
 
 def mymeal_get(path, params=None):
-    url, token, operator_set = _mymeal_conn()
-    return _get(url, token, path, params, operator_set=operator_set)
+    url, token, kw = _mymeal_conn()
+    return _get(url, token, path, params, **kw)
 
 
 def mymeal_post(path, payload=None):
-    url, token, operator_set = _mymeal_conn()
-    return _write("POST", url, token, path, payload, operator_set=operator_set)
+    url, token, kw = _mymeal_conn()
+    return _write("POST", url, token, path, payload, **kw)
 
 
 def mymeal_put(path, payload=None):
-    url, token, operator_set = _mymeal_conn()
-    return _write("PUT", url, token, path, payload, operator_set=operator_set)
+    url, token, kw = _mymeal_conn()
+    return _write("PUT", url, token, path, payload, **kw)
 
 
 def mymeal_delete(path):
-    url, token, operator_set = _mymeal_conn()
-    return _write("DELETE", url, token, path, operator_set=operator_set)
+    url, token, kw = _mymeal_conn()
+    return _write("DELETE", url, token, path, **kw)
 
 
 def mymeal_suggest():

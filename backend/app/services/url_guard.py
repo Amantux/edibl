@@ -255,6 +255,29 @@ def same_origin(url_a, url_b) -> bool:
     return _origin(url_a) == _origin(url_b)
 
 
+def same_base_url(url_a, url_b) -> bool:
+    """True when two base URLs name the same destination: equal as written, or
+    equal after normalising case, default port and trailing slashes. Anything
+    ambiguous (userinfo, query, fragment, unparseable) only matches as written."""
+    a, b = str(url_a or "").strip(), str(url_b or "").strip()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+
+    def _norm(url):
+        p = urlsplit(url)
+        if not p.hostname or "@" in p.netloc or "?" in url or "#" in url:
+            return None
+        return (*_origin(url), p.path.rstrip("/"))
+
+    try:
+        norm = _norm(a)
+        return norm is not None and norm == _norm(b)
+    except ValueError:
+        return False
+
+
 def is_credential_header(name) -> bool:
     """True for Authorization / Cookie / Proxy-Authorization / X-Api-Key-style headers."""
     key = (name or "").lower()

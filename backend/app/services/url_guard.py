@@ -31,6 +31,39 @@ _PRIVATE_LAN = (
 _LOGGER = logging.getLogger(__name__)
 
 
+def _parse_and_resolve(url, label):
+    """Shared front half of every URL check: (error, parsed, host, addrs).
+
+    ``error`` is set for a URL that must be refused outright (bad scheme, no
+    host). ``addrs`` is None when there is nothing to check — a blank URL (falls
+    back to the configured default) or an unresolvable host (the real request
+    fails later rather than a validation 500) — and otherwise the resolved
+    addresses, with IPv4-mapped IPv6 unwrapped to the IPv4 it connects to.
+    """
+    if not url:
+        return None, None, None, None
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return f"{label} must be http or https", parsed, None, None
+    host = parsed.hostname
+    if not host:
+        return f"{label} has no host", parsed, None, None
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (OSError, UnicodeError):
+        # Unresolvable / malformed host: let the real request fail rather than 500.
+        return None, parsed, host, None
+    addrs = []
+    for info in infos:
+        addr = ipaddress.ip_address(info[4][0])
+        # An IPv4-mapped IPv6 address (::ffff:169.254.169.254) connects to the real
+        # IPv4 on a dual-stack host, so test the mapped v4, not the v6 wrapper.
+        if addr.version == 6 and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        addrs.append(addr)
+    return None, parsed, host, addrs
+
+
 def llm_url_ok(url, allow_insecure_lan=False):
     """Return (ok, error). Blank URL → ok (falls back to the configured default).
 
@@ -44,27 +77,9 @@ def llm_url_ok(url, allow_insecure_lan=False):
     everything and is never relaxed, opt-in or not. A plain-HTTP refusal names
     the opt-in, so the save-time 422 tells the owner what to flip.
     """
-    if not url:
-        return True, None
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        return False, "base URL must be http or https"
-    host = parsed.hostname
-    if not host:
-        return False, "base URL has no host"
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except (OSError, UnicodeError):
-        # Unresolvable / malformed host: let the real request fail rather than 500.
-        return True, None
-    addrs = []
-    for info in infos:
-        addr = ipaddress.ip_address(info[4][0])
-        # An IPv4-mapped IPv6 address (::ffff:169.254.169.254) connects to the real
-        # IPv4 on a dual-stack host, so test the mapped v4, not the v6 wrapper.
-        if addr.version == 6 and addr.ipv4_mapped is not None:
-            addr = addr.ipv4_mapped
-        addrs.append(addr)
+    err, parsed, host, addrs = _parse_and_resolve(url, "base URL")
+    if err or addrs is None:
+        return err is None, err
     # Link-local first, never relaxed: cloud-metadata services answer on this
     # range, and no owner opt-in may reach it.
     for addr in addrs:

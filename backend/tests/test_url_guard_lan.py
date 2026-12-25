@@ -246,7 +246,8 @@ def test_completion_on_plain_http_lan_logs_the_host_once(monkeypatch, caplog):
 
 
 @pytest.mark.parametrize("ips", [["192.168.1.10", "93.184.216.34"],
-                                 ["fd12::7", "2606:4700::1111"]])
+                                 ["fd12::7", "2606:4700::1111"],
+                                 ["127.0.0.1", "93.184.216.34"]])
 def test_a_name_mixing_lan_and_public_is_refused_without_suggesting_the_opt_in(
         monkeypatch, ips):
     """Enabling the opt-in would not admit a name with a public address, so the

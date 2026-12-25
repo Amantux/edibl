@@ -27,7 +27,9 @@ _DNS = {"public-llm": ["93.184.216.34"], "other-public": ["93.184.216.35"],
         "mixed-public": ["93.184.216.34", "192.168.1.5"],
         "mixed-public6": ["2606:4700::1111", "fd12::5"],
         "public-and-lan": ["93.184.216.36", "192.168.1.9"],
-        "public-and-loop": ["93.184.216.37", "127.0.0.1"]}
+        "public-and-loop": ["93.184.216.37", "127.0.0.1"],
+        "lan-and-loop": ["192.168.1.6", "127.0.0.1"],
+        "lan-and-supervisor": ["192.168.1.6", "172.30.32.2"]}
 
 
 @pytest.fixture(autouse=True)
@@ -142,7 +144,9 @@ def test_an_unresolvable_base_url_is_treated_as_public(monkeypatch):
 @pytest.mark.parametrize("base", ["https://mixed-public/v1", "https://mixed-public6/v1"])
 @pytest.mark.parametrize("target", ["https://lan-llm/x", "http://lan-llm:11434/x",
                                     "https://public-and-lan/x", "https://[fd12::9]/x",
-                                    "https://public-and-loop/x"])
+                                    "https://public-and-loop/x",
+                                    # CGNAT is neither global nor RFC1918-private
+                                    "https://100.100.1.2/x", "http://100.100.1.2:11434/x"])
 def test_a_base_with_any_global_address_may_not_redirect_inward(monkeypatch, base,
                                                                  target):
     cfg, hops = _run(monkeypatch, base, [(307, target)], opt_in=True)
@@ -154,7 +158,9 @@ def test_a_base_with_any_global_address_may_not_redirect_inward(monkeypatch, bas
 
 @pytest.mark.parametrize("target", ["http://127.0.0.1:8123/api/states",
                                     "http://[::1]:8123/", "http://supervisor/core/api",
-                                    "http://172.30.32.1:8123/", "http://local-ollama:11434/"])
+                                    "http://172.30.32.1:8123/", "http://local-ollama:11434/",
+                                    # one host-local address among LAN ones is enough
+                                    "http://lan-and-loop:11434/", "http://lan-and-supervisor/"])
 def test_a_lan_base_may_not_redirect_onto_this_machine(monkeypatch, target):
     monkeypatch.setenv("SUPERVISOR_TOKEN", "example-supervisor-token")
     cfg, hops = _run(monkeypatch, "http://lan-llm:11434", [(307, target)], opt_in=True)
@@ -190,6 +196,28 @@ def test_the_supervisor_may_not_redirect_to_loopback(monkeypatch):
 def test_credentials_are_dropped_on_a_scheme_change_to_the_same_host(monkeypatch):
     cfg, hops = _run(monkeypatch, "http://lan-llm:11434",
                      [(301, "https://lan-llm:11434/api/chat")], opt_in=True)
+    assert assistant._complete(cfg, "s", "u", purpose="chat") == "ok"
+    assert hops[0][1].get("authorization") == "Bearer tok"
+    assert "authorization" not in hops[1][1]
+
+
+def test_an_unresolvable_base_may_not_redirect_to_the_lan(monkeypatch):
+    """Unresolvable base = public: the inward rule applies, not only the
+    loopback / HA-network rule."""
+    cfg, hops = _run(monkeypatch, "https://llm.invalid/v1",
+                     [(307, "https://lan-llm/api/chat")], opt_in=True)
+    with pytest.raises(GuardRejected) as ei:
+        assistant._complete(cfg, "s", "u", purpose="chat")
+    assert "may not redirect to a private" in str(ei.value)
+    assert len(hops) == 1
+
+
+def test_credentials_are_dropped_on_an_http_to_https_upgrade(monkeypatch):
+    """httpx itself keeps Authorization on an http->https upgrade to the same
+    host on default ports; the guard's origin includes the scheme, so it drops
+    every credential header there too."""
+    cfg, hops = _run(monkeypatch, "http://lan-llm",
+                     [(301, "https://lan-llm/api/chat")], opt_in=True)
     assert assistant._complete(cfg, "s", "u", purpose="chat") == "ok"
     assert hops[0][1].get("authorization") == "Bearer tok"
     assert "authorization" not in hops[1][1]

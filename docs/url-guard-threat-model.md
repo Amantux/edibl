@@ -35,6 +35,12 @@ effect came from**, not only by what it is.
    `homeassistant` provider ignores any stored, env or per-run base URL at use, and a custom
    one is refused at save (422). The guard trusts that exact URL over plain HTTP only when
    `SUPERVISOR_TOKEN` is set; there is **no** address-range allowance for the LLM guard.
+   Dot segments are refused in it, and this provider follows no redirects.
+   **Operator-credential rule.** The same holds for `EDIBL_LLM_API_KEY` and
+   `EDIBL_MYMEAL_TOKEN`: an operator credential goes only to the URL the operator
+   configured (for the LLM, the configured provider's default when no URL is set). A UI or
+   per-request URL gets only a UI-saved or per-request credential
+   (`assistant._finish_cfg`, `integrations._mymeal_conn`).
 2. **No query/fragment in a base URL.** The app appends a path to the LLM base URL, the
    connected-app URL and the MCP API base; a `?`/`#` would swallow it, so both are refused at
    save and at use. A redirect *target* may carry a query string.
@@ -54,7 +60,8 @@ effect came from**, not only by what it is.
    add-on; private networks + `100.64/10` with `LLM_ALLOW_INSECURE_LAN`), `sibling` (rule 3),
    `provisioner` / `barcode` (loopback or a private network), `mcp` (loopback, a private
    network or `100.64/10`). "Private network" means RFC1918 **or** `fc00::/7` everywhere.
-6. **Redirect rule (LLM client).** Every hop is re-checked against the base URL's policy and
+6. **Redirect rule (LLM client).** The initial request gets the base URL's own verdict;
+   every hop is re-checked against the base URL's policy and
    credentials are stripped on any origin change (scheme, host or port); at most 5 hops. On
    top: if the base URL has **any** global address, a hop to a different host must resolve
    only to global addresses; and a hop may never land on loopback or the Home Assistant
@@ -63,7 +70,8 @@ effect came from**, not only by what it is.
    provisioner uses an opener that refuses every 3xx (urllib's default re-sent the token).
 7. **Errors.** A refusal is `GuardRejected` (code `ssrf_blocked`) with a curated reason; a
    connect failure to an allowed LLM endpoint is `EndpointUnreachable` (`connect_failed`),
-   never labelled a refusal. AI jobs translate a refusal to `JobError` carrying the reason.
+   never labelled a refusal. AI jobs translate a refusal, up front or mid-job, to `JobError`
+   carrying the reason.
    The LAN opt-in is suggested only when enabling it would change the verdict.
 
 ### Still not shipped

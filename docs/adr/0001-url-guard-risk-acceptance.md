@@ -15,6 +15,8 @@ nothing below may be read as an accepted residual before that approval is record
 >   operator's network position or credentials.
 > - **Supervisor-token rule:** `SUPERVISOR_TOKEN` is sent only to exactly
 >   `http://supervisor/core`; the Home Assistant provider ignores any other base URL.
+> - **Operator-credential rule:** an env / add-on credential goes only to the URL configured
+>   with it (or that provider's default); any other URL needs its own credential.
 > - **Provenance rule:** a connected-app URL from a UI override may use plain HTTP only to
 >   loopback or (as an add-on) the add-on container range `172.30.33.0/24`; other private
 >   addresses need the URL to be operator-set (env). Sibling errors are curated.

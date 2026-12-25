@@ -109,6 +109,10 @@ def _existing_sqlite_has_data() -> bool:
 
 
 def _provision(url: str, token: str):
+    from .services.url_guard import assert_url_ok
+    # The candidate URLs come from Supervisor discovery / the add-on list and
+    # carry the provisioning token: same policy module as every outbound URL.
+    assert_url_ok(url, context="provisioner")
     payload = json.dumps({"app": APP_NAME}).encode()
     req = urllib.request.Request(
         url, data=payload, method="POST",

@@ -1,10 +1,12 @@
 """SSRF guard for every operator- or owner-supplied outbound URL.
 
-The LLM base URL and the connected-app (myMeal / HomeHoard) URL arrive from
-places that bypass a save-time check (env, add-on options, per-run job options),
+The LLM base URL, the connected-app (myMeal / HomeHoard) URL, the Postgres
+provisioning URL, the barcode product-DB URL and the MCP sidecar's API base all
+arrive from places that bypass a save-time check (env, add-on options, per-run
+job options, Supervisor discovery),
 so this module is the single implementation every save path and point of use
 calls: validate_url decides, per call-site context (the table above it), and
-llm_url_ok / llm_target_ok / sibling_url_ok are thin wrappers.
+llm_url_ok / llm_target_ok / sibling_url_ok / assert_url_ok are thin wrappers.
 """
 from __future__ import annotations
 
@@ -119,10 +121,35 @@ def _query_or_fragment_error(url, label):
 # string or fragment. Contexts differ in what is never allowed and where PLAIN
 # HTTP may go; HTTPS is otherwise allowed. The rules live in _plain_http_*.
 #
+#   llm          plain HTTP: loopback; as an add-on exactly http://supervisor/core;
+#                the private LAN only with the owner opt-in. Key + prompts.
+#   sibling      plain HTTP: loopback; as an add-on the add-on container range;
+#                other private networks only when operator-set. Bearer token +
+#                read-back to the household.
+#   provisioner  plain HTTP: loopback or a private network. Code-chosen
+#                candidates (Supervisor discovery / add-on list), provisioning
+#                token, run before the app starts.
+#   barcode      plain HTTP: loopback or a private network. Env / add-on option
+#                only (operator-set); carries the product-DB key.
+#   mcp          plain HTTP: loopback, a private network or 100.64/10 (a
+#                Tailscale peer). Env only (EDIBL_MCP_API); every tool call
+#                carries the MCP API token.
+# "A private network" is RFC1918 or IPv6 unique-local fc00::/7 everywhere.
+#
 # context -> (label used in messages, the app appends a path to it)
 _CONTEXTS = {
     "llm": ("base URL", True),
     "sibling": ("connected-app URL", True),
+    "provisioner": ("provisioning URL", False),
+    "barcode": ("barcode DB URL", False),
+    "mcp": ("MCP API URL", True),
+}
+
+# Extra plain-HTTP networks for the operator-only "service" contexts.
+_SERVICE_NETWORKS = {
+    "provisioner": _PRIVATE_NETWORKS,
+    "barcode": _PRIVATE_NETWORKS,
+    "mcp": _PRIVATE_NETWORKS + (ipaddress.ip_network("100.64.0.0/10"),),
 }
 
 
@@ -149,13 +176,27 @@ def validate_url(url, *, context, allow_insecure_lan=False, operator_set=False,
     if err or addrs is None:
         return err is None, err
     for addr in addrs:
-        if addr.is_link_local or (context == "sibling" and addr.is_unspecified):
+        if addr.is_link_local or (context != "llm" and addr.is_unspecified):
             return False, f"{label} host is not allowed"
     if parsed.scheme == "https":
         return True, None
     if context == "llm":
         return _plain_http_llm(url, host, addrs, allow_insecure_lan)
-    return _plain_http_sibling(label, addrs, operator_set)
+    if context == "sibling":
+        return _plain_http_sibling(label, addrs, operator_set)
+    nets = _SERVICE_NETWORKS[context]
+    if all(addr.is_loopback or any(addr in net for net in nets) for addr in addrs):
+        return True, None
+    return False, (f"plain HTTP {label}s are only allowed on loopback or a "
+                   "private network; use https:// for a public host")
+
+
+def assert_url_ok(url, *, context):
+    """Point-of-use form of :func:`validate_url` for the operator-only contexts
+    (provisioner, mcp): raise ``ValueError`` with the curated reason."""
+    ok, err = validate_url(url, context=context, operator_set=True)
+    if not ok:
+        raise ValueError(f"refusing to reach that {_CONTEXTS[context][0]}: {err}")
 
 
 def _plain_http_llm(url, host, addrs, allow_insecure_lan):

@@ -421,7 +421,10 @@ const needsKey = computed(() => (s.value?.needsKey || {})[form.value.provider])
 const showKey = computed(() => ['ollama', 'openai', 'anthropic'].includes(form.value.provider))
 const canList = computed(() => (s.value?.canListModels || {})[form.value.provider])
 
-watch(() => form.value.provider, () => { models.value = []; modelsMsg.value = ''; testMsg.value = ''; if (canList.value) loadModels() })
+watch(() => form.value.provider, () => {
+  models.value = []; modelsMsg.value = ''; testMsg.value = ''
+  if (canList.value) loadModels()
+})
 
 async function loadModels() {
   if (!canList.value) return
@@ -697,6 +700,8 @@ async function eraseUsage() {
         <label v-if="showKey" class="field">
           <span>API key {{ needsKey ? '' : '(optional)' }} {{ s.hasKeys?.[form.provider] ? '— saved, leave blank to keep' : '' }}</span>
           <input v-model="form.apiKey" type="password" :placeholder="s.hasKeys?.[form.provider] ? '•••••••••• saved' : (needsKey ? 'sk-…' : 'only if your Ollama needs one')" /></label>
+        <p v-if="s.envKeyWithheld && form.provider === s.provider" class="muted" style="font-size:.8rem;margin-top:-6px">
+          The server's configuration has an API key, but it is not used for this URL. Enter one here if the URL needs it.</p>
 
         <label class="field"><span>Model
             <button v-if="canList" class="ghost sm" type="button" style="float:right;padding:0 6px"

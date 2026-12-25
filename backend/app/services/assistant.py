@@ -1118,6 +1118,10 @@ _KEY_WITHHELD = (
     "the endpoint refused the request. The key in the server's configuration is "
     "only sent to the base URL configured with it; enter a key for this base URL "
     "next to it in Settings")
+# Same condition, when nothing was refused (or something else went wrong).
+_KEY_NOT_USED = (
+    "The key in the server's configuration is not used for this URL. If this "
+    "server needs a key, enter one next to the base URL")
 
 
 def _operator_base_url(c):
@@ -1471,6 +1475,8 @@ def settings_public(gid=None):
         # (not only a UI override) — the two config surfaces then agree.
         "agentId": ov.get("llm_agent_id") or current_app.config.get("LLM_AGENT_ID", ""),
         "hasApiKey": bool(cfg["api_key"]),
+        # The server's configuration has a key, but it is not used for this URL.
+        "envKeyWithheld": cfg["env_key_withheld"],
         "hasKeys": {p: _key_saved(p) for p in ("openai", "anthropic", "ollama")},
         "enabled": cfg["provider"] in _PROVIDERS,
         "tools": cfg["provider"] in _TOOL_PROVIDERS,
@@ -1627,7 +1633,12 @@ def test_connection(provider=None, base_url=None, api_key=None):
         models = _fetch_models(cfg)
     except Exception as exc:  # noqa: BLE001 — the verdict carries the detail
         verdict["hint"] = safe_upstream_detail(exc)
+        if cfg["env_key_withheld"] and not isinstance(exc, OperatorKeyWithheld):
+            verdict["hint"] += f". {_KEY_NOT_USED}"
         return verdict
+    # Some servers list their models without a key and refuse the first chat.
+    if cfg["env_key_withheld"]:
+        verdict["hint"] = _KEY_NOT_USED
     verdict["reachable"] = True
     verdict["model_count"] = len(models)
     return verdict

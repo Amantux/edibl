@@ -305,3 +305,27 @@ def test_the_operators_key_with_the_home_assistant_provider(app, auth_client, gi
     _put(auth_client, CHAT, {"provider": "openai", "baseUrl": "https://gw.example/v1"})
     _run_chat(app, gid)
     assert wire[-1][0] == "gw.example" and wire.leaked("ENV") == ["supervisor"]
+
+
+@pytest.mark.parametrize("status, reachable", [(200, True), (401, False), (500, False)])
+def test_connection_test_says_the_servers_key_is_unused(app, auth_client, wire, status,
+                                                        reachable):
+    """A model list that needs no key said just "Connected"; chat then failed."""
+    _env(app, provider="openai", key="ENV")
+    _put(auth_client, CHAT, {"baseUrl": "https://mine.example/v1"})
+    wire.status = status
+    v = auth_client.post("/api/v1/assistant/test", json={}).get_json()
+    assert v["reachable"] is reachable
+    assert "key in the server's configuration is" in v["hint"]
+    assert ("500" in v["hint"]) is (status == 500)      # the real error is kept
+    # With a key typed for the URL there is nothing to say.
+    wire.status = 200
+    assert auth_client.post("/api/v1/assistant/test",
+                            json={"apiKey": "X"}).get_json()["hint"] is None
+
+
+def test_the_settings_view_says_the_servers_key_is_unused(app, auth_client):
+    _env(app, provider="openai", key="ENV")
+    assert auth_client.get(CHAT).get_json()["envKeyWithheld"] is False
+    assert _put(auth_client, CHAT, {"baseUrl": "https://mine.example"})["envKeyWithheld"] is True
+    assert _put(auth_client, CHAT, {"apiKey": K})["envKeyWithheld"] is False

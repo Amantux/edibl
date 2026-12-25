@@ -182,6 +182,18 @@ jobs:
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "Base image for $ARCH: $image"
 
+      # Fingerprint what the image must contain, from this checkout. The
+      # Dockerfile recomputes it over what it actually copied and fails the build
+      # (before anything is pushed) on a mismatch. Same path list, image-side, in
+      # addon/Dockerfile.
+      - name: Fingerprint the release tree
+        id: tree
+        run: |
+          set -euo pipefail
+          h=$(sh addon/tree-hash.sh backend docker-entrypoint.sh addon/run.sh addon/register-discovery.py)
+          echo "sha256=$h" >> "$GITHUB_OUTPUT"
+          echo "Release tree fingerprint: $h"
+
       # Replaces home-assistant/builder, which is deprecated ("no longer
       # maintained, the last official release was 2026.02.1") and had in fact
       # been failing every run: it derives its builder-image tag from the
@@ -203,16 +215,18 @@ jobs:
             ${{ needs.version.outputs.version }}
             latest
           version: ${{ needs.version.outputs.version }}
-          # addon/, not the repo root: addon/Dockerfile COPYs webroot, run.sh and
-          # register-discovery.py relative to that directory, and there is a
-          # second, different Dockerfile at the root for the standalone image.
-          context: addon
+          # The repo root at the checked-out commit: addon/Dockerfile COPYs the
+          # backend from here instead of cloning master inside the build. (The
+          # root Dockerfile is the standalone image; `file` picks the add-on's.)
+          context: .
           file: addon/Dockerfile
           push: true
           container-registry-username: ${{ github.actor }}
           container-registry-password: ${{ secrets.GITHUB_TOKEN }}
           build-args: |
             BUILD_FROM=${{ steps.base.outputs.image }}
+            EDIBL_REVISION=${{ needs.version.outputs.sha }}
+            EDIBL_TREE_SHA256=${{ steps.tree.outputs.sha256 }}
           labels: |
             org.opencontainers.image.title=Edibl
             org.opencontainers.image.source=https://github.com/Amantux/edibl

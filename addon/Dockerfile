@@ -37,6 +37,19 @@ RUN apt-get update \
     && apt-get purge -y --auto-remove git \
     && rm -rf /var/lib/apt/lists/*
 
+# Assert the foodcore ARTIFACT, not merely that `import foodcore` succeeds (same
+# check as the standalone Dockerfile, which explains why): its USDA dataset is
+# package data a packaging change can silently drop, and a wheel has already
+# shipped that imported cleanly while missing a subpackage.
+RUN python3 -c "import foodcore, gzip, os; \
+p = os.path.join(os.path.dirname(foodcore.__file__), 'data', 'usda-sr-legacy-2018-04.sqlite.gz'); \
+assert os.path.isfile(p), 'the shipped reference dataset is missing from the installed wheel'; \
+assert len(gzip.open(p, 'rb').read(64)) == 64, 'the shipped reference dataset is not readable gzip'; \
+__import__('foodcore.rules.rulesets', fromlist=['x']).allergen_ruleset(); \
+__import__('foodcore.allergens', fromlist=['x']); \
+__import__('foodcore.convert', fromlist=['x']); \
+print('foodcore', foodcore.__version__, '+ dataset', round(os.path.getsize(p) / 1e6, 1), 'MB')"
+
 COPY backend/ /app/backend/
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 # Pre-built frontend (vendored).

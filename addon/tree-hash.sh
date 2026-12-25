@@ -15,6 +15,12 @@
 # its basename, so the same tree hashes identically wherever it is mounted.
 # __pycache__ is skipped: it is generated, never part of the commit.
 set -eu
+# Every path must exist. Checked up front because the hashing loop below runs
+# in a pipeline, where a failure would not reach this script's exit status.
+[ "$#" -gt 0 ] || { echo "tree-hash: no paths given" >&2; exit 1; }
+for p in "$@"; do
+  [ -e "$p" ] || { echo "tree-hash: no such file or directory: $p" >&2; exit 1; }
+done
 for p in "$@"; do
   if [ -d "$p" ]; then
     (cd "$p" && find . -type f ! -path '*/__pycache__/*' | LC_ALL=C sort \

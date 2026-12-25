@@ -190,10 +190,11 @@ def test_link_local_and_unspecified_are_refused_everywhere(addon, url, operator_
 def test_the_llm_opt_in_does_not_leak_into_the_sibling_guard(app, addon):
     urls = ("http://local-mymeal:8000", "http://lan-mymeal", "http://public-mymeal",
             "http://meta", "https://public-mymeal")
-    app.config["LLM_ALLOW_INSECURE_LAN"] = False
-    off = [_ok(u) for u in urls]
-    app.config["LLM_ALLOW_INSECURE_LAN"] = True
-    on = [_ok(u) for u in urls]
+    with app.app_context():  # judged where the token is attached
+        app.config["LLM_ALLOW_INSECURE_LAN"] = False
+        off = [integrations._url_refusal(u) is None for u in urls]
+        app.config["LLM_ALLOW_INSECURE_LAN"] = True
+        on = [integrations._url_refusal(u) is None for u in urls]
     assert off == on == [True, False, False, False, True]
 
 

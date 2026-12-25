@@ -150,3 +150,12 @@ def test_ha_core_url_is_not_special_outside_an_addon(addon, monkeypatch):
     monkeypatch.delenv("SUPERVISOR_TOKEN")
     ok, err = llm_url_ok(HA_CORE_URL)
     assert not ok and "llm_allow_insecure_lan" in err
+
+
+@pytest.mark.parametrize("url", ["http://supervisor/core?", "http://supervisor/core#",
+                                 "http://supervisor/core/?x=1", "http://supervisor/core#a"])
+def test_ha_core_url_has_no_query_or_fragment(url):
+    """is_ha_core_url is also the save-time test; it must not rely on the
+    separate base-URL query check (B) to refuse a bare '?'."""
+    from app.services.url_guard import is_ha_core_url
+    assert not is_ha_core_url(url)

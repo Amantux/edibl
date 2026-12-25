@@ -4,13 +4,13 @@ from decimal import Decimal
 
 from flask import Blueprint, request, jsonify
 
-from sqlalchemy.orm import selectinload
 from ..extensions import db
 from ..models import StockLot, Product, Location, ConsumptionEvent, LOSS_OUTCOMES, utcnow
 from ..auth import login_required, current_group
 from ..schemas.serializers import stock_out, expiry_status, money_out
 from ..services.estimation import predict_runout, waste_insights
 from ..services.settings import get_currency
+from ..services.stock_loading import stock_load_opts
 from ..utils import to_int
 
 bp = Blueprint("dashboard", __name__)
@@ -18,8 +18,7 @@ bp = Blueprint("dashboard", __name__)
 
 def _active(gid):
     return (db.session.query(StockLot)
-            .options(selectinload(StockLot.product),
-                     selectinload(StockLot.location))
+            .options(*stock_load_opts())
             .filter_by(group_id=gid, finished=False).all())
 
 

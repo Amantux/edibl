@@ -26,3 +26,50 @@ add_to_shopping_list:
       default: count
       selector:
         text:
+
+do_i_have:
+  name: Do I have
+  description: >-
+    Check whether Edibl has an item on hand. Returns status "found" (with
+    quantity, location and expiry), "not_found", or "needs_clarification" with
+    candidate products when the name is ambiguous — it never guesses.
+  fields:
+    name:
+      name: Name
+      description: The food to look for.
+      required: true
+      example: milk
+      selector:
+        text:
+
+expiring_soon:
+  name: Expiring soon
+  description: >-
+    List what is expiring within a number of days (already-expired items are
+    included). Returns count and items sorted soonest first.
+  fields:
+    days:
+      name: Days
+      description: Look-ahead window in days.
+      default: 5
+      example: 5
+      selector:
+        number:
+          min: 0
+          max: 365
+          mode: box
+
+shopping_list:
+  name: Shopping list
+  description: Read the Edibl shopping list. Returns count and items.
+  fields:
+    status:
+      name: Status
+      description: Which items to return.
+      default: needed
+      selector:
+        select:
+          options:
+            - needed
+            - bought
+            - all

@@ -1240,6 +1240,10 @@ def _meter(cfg, purpose, prompt_tokens, completion_tokens):
                         exc_info=True)
 
 
+# Redirect hops an LLM call follows before giving up (httpx's default is 20).
+_LLM_MAX_REDIRECTS = 5
+
+
 @contextmanager
 def _llm_client(timeout, cfg):
     """httpx client for the LLM endpoints, under the consolidated redirect policy.
@@ -1271,6 +1275,7 @@ def _llm_client(timeout, cfg):
     with httpx.Client(
         timeout=timeout,
         follow_redirects=cfg["provider"] != "homeassistant",
+        max_redirects=_LLM_MAX_REDIRECTS,
         event_hooks={"request": [llm_hop_hook(
                          cfg["base_url"],
                          allow_insecure_lan=cfg.get("allow_insecure_lan", False))],

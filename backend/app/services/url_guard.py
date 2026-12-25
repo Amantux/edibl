@@ -38,6 +38,7 @@ _ADDON_RANGE_V4 = ipaddress.ip_network("172.30.33.0/24")
 # accepted alongside a v4 address in _ADDON_RANGE_V4 for the same name (a
 # dual-stack add-on), never on its own.
 _HASSIO_V6 = ipaddress.ip_network("fd0c:ac1e:2100::/48")
+_HASSIO_V4 = ipaddress.ip_network("172.30.32.0/23")
 
 # Private networks an OPERATOR-set sibling URL (env / add-on option) may use
 # over plain HTTP: RFC1918 plus IPv6 unique-local fc00::/7.
@@ -396,23 +397,70 @@ def strip_credentials(request) -> None:
         del request.headers[key]
 
 
+def _resolved(url):
+    """The addresses *url* resolves to now, or None (blank / unparseable /
+    unresolvable)."""
+    _err, _parsed, _host, addrs = _parse_and_resolve(url, "URL")
+    return addrs
+
+
+def _host_local_kind(addr):
+    """'loopback' / 'hassio' for an address that never leaves this machine —
+    loopback, or the Home Assistant Supervisor's bridge network (Supervisor,
+    DNS, gateway and every add-on) — else None."""
+    if addr.is_loopback:
+        return "loopback"
+    if addr in _HASSIO_V4 or addr in _HASSIO_V6:
+        return "hassio"
+    return None
+
+
 def llm_hop_hook(base_url: str, allow_insecure_lan: bool = False):
     """Build the httpx ``request`` event hook enforcing the redirect policy.
 
     httpx emits this hook once per hop of a followed redirect chain — the initial
     request, then each resolved redirect target — immediately before the transport
     is contacted, so the target is re-validated here right before connecting and
-    credentials are dropped when the hop changes origin. Raise to fail closed; a
-    same-origin hop forwards its headers unchanged.
+    credentials are dropped when the hop changes origin (scheme, host or port).
+    Raise to fail closed; a same-origin hop forwards its headers unchanged.
 
-    *allow_insecure_lan* is the owner opt-in the base URL was checked with; every
-    hop is held to the same policy, so an allowed plain-HTTP LAN base URL does
-    not have its own first hop refused.
+    Every hop is held to the base URL's own policy (with the opt-in it was checked
+    with), and two redirect rules on top, judged on ALL resolved addresses:
+
+    1. If the base URL has ANY global address, a hop to a different host must
+       resolve only to global addresses — a public endpoint cannot bounce the
+       client (and a replayed 307/308 POST body) onto the LAN, and a name mixing
+       a public and a private address does not count as "local". An
+       unresolvable base URL is treated as public (the stricter reading).
+    2. A hop may never land on loopback or the Home Assistant network unless the
+       base URL itself resolves only to that same kind of address — so a LAN
+       server cannot redirect onto the Supervisor or HA Core either.
+
+    A LAN or loopback server redirecting http -> https on its own host still
+    works. httpx's own cap (max_redirects, set by the caller) bounds the chain.
     """
+    base_host = (urlsplit(base_url or "").hostname or "").lower()
+    base_addrs = _resolved(base_url)
+    base_public = base_addrs is None or any(a.is_global for a in base_addrs)
+    base_kinds = ({_host_local_kind(a) for a in base_addrs}
+                  if base_addrs else {None})
 
     def _hook(request) -> None:
         url = str(request.url)
         ok, err = llm_target_ok(url, allow_insecure_lan=allow_insecure_lan)
+        if ok:
+            addrs = _resolved(url) or []
+            if (base_public and (request.url.host or "").lower() != base_host
+                    and not all(a.is_global for a in addrs)):
+                ok, err = False, ("a public base URL may not redirect to a "
+                                  "private or local address")
+            else:
+                for a in addrs:
+                    kind = _host_local_kind(a)
+                    if kind and base_kinds != {kind}:
+                        ok, err = False, ("a redirect may not move onto loopback "
+                                          "or the Home Assistant network")
+                        break
         if not ok:
             raise GuardRejected(f"refusing to reach that base URL: {err}")
         if not same_origin(url, base_url):

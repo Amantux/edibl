@@ -1,16 +1,10 @@
-"""SSRF guard for a user-supplied LLM base URL / Ollama host.
+"""SSRF guard for every operator- or owner-supplied outbound URL.
 
-The provider base URL is operator-configurable and arrives from several places —
-the Settings API, the add-on options, and the environment. Only the API path used
-to validate it, so a value set via env/add-on options reached httpx unchecked.
-This module is the single implementation both the save path (api/assistant.py)
-and the use path (services/assistant.py::_fetch_models) call.
-
-HTTPS is allowed anywhere; plain HTTP only on loopback, or — with the owner
-opt-in (LLM_ALLOW_INSECURE_LAN) — on the RFC1918 private LAN, where a
-self-hosted Ollama legitimately runs without a certificate. Link-local (notably
-the cloud metadata endpoint 169.254.169.254 / fe80::) is always refused, and
-the opt-in never relaxes it.
+The LLM base URL and the connected-app (myMeal / HomeHoard) URL arrive from
+places that bypass a save-time check (env, add-on options, per-run job options),
+so this module is the single implementation every save path and point of use
+calls: validate_url decides, per call-site context (the table above it), and
+llm_url_ok / llm_target_ok / sibling_url_ok are thin wrappers.
 """
 from __future__ import annotations
 
@@ -117,49 +111,61 @@ def _query_or_fragment_error(url, label):
     return None
 
 
-def llm_url_ok(url, allow_insecure_lan=False):
-    """Return (ok, error) for an LLM *base* URL: :func:`llm_target_ok` plus no
-    query string or fragment (a path is appended to it). Called at save time
-    and at the point of use; the per-hop redirect check uses llm_target_ok,
-    since a redirect target may legitimately carry a query string."""
-    err = _query_or_fragment_error(url, "base URL")
-    if err:
-        return False, err
-    return llm_target_ok(url, allow_insecure_lan=allow_insecure_lan)
+# One policy, explicit per call-site context (from #109). Every context: http
+# or https only, a host is required, blank passes (callers fall back to a
+# configured default), an unresolvable host passes (the request itself fails),
+# and every resolved address is judged — one disallowed address refuses the
+# URL. A base URL — one the app appends a path to — may not carry a query
+# string or fragment. Contexts differ in what is never allowed and where PLAIN
+# HTTP may go; HTTPS is otherwise allowed. The rules live in _plain_http_*.
+#
+# context -> (label used in messages, the app appends a path to it)
+_CONTEXTS = {
+    "llm": ("base URL", True),
+    "sibling": ("connected-app URL", True),
+}
 
 
-def llm_target_ok(url, allow_insecure_lan=False):
-    """Return (ok, error). Blank URL → ok (falls back to the configured default).
+def validate_url(url, *, context, allow_insecure_lan=False, operator_set=False,
+                 is_base=True):
+    """Return ``(ok, error)`` for an outbound URL under *context*'s policy.
 
-    Checks the resolved address now; it is not hardened against DNS-rebinding,
-    an acceptable residual for a semi-trusted owner configuring their own
-    endpoint.
+    The single SSRF decision every save path and point of use goes through.
+    *allow_insecure_lan* is the LLM owner opt-in (``llm`` only). *operator_set*
+    says the URL in effect came from env / an add-on option rather than a
+    household's UI override (``sibling`` only). *is_base* is False for a
+    redirect hop, which may carry a query string.
 
-    Policy: https anywhere; plain HTTP only when every resolved address is
-    loopback, or — with *allow_insecure_lan*, the owner opt-in — when every
-    resolved address is in the RFC1918 private LAN. Link-local wins over
-    everything and is never relaxed, opt-in or not. A plain-HTTP refusal names
-    the opt-in, so the save-time 422 tells the owner what to flip.
+    Checks the addresses the host resolves to now; the connection then
+    resolves again (no pinned connect — DNS rebinding is the accepted residual
+    of ADR-0007).
     """
-    err, parsed, host, addrs = _parse_and_resolve(url, "base URL")
+    label, appends_path = _CONTEXTS[context]
+    if is_base and appends_path:
+        err = _query_or_fragment_error(url, label)
+        if err:
+            return False, err
+    err, parsed, host, addrs = _parse_and_resolve(url, label)
     if err or addrs is None:
         return err is None, err
-    # Link-local first, never relaxed: cloud-metadata services answer on this
-    # range, and no owner opt-in may reach it.
     for addr in addrs:
-        if addr.is_link_local:
-            return False, "base URL host is not allowed"
+        if addr.is_link_local or (context == "sibling" and addr.is_unspecified):
+            return False, f"{label} host is not allowed"
     if parsed.scheme == "https":
         return True, None
-    # Plain HTTP. Loopback is the single-box install; the opt-in admits the
-    # private LAN. Fail closed: one disallowed address refuses the whole URL,
-    # so a name resolving to both a LAN and a public address cannot smuggle
-    # traffic out.
+    if context == "llm":
+        return _plain_http_llm(url, host, addrs, allow_insecure_lan)
+    return _plain_http_sibling(label, addrs, operator_set)
+
+
+def _plain_http_llm(url, host, addrs, allow_insecure_lan):
+    """LLM plain HTTP: the API key and the prompts ride on this connection.
+
+    Loopback (the single-box install); running as an add-on, exactly the Home
+    Assistant provider's fixed endpoint (trusted by URL, not address range);
+    the private LAN only with the owner opt-in."""
     if all(addr.is_loopback for addr in addrs):
         return True, None
-    # Running as an add-on, the Home Assistant provider's fixed endpoint
-    # (http://supervisor/core) is reached over the host-local Supervisor
-    # network; trusted by exact URL, not by address range.
     if os.environ.get("SUPERVISOR_TOKEN") and is_ha_core_url(url):
         return True, None
     if allow_insecure_lan and all(
@@ -174,51 +180,24 @@ def llm_target_ok(url, allow_insecure_lan=False):
     )
 
 
-
-def sibling_url_ok(url, operator_set=False):
-    """Return (ok, error) for a connected-app (myMeal / HomeHoard) base URL.
-
-    The bearer token rides on this connection and the response is shown to the
-    household, so the URL must not become a way to drive or read arbitrary
-    devices on the LAN. *operator_set* is True when the URL in effect came from
-    env / an add-on option (the operator) rather than a household's UI
-    override — with open registration, any registrant owns a household.
-
-    - No query string or fragment (a path is appended).
-    - Link-local and unspecified addresses: always refused.
-    - https: any other address.
-    - plain HTTP, every resolved address must be one of: loopback; running as
-      an add-on (SUPERVISOR_TOKEN), the add-on container range 172.30.33.0/24
-      (a sibling's ``http://local-<slug>``), plus its fd0c:ac1e:2100::/48 v6
-      twin; or, only when *operator_set*, RFC1918 / fc00::/7 (a compose
-      network such as ``http://mymeal:8000``). Public plain HTTP: refused.
-
-    Blank → ok; unresolvable host → ok (the request itself fails).
-    """
-    label = "connected-app URL"
-    err = _query_or_fragment_error(url, label)
-    if err:
-        return False, err
-    err, parsed, _host, addrs = _parse_and_resolve(url, label)
-    if err or addrs is None:
-        return err is None, err
-    for addr in addrs:
-        if addr.is_link_local or addr.is_unspecified:
-            return False, f"{label} host is not allowed"
-    if parsed.scheme == "https":
-        return True, None
+def _plain_http_sibling(label, addrs, operator_set):
+    """Connected-app plain HTTP: the bearer token rides on it and the response is
+    shown to the household, so a household owner (any registrant) must not be
+    able to aim it at the LAN. Every address must be: loopback; as an add-on,
+    the add-on container range (plus its v6 twin beside a v4 add-on address);
+    or — only when *operator_set* — RFC1918 / fc00::/7."""
     as_addon = bool(os.environ.get("SUPERVISOR_TOKEN"))
     addon_v4 = as_addon and any(
         addr.version == 4 and addr in _ADDON_RANGE_V4 for addr in addrs)
 
-    def _plain_http_ok(addr):
+    def _ok(addr):
         if addr.is_loopback:
             return True
         if addon_v4 and (addr in _ADDON_RANGE_V4 or addr in _HASSIO_V6):
             return True
         return operator_set and any(addr in net for net in _PRIVATE_NETWORKS)
 
-    if all(_plain_http_ok(addr) for addr in addrs):
+    if all(_ok(addr) for addr in addrs):
         return True, None
     if not operator_set and all(
             addr.is_loopback or any(addr in net for net in _PRIVATE_NETWORKS)
@@ -228,6 +207,25 @@ def sibling_url_ok(url, operator_set=False):
                        "(EDIBL_MYMEAL_URL); use https://")
     return False, (f"plain HTTP {label}s are only allowed on loopback or a "
                    "Home Assistant add-on; use https:// for any other host")
+
+
+def llm_url_ok(url, allow_insecure_lan=False):
+    """(ok, error) for an LLM base URL — validate_url, context ``llm``. Called at
+    save time and at the point of use."""
+    return validate_url(url, context="llm", allow_insecure_lan=allow_insecure_lan)
+
+
+def llm_target_ok(url, allow_insecure_lan=False):
+    """(ok, error) for one hop of an LLM request (may carry a query string)."""
+    return validate_url(url, context="llm", allow_insecure_lan=allow_insecure_lan,
+                        is_base=False)
+
+
+def sibling_url_ok(url, operator_set=False):
+    """(ok, error) for a connected-app (myMeal / HomeHoard) base URL —
+    validate_url, context ``sibling``. The LLM opt-in has no effect."""
+    return validate_url(url, context="sibling", operator_set=operator_set)
+
 
 # --- Per-hop redirect policy -------------------------------------------------
 #

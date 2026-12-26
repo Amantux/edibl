@@ -5,6 +5,7 @@ yes never hides a claim or an allergen that differs.
 """
 import httpx
 import pytest
+from flask import g
 
 import edibl_mcp
 from app.extensions import db
@@ -501,6 +502,7 @@ def _talk(asked, reply):
     _talk("Does Moo Whole Milk count as milk chocolate?", "yes"),
     _talk("Does Oat Milk count as milk? Does Moo Whole Milk count as milk?", "yes"),
     _talk(ASKED + " Or shall I add milk to your list?", "yes"),
+    _talk(ASKED + " Say yes if I may add bread to your list.", "yes"),
     # Not a plain yes.
     _talk(ASKED, "no thanks, add bread to my list"),
     _talk(ASKED, "What is expiring?"),
@@ -585,6 +587,14 @@ def key(auth_client, client):
     head = {"Authorization": f"Bearer {made.get_json()['token']}"}
     other = client.application.test_client()
     return lambda path, body: other.post(API + path, headers=head, json=body)
+
+
+def test_an_answer_in_the_chat_of_another_app_is_marked(app, gid, stock):
+    pid = stock("Moo Whole Milk")["product"]["id"]
+    with app.test_request_context():
+        g.token_access, g.chat_said = "write", (ASKED, "yes")
+        assert "from now on" in assistant.h_remember_same_food(gid, **YES)[0]
+        assert food_answers.out(db.session.get(Product, pid))[0]["via"] == "key"
 
 
 def test_the_undo_of_the_chat_cannot_give_the_second_yes(auth_client, stock, answer, key):

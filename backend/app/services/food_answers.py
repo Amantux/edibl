@@ -150,7 +150,7 @@ def was_asked(said: tuple[str, str], p, need: str, counts: bool) -> bool:
     words, or in another language, it was not: then it is asked again."""
     asked, reply = (_bare(text) for text in said)
     about, food = {_bare(p.name), _bare(label(p, need))}, _bare(need)
-    if not any(re.search(rf"(?:^|\W){re.escape(question)}$", asked)
+    if not any(asked.endswith(question)
                and question.count("?") == asked.count("?") for name in about for question in (
                    f"does {name} count as {food}?", f"does your {name} count as {food}?",
                    f"you have {name}. does it count as {food}?")):

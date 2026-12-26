@@ -598,3 +598,8 @@ def test_what_is_often_made_without_animals_is_asked_about(name, brand):
     ("sausages", "Pork and Apple Sausages", "", False), ("olive oil", "Sunflower Oil", "Flora", False)])
 def test_two_questions_that_need_no_person(need, name, brand, same):
     assert (same_food.compare(need, name, brand) >= same_food.SAME_FOOD) is same
+
+
+@pytest.mark.parametrize("brand", ["Field Roast", "Vegeset", "Vege-Set", "Simply Delish", "Trex"])
+def test_a_yes_to_these_makers_takes_a_second_one(brand):
+    assert same_food.maker("Jelly", brand) and not same_food.maker("Vegan Jelly", brand)

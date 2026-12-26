@@ -723,7 +723,7 @@ async function eraseUsage() {
           <input v-model="form.agentId" placeholder="e.g. conversation.ollama — blank = HA default" /></label>
       </template>
 
-      <div class="row" style="justify-content:flex-end;align-items:center;gap:10px;margin-top:6px">
+      <div class="row wrap" style="justify-content:flex-end;align-items:center;gap:10px;margin-top:6px">
         <span v-if="saved" class="muted" style="font-size:.85rem">{{ saved }}</span>
         <button v-if="form.provider && form.provider !== 'homeassistant'" class="secondary sm"
           :disabled="testing" @click="testConnection">{{ testing ? 'Testing…' : 'Test connection' }}</button>

@@ -340,3 +340,16 @@ def test_adding_a_food_with_only_the_keyboard(app_url, phone, only):
     _tap(phone, "Undo")
     phone.get_by_role("heading", name="Zz typing jar").wait_for()
     assert _api(app_url, "GET", "/foods/search?q=zzkeyboard")["items"] == []
+
+
+def test_an_import_says_what_it_left_out(app_url, phone):
+    """A file that is partly unreadable: the page names each part, and why."""
+    phone.goto(f"{app_url}/#/database")
+    phone.locator("input[type=file]").set_input_files({
+        "name": "export.json", "mimeType": "application/json", "buffer": json.dumps({
+            "products": [{"name": "Imported beans"}],
+            "itemWeights": [{"foodKey": "usda-sr:169230", "item": "cup", "weight": 5,
+                             "weightUnit": "g"}]}).encode()})
+    phone.get_by_text("Imported 1 products").wait_for()
+    phone.get_by_text("One thing was left out.").wait_for()
+    assert "“cup” is a measure already" in phone.locator(".skipped li").inner_text()

@@ -27,6 +27,9 @@ async function migratePg() {
 
 // ── Export / import a portable snapshot ──────────────────────────────────────
 const importing = ref(false)
+const skipped = ref([])       // [{ kind, name, reason }]: what the import left out
+const KINDS = { location: 'Location', ownFood: 'Food you added', itemWeight: 'Weight for one', packWeight: 'Pack weight',
+  product: 'Product', stock: 'Stock', shopping: 'Shopping item' }
 const result = ref('')
 function triggerBlob(blob, filename) {
   const url = URL.createObjectURL(blob)
@@ -49,9 +52,10 @@ async function backupDb() {
 async function importFile(e) {
   const file = e.target.files?.[0]; e.target.value = ''
   if (!file) return
-  importing.value = true; result.value = ''
+  importing.value = true; result.value = ''; skipped.value = []
   try {
-    const c = (await api.post('/import', JSON.parse(await file.text()))).imported
+    const said = await api.post('/import', JSON.parse(await file.text())), c = said.imported
+    skipped.value = said.skipped || []
     result.value = `✓ Imported ${c.products} products, ${c.locations} locations, ${c.stock} stock lots, ${c.shopping} shopping items.`
   } catch (err) { result.value = '⚠️ Import failed: ' + (err.message || 'invalid file') } finally { importing.value = false }
 }
@@ -122,7 +126,15 @@ onMounted(loadDbBackend)
       {{ importing ? 'Importing…' : '⬆️ Choose export file' }}
       <input type="file" hidden accept=".json,application/json" :disabled="importing" @change="importFile" />
     </label>
-    <p v-if="result" style="margin-top:10px">{{ result }}</p>
+    <p v-if="result" style="margin-top:10px" role="status">{{ result }}</p>
+    <div v-if="skipped.length" class="skipped">
+      <p><strong>{{ skipped.length === 1 ? 'One thing was' : `${skipped.length} things were` }} left out.</strong>
+        Everything else was imported. You can add {{ skipped.length === 1 ? 'it' : 'them' }} by hand.</p>
+      <ul>
+        <li v-for="(s, n) in skipped.slice(0, 50)" :key="n"><strong>{{ KINDS[s.kind] || 'Entry' }}{{ s.name ? ` “${s.name}”` : '' }}:</strong> {{ s.reason }}</li>
+      </ul>
+      <p v-if="skipped.length > 50">And {{ skipped.length - 50 }} more.</p>
+    </div>
   </div>
 </template>
 
@@ -134,6 +146,9 @@ onMounted(loadDbBackend)
 .envlist > div { display: flex; align-items: baseline; gap: 10px; }
 .envlist code { font-size: .82rem; }
 .envlist .muted { font-size: .8rem; }
+.skipped { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: .9rem; overflow-wrap: anywhere; }
+.skipped p { margin: 0; }
+.skipped ul { margin: 8px 0; padding-left: 20px; }
 .target { margin-top: 10px; padding: 8px 12px; border: 1px solid var(--border);
   border-radius: var(--radius-sm); background: var(--surface); display: flex;
   flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: .88rem; }

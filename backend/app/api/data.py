@@ -119,6 +119,9 @@ def export_csv():
                     headers={"Content-Disposition": "attachment; filename=edibl-stock.csv"})
 
 
+NO_NAME = "It has no name."
+
+
 def _food_key(product) -> str:
     identity = product.get("foodIdentity")
     key = identity.get("foodKey") if isinstance(identity, dict) else None
@@ -130,15 +133,24 @@ def _food_key(product) -> str:
 def data_import():
     """Additive restore from an /export JSON snapshot. Creates locations, products,
     stock lots, and shopping items that don't already exist (matched by name).
-    Never deletes — safe to run against a populated instance."""
+    Never deletes — safe to run against a populated instance. `skipped` names what
+    could not be read, with the reason; what is there already is not in it."""
     gid = current_group().id
     data = request.get_json(force=True) or {}
     counts = {"locations": 0, "ownFoods": 0, "products": 0, "stock": 0, "shopping": 0}
+
+    skipped = []
+
+    def skip(kind, name, reason):
+        name = name.strip()[:120] if isinstance(name, str) else ""
+        skipped.append({"kind": kind, "name": name, "reason": str(reason)})
 
     loc_by_name = {loc.name: loc for loc in
                    db.session.query(Location).filter_by(group_id=gid).all()}
     for lo in data.get("locations", []):
         name = (lo.get("name") or "").strip()
+        if not name:
+            skip("location", "", NO_NAME)
         if not name or name in loc_by_name:
             continue
         loc = Location(name=name, kind=lo.get("kind") or "other",
@@ -151,7 +163,9 @@ def data_import():
     # Keys are new here (a key belongs to one household), so remember which food each
     # exported one became. The file is input like any other: checked the same way.
     own_key = {}
-    # Changes nothing. SQLite commits a savepoint that opens the transaction, and an
+    # Every limit is checked before anything is written, so no Invalid comes after a write
+    # and the savepoints below have nothing to undo today. They stay so that a check added
+    # later cannot leave half an entry behind. The update changes nothing: SQLite commits a savepoint that opens the transaction, and an
     # import that fails further on has to leave nothing behind.
     db.session.query(Group).filter_by(id=gid).update({"id": gid}, synchronize_session=False)
     entries = data.get("ownFoods")
@@ -163,7 +177,8 @@ def data_import():
             counts["ownFoods"] += 1
         except own_foods.Duplicate as e:
             food = e.food
-        except own_foods.Invalid:
+        except own_foods.Invalid as e:
+            skip("ownFood", entry.get("name") if isinstance(entry, dict) else "", e)
             continue
         if own_foods.is_own(entry.get("foodKey")):
             own_key[entry["foodKey"]] = food.food_key
@@ -172,7 +187,9 @@ def data_import():
     for entry in entries if isinstance(entries, list) else []:
         key = entry.get("foodKey") if isinstance(entry, dict) else None
         key = key.strip() if isinstance(key, str) else ""
+        item = entry.get("item") if isinstance(entry, dict) else ""
         if not 0 < len(key) <= 128 or own_foods.is_own(key):
+            skip("itemWeight", item, "It does not say which food it is for.")
             continue
         try:
             there = {r.item_key for r in item_weights.of(gid, key)}
@@ -180,8 +197,8 @@ def data_import():
                        if c["weight"] and c["item_key"] not in there]
             with db.session.begin_nested():
                 item_weights.apply(gid, key, changes)
-        except own_foods.Invalid:
-            continue
+        except own_foods.Invalid as e:
+            skip("itemWeight", item, e)
 
     prod_by_name = {p.name: p for p in
                     db.session.query(Product).filter_by(group_id=gid).all()}
@@ -203,8 +220,10 @@ def data_import():
                 for column, value in item_weights.clean_pack(
                         src.get("packWeight") or {}).items():
                     setattr(p, column, value)
-            except (own_foods.Invalid, AttributeError):
-                pass                     # an unreadable weight is no reason to lose the product
+            except (own_foods.Invalid, AttributeError) as e:
+                # An unreadable weight is no reason to lose the product.
+                skip("packWeight", name, e if isinstance(e, own_foods.Invalid)
+                     else "The weight could not be read.")
             db.session.add(p)
             db.session.flush()
             prod_by_name[name] = p
@@ -212,12 +231,14 @@ def data_import():
         return p
 
     for pr in data.get("products", []):
-        _product(pr.get("name"), pr)
+        if _product(pr.get("name"), pr) is None:
+            skip("product", "", NO_NAME)
 
     for st in data.get("stock", []):
         prod = st.get("product") or {}
         p = _product(prod.get("name"), prod)
         if not p:
+            skip("stock", "", NO_NAME)
             continue
         loc = st.get("location") or {}
         loc_id = loc_by_name[loc["name"]].id if loc.get("name") in loc_by_name else None
@@ -237,6 +258,8 @@ def data_import():
                      db.session.query(ShoppingItem).filter_by(group_id=gid).all()}
     for it in data.get("shopping", []):
         key = (it.get("name"), it.get("status", "needed"))
+        if not it.get("name"):
+            skip("shopping", "", NO_NAME)
         if not it.get("name") or key in existing_shop:
             continue
         db.session.add(ShoppingItem(
@@ -247,7 +270,7 @@ def data_import():
         counts["shopping"] += 1
 
     db.session.commit()
-    return jsonify({"imported": counts})
+    return jsonify({"imported": counts, "skipped": skipped})
 
 
 @bp.post("/migrate/postgres")

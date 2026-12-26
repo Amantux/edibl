@@ -669,3 +669,89 @@ def test_an_export_reads_all_items_at_once(auth_client, app, stocked):
                          json={"name": f"Mine {'abc'[n]}", "items": [one("tube", 90)]})
         counts.append(queries())
     assert counts[0] == counts[2]
+
+
+@pytest.mark.parametrize("unit", ["kg", "l"])
+@pytest.mark.parametrize("dated", [False, True])
+@pytest.mark.parametrize("there, need, short", [
+    (None, 0.004, 0.004), (0.001, 0.004, 0.003), (0.004, 0.004, 0), (0.0001 * 3, 0.0003, 0),
+    (0.1 + 0.2, 0.3, 0), (0.3, 0.1 + 0.2, 0), (1, 1.0004, 0), (1, 1.004, 0.004), (None, 0, 0),
+    (None, 1, 1)])
+def test_a_small_need_is_judged_as_what_it_is(auth_client, app, stocked, unit, dated,
+                                              there, need, short):
+    from app.services.planning import analyze_demand, analyze_demand_phased
+    stocked("Salt", 1, "kg")
+    if there:
+        stocked("Yeast", there, unit)
+    when = {"neededBy": (date.today() + timedelta(days=1)).isoformat()} if dated else {}
+    asked = [{"name": "Yeast", "quantity": need, "unit": unit, **when}]
+    with app.app_context():
+        gid = db.session.query(Product).first().group_id
+        plans = [analyze_demand_phased(gid, asked)] + ([] if dated else [analyze_demand(gid, asked)])
+    for plan in plans:
+        [row] = plan["items"]
+        assert (row["have"], row["shortfall"], plan["canMakeAll"]) == (
+            not short, pytest.approx(short), not short)
+        assert [s["quantity"] for s in plan["shortfall"]] == ([pytest.approx(short)] if short else [])
+        assert ("firstShortfallDate" in row) == bool(short and dated)
+
+
+def test_a_little_yeast_gets_on_the_shopping_list(auth_client):
+    asked = {"items": [{"name": "Yeast", "quantity": 0.004, "unit": "kg"}]}
+    said = auth_client.post(f"{API}/plan/check", json=asked).get_json()
+    assert (said["canMakeAll"], said["items"][0]["have"], said["items"][0]["onHand"]) == (
+        False, False, 0)
+    auth_client.post(f"{API}/integrations/mymeal/plan", json={"meal": "x", **asked})
+    [item] = auth_client.post(f"{API}/plan/order").get_json()["items"]
+    assert (item["name"], item["quantity"], item["unit"]) == ("Yeast", 0.004, "kg")
+
+
+def test_an_import_says_what_it_left_out(auth_client):
+    said = auth_client.post(f"{API}/import", json={
+        "locations": [{"name": " "}, {"name": "Shed"}],
+        "ownFoods": [{"name": "Gochujang", "measures": [{**CUP, "weight": "heavy"}]}, "odd"],
+        "itemWeights": [{"foodKey": GARLIC, **one("clove", 5)}, {"foodKey": GARLIC, **one("cup", 5)},
+                        {"foodKey": "", **one("bulb", 50)}],
+        "products": [{"name": "Beans", "packWeight": {"unit": "tin", "net": 1, "drained": 9,
+                                                      "weightUnit": "g"}}, {"name": ""}],
+        "stock": [{"quantity": 1}], "shopping": [{"quantity": 1}]}).get_json()
+    assert (said["imported"]["locations"], said["imported"]["products"]) == (1, 1)
+    assert [(s["kind"], s["name"]) for s in said["skipped"]] == [
+        ("location", ""), ("ownFood", "Gochujang"), ("ownFood", ""), ("itemWeight", "cup"),
+        ("itemWeight", "bulb"), ("packWeight", "Beans"), ("product", ""), ("stock", ""),
+        ("shopping", "")]
+    assert all(s["reason"].endswith(".") for s in said["skipped"])
+    again = auth_client.post(f"{API}/import", json={
+        "locations": [{"name": "Shed"}], "products": [{"name": "Beans"}],
+        "itemWeights": [{"foodKey": GARLIC, **one("clove", 5)}]}).get_json()
+    assert again["skipped"] == []                   # there already is not left out
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_a_weight_that_another_device_deletes_meanwhile_is_a_409(auth_client, app, stocked,
+                                                                 monkeypatch, own):
+    """The row, or the own food, is read here and gone when this request writes to it."""
+    pid = stocked("Garlic", 100, "g", None if own else GARLIC)
+    key = GARLIC
+    if own:
+        key = auth_client.post(f"{API}/products/{pid}/food-identity/own",
+                               json={"name": "Gochujang"}).get_json()["foodKey"]
+    else:
+        weigh(auth_client, GARLIC, one("clove", 5))
+    module, name, table = ((own_foods, "get", "own_foods") if own
+                           else (item_weights, "of", "food_item_weights"))
+    real = getattr(module, name)
+
+    def late(*a, **kw):
+        found = real(*a, **kw)
+        db.session.flush()
+        if armed and not own or armed and db.session.query(FoodItemWeight).count():
+            armed.clear()
+            db.session.connection().exec_driver_sql(f"DELETE FROM {table}")
+        return found
+    armed = [True]
+    monkeypatch.setattr(module, name, late)
+    r = auth_client.put(f"{API}/foods/{key}/item-weights", json={"items": [one("clove", 7)]})
+    assert not armed and r.status_code == 409 and "another device" in r.get_json()["error"]
+    with app.app_context():                         # all of it is rolled back
+        assert [w.weight for w in db.session.query(FoodItemWeight)] == ([] if own else [5])

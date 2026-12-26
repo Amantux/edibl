@@ -771,7 +771,7 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
       <AllergenPanel v-if="!sheetMode && sheetAllergens !== undefined"
                      :block="sheetAllergens" />
       <ProductFood v-if="sheetFor.product && (!sheetMode || sheetMode==='food')"
-                   :product="sheetFor.product" :picking="sheetMode==='food'"
+                   :product="sheetFor.product" :unit="sheetFor.unit" :picking="sheetMode==='food'"
                    @update:picking="sheetMode = $event ? 'food' : ''" />
 
       <template v-if="!sheetMode">

@@ -123,7 +123,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
   <section class="pf" aria-label="Matched food">
     <h3 class="pf-title">{{ panel === 'pack' ? 'Pack weight' : 'Matched food' }}</h3>
     <WeightForm v-if="panel === 'items'" kind="items" :food="identity.food" :subject="subject" :save="saveItems" @cancel="emit('update:picking', false)" />
-    <WeightForm v-else-if="panel === 'pack'" kind="pack" :pack="identity?.packWeight" :subject="subject" :unit="unit" :save="savePack" @cancel="emit('update:picking', false)" />
+    <WeightForm v-else-if="panel === 'pack'" kind="pack" :pack="identity?.packWeight" :second="identity?.remembered?.pack === 'otherBarcode'" :subject="subject" :unit="unit" :save="savePack" @cancel="emit('update:picking', false)" />
     <OwnFoodForm v-else-if="panel === 'food'" :food="identity.food" :subject="subject" :save="edit"
                  @cancel="emit('update:picking', false)" @deleted="changed" />
     <template v-else-if="picking">

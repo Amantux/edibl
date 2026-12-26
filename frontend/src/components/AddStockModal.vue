@@ -74,6 +74,7 @@ async function loadData() {
     categories: meta.categories || [], units: meta.units || [], families: [],
     storageMethods: meta.storageMethods || [] }
   loaded.value = true
+  applyProductDefaults()          // for a name typed before the list was here
 }
 
 // server-side item-name autocomplete (debounced)
@@ -89,13 +90,19 @@ function onNameInput() {
   }, 180)
 }
 
+// A unit the app filled in may be replaced by a better guess; one a person chose may not.
+let guessedUnit = 'count'
+const unitIsGuess = () => !form.value.unit || form.value.unit === 'count' || form.value.unit === guessedUnit
+function guessUnit(u) { if (u && unitIsGuess()) form.value.unit = guessedUnit = u }
 function applyProductDefaults() {
   const key = (form.value.productName || '').trim().toLowerCase()
   const p = productMap.value[key]
   if (p) {
     if (!form.value.category) form.value.category = p.category || ''
     if (!form.value.family) form.value.family = p.family || ''
-    if ((!form.value.unit || form.value.unit === 'count') && p.defaultUnit) form.value.unit = p.defaultUnit
+    // Counted as its pack was weighed, or that weight could not be used.
+    if (p.packUnit) guessUnit(p.packUnit)
+    else if ((!form.value.unit || form.value.unit === 'count') && p.defaultUnit) guessUnit(p.defaultUnit)
   }
   if (!form.value.locationId && productLocationMode.value[key]) {
     form.value.locationId = productLocationMode.value[key]
@@ -118,7 +125,7 @@ async function classifyAndFill() {
     if (token !== classifyToken) return
     if (!form.value.category && c.category) form.value.category = c.category
     if (!form.value.family && c.family) form.value.family = c.family
-    if ((!form.value.unit || form.value.unit === 'count') && c.unit) form.value.unit = c.unit
+    if ((!form.value.unit || form.value.unit === 'count') && c.unit) guessUnit(c.unit)
     if (form.value.storageMethod === 'refrigerated' && c.storageMethod) form.value.storageMethod = c.storageMethod
     form.value.itemType = c.itemType || 'food'
     // Default placement: fill when the user hasn't picked an area and history
@@ -184,6 +191,8 @@ let zxingReader = null
 let zxingControls = null
 const label = ref({ barcode: '', packSize: '' })     // what the label of a scanned pack says
 const scanned = ref({ code: '', says: '' })          // the last code looked up, once each
+const scanLine = ref(null)
+watch(() => scanned.value.says, (says) => { if (says) scanLine.value?.scrollIntoView({ block: 'nearest' }) }, { flush: 'post' })
 async function lookupBarcode() {
   const code = (form.value.barcode || '').trim()
   if (!code || code === scanned.value.code) return
@@ -204,9 +213,7 @@ async function lookupBarcode() {
       if (hit.category && hit.category !== 'other') form.value.category = hit.category
       if (hit.family) form.value.family = hit.family
       applyProductDefaults()
-      // Counted as it was weighed, or the remembered weight could not be used.
-      const packUnit = res.remembered?.pack?.unit
-      if (packUnit && form.value.unit === 'count') form.value.unit = packUnit
+      guessUnit(res.found ? hit.packUnit : res.remembered?.pack?.unit)
       // Classify so a scanned item gets a real category / storage / unit (and a
       // sane estimated expiry) instead of the blank-form defaults.
       await classifyAndFill()
@@ -305,6 +312,7 @@ watch(() => props.modelValue, async (v) => {
   if (!v) return
   showMore.value = false
   form.value = blankForm()
+  guessedUnit = 'count'
   scanned.value = { code: '', says: '' }
   classifyHint.value = ''
   if (!loaded.value) await loadData(); else loadData()  // first open awaits; later refresh in bg
@@ -366,7 +374,7 @@ watch(() => props.modelValue, async (v) => {
             <input v-model="form.barcode" placeholder="scan or type" @keyup.enter="lookupBarcode" @blur="lookupBarcode" /></label>
           <button type="button" class="secondary" style="align-self:flex-end;height:38px" @click="startScan">📷 Scan</button>
         </div>
-        <p class="muted" role="status" style="margin:4px 0 0">{{ scanned.code === form.barcode.trim() ? scanned.says : '' }}</p>
+        <p ref="scanLine" class="muted" role="status" style="margin:4px 0 0">{{ scanned.code === form.barcode.trim() ? scanned.says : '' }}</p>
         <div v-if="scanning" class="scanbox"><video ref="scanVideo" muted playsinline></video>
           <button type="button" class="ghost sm" @click="stopScan">Stop</button></div>
       </template>

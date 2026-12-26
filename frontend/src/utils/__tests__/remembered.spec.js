@@ -20,6 +20,6 @@ describe('what a barcode brought back', () => {
     expect(rememberedLine({ ...none, pack, packIs: 'otherSize' }, 'Jar')).toMatch(/another size now.*isn’t used.*\nTo weigh this pack, open/)
   })
   it('questions a weight that was given for another barcode', () => {
-    expect(rememberedLine({ ...none, pack, packIs: 'otherBarcode' }, 'Jar', true)).toMatch(/from its other barcode: 1 tin.*\nDifferent size\? Tap Check\./)
+    expect(rememberedLine({ ...none, pack, packIs: 'otherBarcode' }, 'Jar', true)).toMatch(/from its other barcode: 1 tin.*\nSame size\? Tap Check\./)
   })
 })

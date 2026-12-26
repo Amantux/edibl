@@ -14,6 +14,7 @@ const props = defineProps({
   kind: { type: String, required: true },            // 'items' | 'pack'
   food: { type: Object, default: null },             // for items: { name, items, listedItems }
   pack: { type: Object, default: null },
+  second: { type: Boolean, default: false },         // opened to answer about its second barcode
   unit: { type: String, default: '' },               // what the stock is counted in
   subject: { type: Object, required: true },         // what "Look it up" looks up
   save: { type: Function, required: true },
@@ -108,6 +109,7 @@ async function submit() {
       <ItemWeights v-if="choices" ref="itemPart" v-model="rows" start :choices="choices" :listed="food.listedItems" />
     </template>
     <template v-else>
+      <p v-if="second" class="wf-second">This changes the weight of every {{ subject.name }}, also the ones you already have. If this pack is another size, add it as its own product instead: scan it again and put the size in the name.</p>
       <p class="wf-help">It’s on the label. This is for this product only: another brand’s tin can differ.</p>
       <template v-if="choices">
         <p :id="`${id}-in`" class="wf-label">What do you buy it in?</p>
@@ -142,6 +144,7 @@ async function submit() {
 <style scoped>
 .wf { outline: none; }
 .wf-title { margin: 0 0 8px; font-size: 1.05rem; overflow-wrap: anywhere; }
+.wf-second { margin: 0 0 12px; font-size: .9rem; }
 .wf-help { margin: 0 0 12px; font-size: .85rem; color: var(--muted); }
 .wf-after { margin-top: 12px; }
 .wf-look { margin-bottom: 12px; }

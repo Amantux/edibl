@@ -83,3 +83,44 @@ def test_another_size_is_offered_the_food_chosen_before(app_url, phone):
     sheet.get_by_role("button", name="Choose").click()
     sheet.get_by_role("button", name="Honey Chosen before for Zesty dip 200 g").click()
     sheet.get_by_text("Food: Honey").wait_for()
+
+
+def test_a_second_barcode_is_asked_about_and_can_become_its_own_product(app_url, phone):
+    first = _api(app_url, "POST", "/stock", {"name": "Zingy sauce", "quantity": 1, "unit": "tin",
+                                             "barcode": "4000000000042"})["product"]["id"]
+    _api(app_url, "PUT", f"/products/{first}/pack-weight", {"unit": "tin", "net": 400, "weightUnit": "g"})
+    phone.goto(f"{app_url}/#/stock?add=1")
+    name = phone.get_by_label("What is it?")
+    name.fill("Zingy sauce")
+    name.press("Tab")
+    phone.get_by_role("button", name="More options").click()
+    phone.get_by_label("Barcode").fill("4000000000059")
+    phone.get_by_label("Barcode").press("Enter")
+    line = phone.get_by_text("Barcode not recognized")
+    line.wait_for()
+    phone.wait_for_timeout(300)
+    box, sheet = line.bounding_box(), phone.locator(".modal").last.bounding_box()
+    assert box["y"] + box["height"] <= sheet["y"] + sheet["height"] + 1        # it can be seen
+    phone.get_by_role("button", name="Add", exact=True).last.click()
+    phone.get_by_text("It uses the weight from its other barcode: 1 tin holds 400 g.").wait_for()
+    phone.get_by_role("button", name="Check", exact=True).click()
+    sheet = phone.get_by_role("dialog", name="Item actions")
+    sheet.get_by_text("Given for another barcode. Does it fit this pack?").wait_for()
+    assert sheet.get_by_text("1 tin ·").count() == 1              # counted as it was weighed
+    sheet.get_by_role("button", name="Change the pack weight").click()
+    sheet.get_by_text("This changes the weight of every Zingy sauce").wait_for()
+
+    # The way it names: the same code, with the size in the name.
+    phone.goto(f"{app_url}/#/dashboard")
+    _type_barcode(phone, app_url, "4000000000059")
+    phone.get_by_text("Known: Zingy sauce").wait_for()
+    phone.get_by_label("What is it?").fill("Zingy sauce 200 g")
+    phone.get_by_label("What is it?").press("Tab")
+    phone.get_by_text("auto-filled").wait_for()               # it moves the buttons down
+    phone.get_by_role("button", name="Add", exact=True).last.click()
+    phone.get_by_label("What is it?").wait_for(state="detached")
+    own = _api(app_url, "GET", "/products/barcode/4000000000059")["product"]
+    assert own["name"] == "Zingy sauce 200 g" and own["id"] != first
+    assert _api(app_url, "GET", f"/products/{own['id']}/food-identity")["packWeight"] is None
+    left = _api(app_url, "GET", f"/products/{first}/food-identity")
+    assert left["packWeight"]["net"] == 400 and left["remembered"]["pack"] == ""

@@ -154,7 +154,9 @@ async function submitAdd(keepOpen) {
   for (const k of ['bestBy', 'locationId', 'barcode', 'freshness', 'family', 'source', 'category', 'brand']) {
     if (!body[k]) delete body[k]
   }
-  if (label.value.barcode === body.barcode && label.value.packSize) body.packSize = label.value.packSize
+  if (label.value.barcode === body.barcode) {
+    for (const k of ['packSize', 'allergens', 'nutrition']) if (label.value[k]) body[k] = label.value[k]
+  }
   let said
   try {
     said = await api.post('/stock', body)
@@ -189,7 +191,7 @@ const scanVideo = ref(null)
 let scanStream = null
 let zxingReader = null
 let zxingControls = null
-const label = ref({ barcode: '', packSize: '' })     // what the label of a scanned pack says
+const label = ref({ barcode: '' })     // { packSize, allergens, nutrition }: what the label of a scanned pack says
 const scanned = ref({ code: '', says: '' })          // the last code looked up, once each
 const scanLine = ref(null)
 watch(() => scanned.value.says, (says) => { if (says) scanLine.value?.scrollIntoView({ block: 'nearest' }) }, { flush: 'post' })
@@ -203,7 +205,7 @@ async function lookupBarcode() {
     const res = await api.get('/products/barcode/' + encodeURIComponent(code))
     if (late()) return
     const hit = res.found ? res.product : res.suggestion
-    label.value = { barcode: code, packSize: res.suggestion?.packSize || '' }
+    label.value = { ...(res.label || res.suggestion), barcode: code }
     if (hit) {
       form.value.productName = form.value.productName || hit.name || ''
       if (hit.brand) form.value.brand = hit.brand

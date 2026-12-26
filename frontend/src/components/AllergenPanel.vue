@@ -104,16 +104,27 @@ function rows(block) {
 
   <div v-else class="al">
     <h3 class="al-h">What this contains
-      <span class="muted al-sub">— allergens declared on the label</span>
+      <span class="muted al-sub">— allergens declared on the {{ block.labelsRead > 1 ? 'labels' : 'label' }}</span>
     </h3>
 
     <!-- The dangerous case, and it leads with the caveat rather than trailing
          it: a label that declares nothing must not read, at a glance, as a
          free-from list. The reassuring half never stands alone. -->
     <p v-if="block.declaresNothing" class="al-lead">
-      <strong>The label declares no allergens — which is not "free from".</strong>
+      <strong>{{ block.labelsRead > 1 ? 'The labels that were read declare'
+        : block.unreadPacks ? 'The one label that was read declares' : 'The label declares' }} no allergens — which is not "free from".</strong>
       Open Food Facts lists allergens from community-entered ingredient text, so
-      nothing below rules an allergen out. Check the packaging yourself.
+      nothing below rules an allergen out.
+      <template v-if="!block.unreadPacks">Check the packaging yourself.</template>
+    </p>
+
+    <p v-if="block.unreadPacks" class="al-lead">
+      <!-- The panel knows the product, not which pack is in the reader's hand. -->
+      <template v-if="block.unreadPacks === 1"><strong>One pack of this product has a label that has not been read.</strong>
+        It may be the one you have, and it may contain something else.</template>
+      <template v-else><strong>{{ block.unreadPacks }} packs of this product have labels that have not been read.</strong>
+        Yours may be one of them, and they may contain something else.</template>
+      Check the packaging yourself.
     </p>
 
     <dl class="al-rows">
@@ -153,7 +164,8 @@ function rows(block) {
       Read from {{ block.source === 'openfoodfacts' ? 'Open Food Facts' : block.source }}
       <span v-if="block.screenedAt">on {{ block.screenedAt }}</span>
       against {{ block.rulesetVersion }}.
-      This reports what one package's label says — it is not a safety check.
+      <template v-if="block.labelsRead > 1">This combines the labels of {{ block.labelsRead }} packs with different barcodes. For each allergen it shows the most serious result from any of them.</template>
+      This reports what {{ block.labelsRead > 1 ? 'those labels say' : 'one package\'s label says' }} — it is not a safety check.
       Always read the packaging.
     </p>
   </div>

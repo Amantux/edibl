@@ -10,6 +10,7 @@ import AddStockModal from '../components/AddStockModal.vue'
 import AllergenPanel from '../components/AllergenPanel.vue'
 import ProductFood from '../components/ProductFood.vue'
 import { downscale } from '../utils/photo'
+import { rememberedLine } from '../utils/remembered'
 
 const { tossing, canToss, tossLot } = useToss()
 const addInitialName = ref('')
@@ -327,7 +328,10 @@ async function submitBulk() {
   for (const k of ['locationId', 'category', 'family', 'source']) if (!shared[k]) delete shared[k]
   const res = await api.post('/stock/bulk', { shared, items: rows })
   showBulk.value = false; bulk.value = blankBulk(); receiptText.value = ''
-  flash(`Added ${res.created} items.`); await refresh()
+  const said = (res.remembered || []).map((r) => rememberedLine(r, r.name)).join('\n')
+  if (said) ui.info(said, { timeout: 12000 })
+  else flash(`Added ${res.created} items.`)
+  await refresh()
 }
 // Stage the parsed rows into the review queue instead of adding directly — for
 // lower-confidence extractions you want to double-check first.

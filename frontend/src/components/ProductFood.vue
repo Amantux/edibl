@@ -2,7 +2,7 @@
 // One product's food, in its details: what it is, and a way to choose, change,
 // confirm or clear it. The parent owns `picking` so it can hide its other actions
 // while the picker is open.
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../api'
 import { ui } from '../ui'
 import { dataChanged } from '../live'
@@ -32,6 +32,7 @@ watch(() => props.picking, (open) => { if (!open) { form.value = false; panel.va
 // (A stock list has no barcodes, and "Look it up" says when it sends one.)
 const full = computed(() => ({ ...props.product, barcode: identity.value?.barcode }))
 const subject = computed(() => ({ productId: full.value.id, name: full.value.name, brand: full.value.brand, barcode: full.value.barcode }))
+const packButton = ref(null)
 let unsure = []                   // the adds that got no reply; one may have landed
 
 const url = (id) => `/products/${id}/food-identity`
@@ -112,6 +113,8 @@ async function packFits() {
   catch (e) { ui.error(explain(e)) }
   finally { busy.value = false }
   await load()
+  await nextTick()
+  packButton.value?.focus()        // the button that was tapped is gone
 }
 const dismiss = () => save((u) => api.post(`${u}/dismiss`, { expected: identity.value.state }),
   `${props.product.name}: nothing fits. Edibl won’t ask again.`)
@@ -169,8 +172,8 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
       </span>
     </p>
     <p v-if="!picking && identity" class="pf-line">
-      <span class="pf-text"><template v-if="identity.packWeight">{{ packLine(identity.packWeight) }}<template v-for="k in ['net', 'drained']" :key="k"><FoundFrom v-if="identity.packWeight.found?.[k]" :label="k === 'net' ? 'Net weight' : 'Drained weight'" :found="identity.packWeight.found[k]" /></template><span v-if="identity.remembered?.pack" class="pf-ask">{{ identity.remembered.pack === 'otherBarcode' ? 'Given for another barcode. Does it fit this pack?' : 'Remembered from this barcode. Same size pack?' }}</span></template><template v-else>Pack weight: not given</template></span>
-      <span class="pf-acts"><button v-if="identity.remembered?.pack" type="button" class="linkbtn" :disabled="busy" @click="packFits">It fits</button><button type="button" class="linkbtn" :aria-label="identity.packWeight ? 'Change the pack weight' : 'Add a pack weight'" @click="openPanel('pack')">{{ identity.packWeight ? 'Change' : 'Add' }}</button></span></p>
+      <span class="pf-text"><template v-if="identity.packWeight">{{ packLine(identity.packWeight) }}<template v-for="k in ['net', 'drained']" :key="k"><FoundFrom v-if="identity.packWeight.found?.[k]" :label="k === 'net' ? 'Net weight' : 'Drained weight'" :found="identity.packWeight.found[k]" /></template><span v-if="identity.remembered?.pack" class="pf-ask">{{ identity.remembered.pack === 'otherBarcode' ? 'This weight is from another barcode. Is this pack the same size?' : 'Remembered from this barcode. Same size pack?' }}</span></template><template v-else>Pack weight: not given</template></span>
+      <span class="pf-acts"><button v-if="identity.remembered?.pack" type="button" class="linkbtn" :disabled="busy" @click="packFits">Same size</button><button ref="packButton" type="button" class="linkbtn" :aria-label="identity.packWeight ? 'Change the pack weight' : 'Add a pack weight'" @click="openPanel('pack')">{{ identity.packWeight ? 'Change' : 'Add' }}</button></span></p>
   </section>
 </template>
 

@@ -63,9 +63,12 @@ def test_a_remembered_barcode_says_so_and_is_changed_in_one_tap(app_url, phone):
     sheet.get_by_text("Food: Garlic").wait_for()
     # Now it is their own answer; the weight was not looked at yet.
     assert sheet.get_by_text("Remembered from this barcode.", exact=True).count() == 0
-    sheet.get_by_role("button", name="It fits").click()
+    sheet.get_by_role("button", name="Same size").click()
     sheet.get_by_text("Same size pack?").wait_for(state="detached")
     sheet.get_by_text("1 jar holds 340 g").wait_for()
+    # The button tapped is gone, so the keyboard is on the one that is left.
+    phone.wait_for_function(
+        "() => document.activeElement?.getAttribute('aria-label') === 'Change the pack weight'")
 
 
 def test_another_size_is_offered_the_food_chosen_before(app_url, phone):
@@ -105,7 +108,7 @@ def test_a_second_barcode_is_asked_about_and_can_become_its_own_product(app_url,
     phone.get_by_text("It uses the weight from its other barcode: 1 tin holds 400 g.").wait_for()
     phone.get_by_role("button", name="Check", exact=True).click()
     sheet = phone.get_by_role("dialog", name="Item actions")
-    sheet.get_by_text("Given for another barcode. Does it fit this pack?").wait_for()
+    sheet.get_by_text("This weight is from another barcode. Is this pack the same size?").wait_for()
     assert sheet.get_by_text("1 tin ·").count() == 1              # counted as it was weighed
     sheet.get_by_role("button", name="Change the pack weight").click()
     sheet.get_by_text("This changes the weight of every Zingy sauce").wait_for()
@@ -124,3 +127,79 @@ def test_a_second_barcode_is_asked_about_and_can_become_its_own_product(app_url,
     assert _api(app_url, "GET", f"/products/{own['id']}/food-identity")["packWeight"] is None
     left = _api(app_url, "GET", f"/products/{first}/food-identity")
     assert left["packWeight"]["net"] == 400 and left["remembered"]["pack"] == ""
+
+
+def _label(page, code, size, *contains):
+    """This code's label, as Open Food Facts would give it: the test server cannot ask."""
+    block = {"source": "openfoodfacts", "rulesetVersion": "allergens/test", "verdicts": [
+        {"allergen": a, "label": a.capitalize(), "state": "contains" if a in contains
+         else "unknown", "evidence": []} for a in ("milk", "soybeans", "egg")]}
+
+    def answer(route):
+        r = route.fetch()
+        body = r.json()
+        found = {"packSize": size, "allergens": block, "nutrition": None}
+        if body["found"]:
+            body["label"] = found
+        else:
+            body["suggestion"] = {"name": "Zappy cream", "brand": "", "category": "other",
+                                  "barcode": code, "source": "openfoodfacts", **found}
+        route.fulfill(response=r, json=body)
+    page.route(f"**/products/barcode/{code}", answer)
+
+
+def test_two_packs_with_two_labels_show_the_worst_of_both(app_url, phone):
+    first, second = "4000000000066", "4000000000073"
+    _label(phone, first, "400 g", "soybeans")
+    _label(phone, second, "800 g", "milk")
+    _type_barcode(phone, app_url, first)
+    phone.get_by_text("Found “Zappy cream”").wait_for()
+    phone.get_by_role("button", name="Add", exact=True).last.click()
+    phone.get_by_label("What is it?").wait_for(state="detached")
+    pid = _api(app_url, "GET", f"/products/barcode/{first}")["product"]["id"]
+    _api(app_url, "PUT", f"/products/{pid}/pack-weight", {"unit": "tin", "net": 400, "weightUnit": "g"})
+
+    def sheet():
+        phone.goto(f"{app_url}/#/dashboard")
+        phone.goto(f"{app_url}/#/stock")
+        phone.get_by_placeholder("Search stock", exact=False).fill("Zappy cream")
+        phone.locator("tr.grp").first.click()
+        phone.locator("tr.lot").first.get_by_role("button", name="⋯").click()
+        return phone.get_by_role("dialog", name="Item actions")
+
+    # A second barcode whose label nobody read is said, not covered by the first one's.
+    _api(app_url, "POST", "/stock", {"name": "Zappy cream", "quantity": 1, "barcode": second})
+    s = sheet()
+    s.get_by_text("One pack of this product has a label that has not been read.").wait_for()
+    assert s.locator("dd", has_text="Milk").inner_text().count("Soybeans") == 0
+
+    phone.goto(f"{app_url}/#/dashboard")
+    _type_barcode(phone, app_url, second)
+    phone.get_by_text("Known: Zappy cream").wait_for()
+    phone.get_by_role("button", name="Add", exact=True).last.click()
+    phone.get_by_label("What is it?").wait_for(state="detached")
+    s = sheet()
+    s.get_by_text("This combines the labels of 2 packs with different barcodes").wait_for()
+    contains = s.locator("dd.al-tone-bad").all_inner_texts()
+    assert "Milk" in " ".join(contains) and "Soybeans" in " ".join(contains)
+
+
+def test_a_label_with_another_size_says_so(app_url, phone):
+    pid = _api(app_url, "POST", "/stock", {"name": "Zippy peas", "quantity": 1, "unit": "tin",
+                                           "barcode": "4000000000080"})["product"]["id"]
+    _api(app_url, "PUT", f"/products/{pid}/pack-weight", {"unit": "tin", "net": 400, "weightUnit": "g"})
+    _label(phone, "4000000000097", "800 g")
+    phone.goto(f"{app_url}/#/stock?add=1")
+    phone.get_by_label("What is it?").fill("Zippy peas")
+    phone.get_by_label("What is it?").press("Tab")
+    phone.get_by_role("button", name="More options").click()
+    phone.get_by_label("Barcode").fill("4000000000097")
+    phone.get_by_label("Barcode").press("Enter")
+    phone.get_by_text("Found “Zappy cream”").wait_for()
+    assert phone.get_by_label("What is it?").input_value() == "Zippy peas"
+    phone.get_by_role("button", name="Add", exact=True).last.click()
+    phone.get_by_text("This pack’s label says 800 g, but Edibl still uses the weight from "
+                      "its other barcode: 1 tin holds 400 g.").wait_for()
+    phone.get_by_role("button", name="Check", exact=True).click()
+    s = phone.get_by_role("dialog", name="Item actions")
+    s.get_by_text("1 tin holds about 400 g").wait_for()

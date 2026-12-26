@@ -75,7 +75,7 @@ export function itemLine({ item, weight, weightUnit, source }) {
 /** "1 tin holds 400 g, 240 g drained", or ''. A looked-up weight is "about". */
 export function packLine(pack) {
   if (!pack?.unit || (!pack.net && !pack.drained)) return ''
-  const w = (k) => `${pack.found?.[k] ? 'about ' : ''}${exact(pack[k])} ${pack.weightUnit}`
+  const w = (k) => `${pack.unsure || pack.found?.[k] ? 'about ' : ''}${exact(pack[k])} ${pack.weightUnit}`
   return `${oneOf(pack.unit)} holds ${pack.net ? w('net') : ''}${pack.net && pack.drained ? ', ' : ''}${pack.drained ? `${w('drained')} drained` : ''}`
 }
 

@@ -17,9 +17,13 @@ describe('what a barcode brought back', () => {
     expect(rememberedLine({ ...none, noneFit: true }, 'Jar')).toContain('none of the listed foods fit.\nNot right?')
   })
   it('says why an old weight is not used', () => {
-    expect(rememberedLine({ ...none, pack, packIs: 'otherSize' }, 'Jar')).toMatch(/another size now.*isn’t used.*\nTo weigh this pack, open/)
+    expect(rememberedLine({ ...none, pack, packIs: 'otherSize', label: '800 g' }, 'Jar')).toMatch(/label says 800 g now.*isn’t used.*\nTo change the weight, open/)
   })
   it('questions a weight that was given for another barcode', () => {
     expect(rememberedLine({ ...none, pack, packIs: 'otherBarcode' }, 'Jar', true)).toMatch(/from its other barcode: 1 tin.*\nSame size\? Tap Check\./)
+  })
+  it('says so when the label of this pack gives another size', () => {
+    expect(rememberedLine({ ...none, pack, packIs: 'otherBarcode', label: '800 g' }, 'Jar', true))
+      .toMatch(/label says 800 g, but Edibl still uses the weight.*400 g.*\nTo change the weight, tap Check\./)
   })
 })

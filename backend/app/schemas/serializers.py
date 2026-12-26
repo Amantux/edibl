@@ -209,6 +209,8 @@ def product_out(p):
         "id": p.id, "name": p.name, "brand": p.brand, "category": p.category,
         "family": p.family or "",
         "barcode": p.barcode, "defaultUnit": p.default_unit,
+        # What its pack weight is for ("tin"), so that new stock is counted the same.
+        "packUnit": p.pack_unit or "",
         # Explicit tracking mode (may be "") plus the effective one the UI should use.
         "trackingMode": getattr(p, "tracking_mode", "") or "",
         "effectiveTrackingMode": effective_tracking_mode(p),

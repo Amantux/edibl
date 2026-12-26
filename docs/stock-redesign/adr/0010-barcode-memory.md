@@ -30,7 +30,8 @@ size, another shop), which was never stored anywhere although the screen promise
   marked, and the details ask "Same size pack?" until somebody taps "It fits" or changes it.
 - **A second barcode** leads to its product from then on. The pack weight was given for the first
   one, so the message says so and the details ask whether it fits until somebody answers, unless the
-  label gives the same weight. The product still has one pack weight. Naming another product with that barcode moves it there.
+  label gives the same weight. The product still has one pack weight. The form says that a change is for every pack of the
+  product, and how to add another size as its own. Naming another product with that barcode moves it there.
 - **Another size with its own barcode and product** (same brand and name without the size) is offered
   the food chosen before, first in the list. It is a suggestion, never applied.
 

@@ -165,8 +165,9 @@ def data_import():
     own_key = {}
     # Every limit is checked before anything is written, so no Invalid comes after a write
     # and the savepoints below have nothing to undo today. They stay so that a check added
-    # later cannot leave half an entry behind. The update changes nothing: SQLite commits a savepoint that opens the transaction, and an
-    # import that fails further on has to leave nothing behind.
+    # later cannot leave half an entry behind.
+    # The update changes nothing. SQLite commits a savepoint that opens the transaction, and
+    # an import that fails further on has to leave nothing behind.
     db.session.query(Group).filter_by(id=gid).update({"id": gid}, synchronize_session=False)
     entries = data.get("ownFoods")
     for entry in entries if isinstance(entries, list) else []:

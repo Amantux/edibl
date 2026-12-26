@@ -69,6 +69,8 @@ SCORE_BRAND_CONTAINS = 0.3
 SCORE_CATEGORY = 0.3
 SCORE_DESCRIPTION = 0.2
 ANSWERED = "your answer"
+# Longer than any food's name. Reading claims takes long on a very long word.
+QUERY_MAX = 500
 
 
 class _Asked:
@@ -142,7 +144,7 @@ def rank(gid, query, products, *, item_types=None, allow_substring=True) -> list
     """`match_products` for products that are already loaded."""
     nq = normalize(query)
     said = (query or "").strip().lower()
-    if not said:
+    if not said or len(said) > QUERY_MAX:
         return []
     out: list[Candidate] = []
     asked = _Asked(gid, query, products)

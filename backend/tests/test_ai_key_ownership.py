@@ -736,11 +736,12 @@ class _Page:
         return (self.env_url if self.env_url and self.env_provider in ("", provider)
                 else URLS[provider])
 
-    def old_install(self):
+    def old_install(self, shape):
         """Rows of the previous version, from a known past."""
-        shape = self.rng.choice(["single", "single", "chat switched", "area switched", "ha"])
         a, b = self.rng.sample(VENDORS, 2)
-        url = self.rng.choice(["", f"https://old{self.next()}.example"])
+        url = f"https://old{self.next()}.example"
+        if shape in ("single", "area switched"):
+            url = self.rng.choice(["", url])
         key = f"KEY-{self.next()}"
         self.set_env("")
         self.home[key] = urlsplit(url or URLS[a]).hostname
@@ -912,7 +913,7 @@ def test_no_settings_history_sends_a_key_anywhere_but_its_server(app, auth_clien
         page = _Page(app, auth_client, gid, rng, old_page)
         page.set_env(rng.choice(VENDORS + ("", "homeassistant")))
         if seed % 2:
-            page.old_install()
+            page.old_install(("ha", "chat switched", "single", "area switched")[seed // 2 % 4])
             _restart(app)
         page.load()
         if seed % 2 and page.must_work:

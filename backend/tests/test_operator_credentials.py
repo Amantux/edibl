@@ -114,7 +114,8 @@ def test_env_key_never_follows_a_job_base_url(app, auth_client, gid, opts, store
     _env(app)
     _save(auth_client, provider=ui_provider)
     if stored:
-        r = auth_client.put("/api/v1/assistant/job-settings", json={"enrich": opts})
+        r = auth_client.put("/api/v1/assistant/job-settings", json={
+            "enrich": {"provider": ui_provider or "openai", **opts}})
         assert r.status_code == 200
     with app.app_context():
         cfg = assistant.job_cfg(gid, "enrich", {} if stored else opts)
@@ -161,14 +162,14 @@ def test_ui_key_goes_to_the_ui_url(app, auth_client, gid, wire, reader):
                         for h, hdrs in wire)
 
 
-def test_ui_and_per_request_keys_follow_a_per_request_url(app, auth_client, wire):
+def test_only_a_per_request_key_follows_a_per_request_url(app, auth_client, wire):
+    """The saved one is for the server it was saved with."""
     _env(app)
     _save(auth_client, provider="openai", apiKey=UI_KEY)
     auth_client.post("/api/v1/assistant/models", json={"baseUrl": "https://mine.example"})
     auth_client.post("/api/v1/assistant/models",
                      json={"baseUrl": "https://mine.example", "apiKey": REQ_KEY})
-    assert [hdrs["authorization"] for _h, hdrs in wire] == [
-        f"Bearer {UI_KEY}", f"Bearer {REQ_KEY}"]
+    assert [hdrs.get("authorization") for _h, hdrs in wire] == [None, f"Bearer {REQ_KEY}"]
 
 
 @pytest.mark.parametrize("env", [{"provider": "", "key": ""}, {"provider": "openai"}])
@@ -180,16 +181,17 @@ def test_keyless_local_ollama_from_the_ui(app, auth_client, gid, wire, env):
     assert [hdrs.get("authorization") for _h, hdrs in wire] == [None]
 
 
-def test_a_withheld_key_is_explained(app, auth_client, gid, wire):
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_withheld_key_is_explained(app, auth_client, gid, wire, status):
     """The upgrade case: UI URL + env key used to work. The refusal must say what
     to do, on every surface, and not as a raw upstream error."""
     _env(app)
     _save(auth_client, baseUrl="https://mine.example/v1")
-    wire.status = 401
+    wire.status = status
     hint = "enter a key for this base URL next to it in Settings"
     assert hint in _read(app, gid, "chat")["reply"]
     assert hint in str(_read(app, gid, "stream"))
-    assert isinstance(_read(app, gid, "complete"), assistant.OperatorKeyWithheld)
+    assert isinstance(_read(app, gid, "complete"), assistant.KeyWithheld)
     assert hint in auth_client.post("/api/v1/assistant/models", json={}).get_json()["error"]
     assert hint in auth_client.post("/api/v1/assistant/test", json={}).get_json()["hint"]
 
@@ -210,7 +212,8 @@ def test_the_ui_does_not_claim_a_saved_key_it_will_not_send(app, auth_client):
     after = _save(auth_client, baseUrl=EVIL)
     assert not after["hasApiKey"] and not after["hasKeys"]["openai"]
     # The env provider's key still shows while chat is on another provider.
-    assert _save(auth_client, provider="ollama", baseUrl="")["hasKeys"]["openai"]
+    _save(auth_client, baseUrl="")
+    assert _save(auth_client, provider="ollama")["hasKeys"]["openai"]
 
 
 # --- myMeal token ---------------------------------------------------------------

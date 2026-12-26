@@ -1,0 +1,1616 @@
+[
+ {
+  "name": "Creamy Peanut Butter",
+  "brand": "Jif",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://shop.example/jif",
+    "title": "Jif Creamy Peanut Butter 16 oz",
+    "text": "Jif Creamy Peanut Butter, 16 oz jar. Nutrition Facts About 14 servings per container. Serving size 2 Tbsp (33g). Calories 190. Total Fat 16g. Protein 7g. Net Wt 16 oz (454g)."
+   },
+   {
+    "url": "https://recipes.example/pb",
+    "title": "Peanut butter conversions",
+    "text": "One cup of peanut butter weighs about 258 grams. A tablespoon of peanut butter is 16 g."
+   }
+  ],
+  "truth": [
+   {
+    "amount": 2,
+    "unit": "tbsp",
+    "grams": 33
+   },
+   {
+    "amount": 1,
+    "unit": "cup",
+    "grams": 258
+   },
+   {
+    "amount": 1,
+    "unit": "tbsp",
+    "grams": 16
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 454
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "A creamy spread made from peanuts.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "peanut butter"
+   ],
+   "measures": [
+    {
+     "amount": 2,
+     "unit": "tbsp",
+     "grams": 33,
+     "excerpt": 1,
+     "quote": "2 Tbsp (33g)"
+    },
+    {
+     "amount": 1,
+     "unit": "tbsp",
+     "grams": 16,
+     "excerpt": 2,
+     "quote": "A tablespoon of peanut butter is 16 g."
+    },
+    {
+     "amount": 1,
+     "unit": "cup",
+     "grams": 258,
+     "excerpt": 2,
+     "quote": "One cup of peanut butter weighs about 258 grams."
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 454,
+     "excerpt": 1,
+     "quote": "Net Wt 16 oz (454g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Tahini",
+  "brand": "Sunita",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://uk.example/tahini",
+    "title": "Sunita Organic Light Tahini 280g",
+    "text": "A smooth paste of ground sesame seeds used in hummus, dressings and baking. Nutrition typical values per 100g: Energy 2700kJ, Fat 59g, Protein 24g. Per 15g serving: Fat 8.9g. Net weight 280g e."
+   }
+  ],
+  "truth": [
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 280
+   }
+  ],
+  "note": "15g serving is not a measure",
+  "reply": {
+   "description": "A smooth paste of ground sesame seeds used in hummus, dressings and baking.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "sesame seed paste"
+   ],
+   "measures": [],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 280,
+     "excerpt": 1,
+     "quote": "Net weight 280g"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Chickpeas in water",
+  "brand": "Napolina",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://uk.example/napolina",
+    "title": "Napolina Chick Peas in Water 400g",
+    "text": "Napolina Chick Peas in Water. Net weight 400g. Drained weight 240g. Per 1/2 can (120g): Energy 602kJ, Protein 8.6g. Also known as garbanzo beans, chick peas are used in curries, stews and hummus."
+   }
+  ],
+  "truth": [
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 400
+   },
+   {
+    "per": "pack",
+    "kind": "drained",
+    "grams": 240
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "Chickpeas, also called garbanzo beans, used in curries, stews and hummus.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [
+    "garbanzo beans",
+    "chick peas"
+   ],
+   "standardFoods": [
+    "chickpeas"
+   ],
+   "measures": [],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 400,
+     "excerpt": 1,
+     "quote": "Net weight 400g"
+    },
+    {
+     "per": "pack drained",
+     "grams": 240,
+     "excerpt": 1,
+     "quote": "Drained weight 240g"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Unbleached All-Purpose Flour",
+  "brand": "King Arthur",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://bake.example/chart",
+    "title": "Ingredient weight chart",
+    "text": "Ingredient Volume Ounces Grams. All-purpose flour 1 cup 4 1/4 oz 120 g. Almond flour 1 cup 3 3/8 oz 96 g. Baking powder 1 teaspoon 4 g. Bread flour 1 cup 120 g."
+   },
+   {
+    "url": "https://shop.example/ka",
+    "title": "King Arthur All-Purpose Flour 5 lb",
+    "text": "Nutrition Facts Serving size 1/4 cup (30g). Calories 110. Total Carbohydrate 22g. Protein 4g. NET WT 5 LB (2.27kg)"
+   }
+  ],
+  "truth": [
+   {
+    "amount": 1,
+    "unit": "cup",
+    "grams": 120
+   },
+   {
+    "amount": 0.25,
+    "unit": "cup",
+    "grams": 30
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 2270
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "A general-purpose wheat flour used in baking.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [
+    "plain flour"
+   ],
+   "standardFoods": [
+    "all-purpose flour"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "cup",
+     "grams": 120,
+     "excerpt": 1,
+     "quote": "All-purpose flour 1 cup 4 1/4 oz 120 g"
+    },
+    {
+     "amount": 0.25,
+     "unit": "cup",
+     "grams": 30,
+     "excerpt": 2,
+     "quote": "Serving size 1/4 cup (30g)"
+    }
+   ],
+   "weights": []
+  }
+ },
+ {
+  "name": "Gochujang",
+  "brand": "Chung Jung One",
+  "via": "anthropic",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://shop.example/goch",
+    "title": "Chung Jung One Sunchang Gochujang 500g",
+    "text": "Korean fermented chili paste. Serving Size 1 Tbsp (17g). Servings Per Container about 29. Sodium 440mg. Net Wt 17.6 oz (500g). Used in bibimbap, stews and marinades."
+   }
+  ],
+  "truth": [
+   {
+    "amount": 1,
+    "unit": "tbsp",
+    "grams": 17
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 500
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "A Korean fermented chili paste used in bibimbap, stews and marinades.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "Korean chili paste"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "tbsp",
+     "grams": 17,
+     "excerpt": 1,
+     "quote": "1 Tbsp (17g)"
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 500,
+     "excerpt": 1,
+     "quote": "Net Wt 17.6 oz (500g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Xanthan Gum",
+  "brand": "Doves Farm",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://uk.example/xg",
+    "title": "Doves Farm Xanthan Gum 100g",
+    "text": "A plant-based powder used to bind and thicken gluten free baking. Pack size 100g. Directions: use 1/4 teaspoon per 200g flour for cakes, 1 teaspoon per 200g flour for bread."
+   },
+   {
+    "url": "https://us.example/xg",
+    "title": "Bob's Red Mill Xanthan Gum 8 oz",
+    "text": "Nutrition Facts Serving Size 1 Tbsp (9g). Total Carbohydrate 7g. Dietary Fiber 7g."
+   }
+  ],
+  "truth": [
+   {
+    "amount": 1,
+    "unit": "tbsp",
+    "grams": 9
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 100
+   }
+  ],
+  "note": "1 teaspoon per 200g is a dose, not a weight",
+  "reply": {
+   "description": "A plant-based powder used to thicken and bind gluten free baking.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "xanthan gum"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "tbsp",
+     "grams": 9,
+     "excerpt": 2,
+     "quote": "Serving Size 1 Tbsp (9g)"
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 100,
+     "excerpt": 1,
+     "quote": "Pack size 100g"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Maple Syrup",
+  "brand": "Kirkland",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://shop.example/maple",
+    "title": "Kirkland Organic Maple Syrup 33.8 fl oz",
+    "text": "Pure maple syrup, 1 L jug. Nutrition Facts Serving size 1/4 cup (60 mL). Calories 200. Total Sugars 48g."
+   }
+  ],
+  "truth": [],
+  "note": "only ml on the label: no weight",
+  "reply": {
+   "description": "A sweet syrup made from maple tree sap, used as a sweetener.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "maple syrup"
+   ],
+   "measures": [],
+   "weights": []
+  }
+ },
+ {
+  "name": "Honey",
+  "brand": "Rowse",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://uk.example/rowse",
+    "title": "Rowse Squeezy Honey 340g",
+    "text": "Rowse Runny Honey in a squeezy bottle, 340g. Typical values per 100g: Energy 1389kJ, Carbohydrate 81.5g, of which sugars 80.8g. Per 15g serving 208kJ."
+   },
+   {
+    "url": "https://conv.example/honey",
+    "title": "Honey: cups to grams",
+    "text": "1 cup of honey equals 340 grams. 1 tablespoon of honey equals 21 grams. 1 teaspoon of honey equals 7 grams."
+   }
+  ],
+  "truth": [
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 340
+   },
+   {
+    "amount": 1,
+    "unit": "cup",
+    "grams": 340
+   },
+   {
+    "amount": 1,
+    "unit": "tbsp",
+    "grams": 21
+   },
+   {
+    "amount": 1,
+    "unit": "tsp",
+    "grams": 7
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "A runny honey sold in a squeezy bottle.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "honey"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "cup",
+     "grams": 340,
+     "excerpt": 2,
+     "quote": "1 cup of honey equals 340 grams."
+    },
+    {
+     "amount": 1,
+     "unit": "tbsp",
+     "grams": 21,
+     "excerpt": 2,
+     "quote": "1 tablespoon of honey equals 21 grams."
+    },
+    {
+     "amount": 1,
+     "unit": "tsp",
+     "grams": 7,
+     "excerpt": 2,
+     "quote": "1 teaspoon of honey equals 7 grams."
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 340,
+     "excerpt": 1,
+     "quote": "squeezy bottle, 340g"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Large Eggs",
+  "brand": "Eggland's Best",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://us.example/eggs",
+    "title": "Eggland's Best Large Eggs 12 ct",
+    "text": "Nutrition Facts 12 servings per container. Serving size 1 egg (50g). Calories 60. Total Fat 4g. Protein 6g."
+   }
+  ],
+  "truth": [
+   {
+    "per": "item",
+    "item": "egg",
+    "grams": 50
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "A large chicken egg sold in cartons, used in eating and cooking.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "chicken eggs"
+   ],
+   "measures": [],
+   "weights": [
+    {
+     "per": "1 egg",
+     "grams": 50,
+     "excerpt": 1,
+     "quote": "1 egg (50g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Oreo Cookies",
+  "brand": "Nabisco",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://us.example/oreo",
+    "title": "OREO Chocolate Sandwich Cookies 14.3 oz",
+    "text": "OREO Chocolate Sandwich Cookies. Serving size 3 cookies (34g). About 12 servings per container. Net Wt 14.3 oz (405g). Added Sugars 13g."
+   }
+  ],
+  "truth": [
+   {
+    "per": "item",
+    "item": "cookies",
+    "grams": 11.33
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 405
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "Chocolate sandwich cookies eaten as a snack.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "chocolate sandwich cookies"
+   ],
+   "measures": [],
+   "weights": [
+    {
+     "per": "3 cookies",
+     "grams": 34,
+     "excerpt": 1,
+     "quote": "3 cookies (34g)"
+    },
+    {
+     "per": "pack",
+     "grams": 405,
+     "excerpt": 1,
+     "quote": "Net Wt 14.3 oz (405g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Weetabix",
+  "brand": "Weetabix",
+  "via": "anthropic",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://uk.example/weetabix",
+    "title": "Weetabix Cereal 24 pack 430g",
+    "text": "Wholegrain wheat biscuits eaten with milk for breakfast. Contains 12 portions. Per 2 biscuits (37.5g): Energy 576kJ. 430g pack."
+   }
+  ],
+  "truth": [
+   {
+    "per": "item",
+    "item": "biscuits",
+    "grams": 18.75
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 430
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "Wholegrain wheat biscuits eaten with milk for breakfast.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "wholegrain wheat cereal"
+   ],
+   "measures": [],
+   "weights": [
+    {
+     "per": "2 biscuits",
+     "grams": 37.5,
+     "excerpt": 1,
+     "quote": "2 biscuits (37.5g)"
+    },
+    {
+     "per": "pack",
+     "grams": 430,
+     "excerpt": 1,
+     "quote": "430g pack"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Coconut Milk",
+  "brand": "Thai Kitchen",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://us.example/coco",
+    "title": "Thai Kitchen Unsweetened Coconut Milk 13.66 fl oz",
+    "text": "Serving size 1/3 cup (80mL). Calories 120. Total fat 12g. 13.66 FL OZ (403mL)."
+   },
+   {
+    "url": "https://conv.example/coco",
+    "title": "Coconut milk weight",
+    "text": "1 cup of canned coconut milk weighs 226 grams."
+   }
+  ],
+  "truth": [
+   {
+    "amount": 1,
+    "unit": "cup",
+    "grams": 226
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "A thick milk made from coconut, sold in cans.",
+   "descriptionExcerpts": [
+    2
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "coconut milk"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "cup",
+     "grams": 226,
+     "excerpt": 2,
+     "quote": "1 cup of canned coconut milk weighs 226 grams."
+    }
+   ],
+   "weights": []
+  }
+ },
+ {
+  "name": "Sea Salt",
+  "brand": "Maldon",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://uk.example/maldon",
+    "title": "Maldon Sea Salt Flakes 250g",
+    "text": "Maldon sea salt flakes 250g box. Pyramid-shaped crystals for finishing dishes."
+   },
+   {
+    "url": "https://salt.example/w",
+    "title": "Salt weights compared",
+    "text": "Table salt: 1 tablespoon = 18 g. Maldon sea salt: 1 tablespoon = 8.5 g. Diamond Crystal kosher salt: 1 tablespoon = 8 g."
+   }
+  ],
+  "truth": [
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 250
+   },
+   {
+    "amount": 1,
+    "unit": "tbsp",
+    "grams": 8.5
+   }
+  ],
+  "note": "table salt and kosher salt figures would be wrong",
+  "reply": {
+   "description": "Pyramid-shaped flakes of sea salt used for finishing dishes.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "sea salt flakes"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "tbsp",
+     "grams": 8.5,
+     "excerpt": 2,
+     "quote": "Maldon sea salt: 1 tablespoon = 8.5 g"
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 250,
+     "excerpt": 1,
+     "quote": "Maldon sea salt flakes 250g box"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Brown Sugar",
+  "brand": "Billington's",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://a.example/bs",
+    "title": "Brown sugar in cups",
+    "text": "1 cup of packed brown sugar weighs 213 g."
+   },
+   {
+    "url": "https://b.example/bs",
+    "title": "How much does brown sugar weigh",
+    "text": "1 cup of brown sugar is 145 g when loosely filled."
+   },
+   {
+    "url": "https://uk.example/bs",
+    "title": "Billington's Light Muscovado 500g",
+    "text": "Billington's natural light muscovado sugar 500g."
+   }
+  ],
+  "truth": [
+   {
+    "amount": 1,
+    "unit": "cup",
+    "grams": 213
+   },
+   {
+    "amount": 1,
+    "unit": "cup",
+    "grams": 145
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 500
+   }
+  ],
+  "note": "conflict",
+  "reply": {
+   "description": "A natural light muscovado sugar, a soft brown sugar used in baking.",
+   "descriptionExcerpts": [
+    3
+   ],
+   "otherNames": [
+    "light muscovado"
+   ],
+   "standardFoods": [
+    "brown sugar",
+    "muscovado sugar"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "cup",
+     "grams": 213,
+     "excerpt": 1,
+     "quote": "1 cup of packed brown sugar weighs 213 g."
+    },
+    {
+     "amount": 1,
+     "unit": "cup",
+     "grams": 145,
+     "excerpt": 2,
+     "quote": "1 cup of brown sugar is 145 g"
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 500,
+     "excerpt": 3,
+     "quote": "light muscovado sugar 500g"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Dragon's Breath Relish",
+  "brand": "Hollow Farm",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://blog.example/x",
+    "title": "Ten relishes to try this summer",
+    "text": "We tasted relishes at the county fair. Hollow Farm had a stall and sold out by noon."
+   }
+  ],
+  "truth": [],
+  "note": "no answer",
+  "reply": {
+   "description": "",
+   "descriptionExcerpts": [],
+   "otherNames": [],
+   "standardFoods": [],
+   "measures": [],
+   "weights": []
+  }
+ },
+ {
+  "name": "Kimchi",
+  "brand": "Mother in Law's",
+  "via": "openai",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://us.example/kimchi",
+    "title": "Mother-In-Law's House Napa Cabbage Kimchi 16 oz",
+    "text": "Traditional Korean fermented napa cabbage. Serving Size 1 oz (28g). Servings about 16. NET WT 16 OZ (453g)."
+   }
+  ],
+  "truth": [
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 453
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "Traditional Korean fermented napa cabbage.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [
+    "napa cabbage kimchi"
+   ],
+   "standardFoods": [
+    "kimchi"
+   ],
+   "measures": [],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 453,
+     "excerpt": 1,
+     "quote": "NET WT 16 OZ (453g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Olive Oil",
+  "brand": "Filippo Berio",
+  "via": "openai",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://uk.example/fb",
+    "title": "Filippo Berio Extra Virgin Olive Oil 500ml",
+    "text": "500ml bottle. Per 15ml: Energy 506kJ, Fat 13.7g, of which saturates 2g. Used in dressings and for cooking."
+   }
+  ],
+  "truth": [],
+  "note": "fat per 15ml is not a weight",
+  "reply": {
+   "description": "Extra virgin olive oil used in dressings and for cooking.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "extra virgin olive oil"
+   ],
+   "measures": [],
+   "weights": []
+  }
+ },
+ {
+  "name": "Protein Powder Vanilla",
+  "brand": "Optimum Nutrition",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://us.example/on",
+    "title": "Gold Standard Whey Vanilla 2 lb",
+    "text": "Serving Size 1 Rounded Scoop (31g). Servings Per Container 29. Protein 24g. Net Wt 2 lb (907g)."
+   }
+  ],
+  "truth": [
+   {
+    "per": "item",
+    "item": "rounded scoop",
+    "grams": 31
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 907
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "A vanilla whey protein powder.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [
+    "whey protein"
+   ],
+   "standardFoods": [
+    "whey protein powder"
+   ],
+   "measures": [],
+   "weights": [
+    {
+     "per": "1 rounded scoop",
+     "grams": 31,
+     "excerpt": 1,
+     "quote": "Serving Size 1 Rounded Scoop (31g)"
+    },
+    {
+     "per": "pack",
+     "grams": 907,
+     "excerpt": 1,
+     "quote": "Net Wt 2 lb (907g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Butter",
+  "brand": "Kerrygold",
+  "via": "ollama",
+  "servingSize": "1 Tbsp (14 g)",
+  "packSize": "227 g",
+  "pages": [
+   {
+    "url": "https://us.example/kg",
+    "title": "Kerrygold Pure Irish Butter 8 oz",
+    "text": "Serving Size 1 Tbsp (14g). Total Fat 12g. Net Wt 8 oz (227g). Butter from cows that graze on grass, used for spreading and baking."
+   }
+  ],
+  "truth": [
+   {
+    "amount": 1,
+    "unit": "tbsp",
+    "grams": 14
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 227
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "Butter from cows that graze on grass, used for spreading and baking.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "butter"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "tbsp",
+     "grams": 14,
+     "excerpt": 1,
+     "quote": "1 Tbsp (14g)"
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 227,
+     "excerpt": 1,
+     "quote": "Net Wt 8 oz (227g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Rolled Oats",
+  "brand": "Quaker",
+  "via": "ollama",
+  "servingSize": "0.5 cup (40 g)",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://us.example/q",
+    "title": "Quaker Old Fashioned Oats 42 oz",
+    "text": "Serving size 1/2 cup (40g) dry. Dietary Fiber 4g. Protein 5g. NET WT 42 OZ (2 LB 10 OZ) 1.19kg"
+   }
+  ],
+  "truth": [
+   {
+    "amount": 0.5,
+    "unit": "cup",
+    "grams": 40
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 1190
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "Old fashioned rolled oats.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [
+    "old fashioned oats"
+   ],
+   "standardFoods": [
+    "rolled oats"
+   ],
+   "measures": [
+    {
+     "amount": 0.5,
+     "unit": "cup",
+     "grams": 40,
+     "excerpt": 1,
+     "quote": "Serving size 1/2 cup (40g)"
+    }
+   ],
+   "weights": []
+  }
+ },
+ {
+  "name": "Tuna Chunks in Brine",
+  "brand": "John West",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://uk.example/jw",
+    "title": "John West Tuna Chunks in Brine 4x145g",
+    "text": "John West Tuna Chunks in Brine 4 x 145g. Drained weight 4 x 102g. Per can drained (102g): Protein 25g."
+   }
+  ],
+  "truth": [
+   {
+    "per": "pack",
+    "kind": "drained",
+    "grams": 102
+   }
+  ],
+  "note": "multipack; 580 or 145 are both arguable, so no net weight is best",
+  "reply": {
+   "description": "Tuna chunks packed in brine, sold in cans.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "tuna chunks"
+   ],
+   "measures": [],
+   "weights": [
+    {
+     "per": "can",
+     "grams": 145,
+     "excerpt": 1,
+     "quote": "4 x 145g"
+    },
+    {
+     "per": "can drained",
+     "grams": 102,
+     "excerpt": 1,
+     "quote": "Per can drained (102g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Chia Seeds",
+  "brand": "Holland & Barrett",
+  "via": "anthropic",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://uk.example/chia",
+    "title": "Organic Chia Seeds 400g",
+    "text": "Chia seeds 400g. Sprinkle one tablespoon (15g) on porridge or yogurt. Fibre 34g per 100g."
+   },
+   {
+    "url": "https://us.example/chia",
+    "title": "Chia seeds nutrition",
+    "text": "2 tablespoons (25 g) of chia seeds provide 10 g of fiber."
+   }
+  ],
+  "truth": [
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 400
+   },
+   {
+    "amount": 1,
+    "unit": "tbsp",
+    "grams": 15
+   },
+   {
+    "amount": 2,
+    "unit": "tbsp",
+    "grams": 25
+   }
+  ],
+  "note": "conflict 15 vs 12.5 per tbsp",
+  "reply": {
+   "description": "Seeds that are sprinkled on porridge or yogurt.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "chia seeds"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "tbsp",
+     "grams": 15,
+     "excerpt": 1,
+     "quote": "one tablespoon (15g)"
+    },
+    {
+     "amount": 2,
+     "unit": "tbsp",
+     "grams": 25,
+     "excerpt": 2,
+     "quote": "2 tablespoons (25 g)"
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 400,
+     "excerpt": 1,
+     "quote": "Chia seeds 400g"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Tomato Ketchup",
+  "brand": "Heinz",
+  "via": "ollama",
+  "servingSize": "1 Tbsp (17 g)",
+  "packSize": "38 oz",
+  "pages": [
+   {
+    "url": "https://us.example/hz",
+    "title": "Heinz Tomato Ketchup 38 oz",
+    "text": "Serving size 1 Tbsp (17g). Calories 20. Total Sugars 4g. NET WT 38 OZ (2 LB 6 OZ) 1.08kg"
+   }
+  ],
+  "truth": [
+   {
+    "amount": 1,
+    "unit": "tbsp",
+    "grams": 17
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 1080
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "A tomato-based condiment.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [
+    "ketchup"
+   ],
+   "standardFoods": [
+    "tomato ketchup"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "tbsp",
+     "grams": 17,
+     "excerpt": 1,
+     "quote": "1 Tbsp (17g)"
+    }
+   ],
+   "weights": []
+  }
+ },
+ {
+  "name": "Nutritional Yeast",
+  "brand": "Bragg",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://us.example/bragg",
+    "title": "Bragg Nutritional Yeast 4.5 oz",
+    "text": "Serving size 1 heaping Tbsp (5g). Protein 3g. Net Wt. 4.5 oz (127g). Savoury yellow flakes with a cheesy flavour, also called nooch."
+   }
+  ],
+  "truth": [
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 127
+   }
+  ],
+  "note": "heaping tablespoon is not a tablespoon",
+  "reply": {
+   "description": "Savoury yellow flakes with a cheesy flavour.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [
+    "nooch"
+   ],
+   "standardFoods": [
+    "nutritional yeast"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "tbsp",
+     "grams": 5,
+     "excerpt": 1,
+     "quote": "1 heaping Tbsp (5g)"
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 127,
+     "excerpt": 1,
+     "quote": "Net Wt. 4.5 oz (127g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Miso Paste",
+  "brand": "Hikari",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://us.example/miso",
+    "title": "Hikari Organic White Miso 17.6 oz",
+    "text": "Fermented soybean paste. Serving Size 2 tsp (12g). Sodium 500mg. Net Wt 17.6 oz (500g)."
+   },
+   {
+    "url": "https://conv.example/miso",
+    "title": "Miso conversions",
+    "text": "1 tablespoon of miso weighs 17-18 g."
+   }
+  ],
+  "truth": [
+   {
+    "amount": 2,
+    "unit": "tsp",
+    "grams": 12
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 500
+   }
+  ],
+  "note": "a range is not one number",
+  "reply": {
+   "description": "A fermented soybean paste.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "miso paste"
+   ],
+   "measures": [
+    {
+     "amount": 2,
+     "unit": "tsp",
+     "grams": 12,
+     "excerpt": 1,
+     "quote": "2 tsp (12g)"
+    },
+    {
+     "amount": 1,
+     "unit": "tbsp",
+     "grams": 17,
+     "excerpt": 2,
+     "quote": "1 tablespoon of miso weighs 17-18 g."
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 500,
+     "excerpt": 1,
+     "quote": "Net Wt 17.6 oz (500g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Semi-Skimmed Milk",
+  "brand": "Arla",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://uk.example/arla",
+    "title": "Arla Cravendale Semi Skimmed Milk 2L",
+    "text": "2 litres. Per 200ml glass: Protein 7g, Fat 3.6g, Sugars 9.6g. "
+   },
+   {
+    "url": "https://conv.example/milk",
+    "title": "Milk density",
+    "text": "1 cup (240 ml) of milk weighs 245 g. 100 ml of milk weighs 103 g."
+   }
+  ],
+  "truth": [
+   {
+    "amount": 1,
+    "unit": "cup",
+    "grams": 245
+   },
+   {
+    "amount": 100,
+    "unit": "ml",
+    "grams": 103
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "A semi-skimmed milk sold in litre bottles.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "semi-skimmed milk"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "cup",
+     "grams": 245,
+     "excerpt": 2,
+     "quote": "1 cup (240 ml) of milk weighs 245 g."
+    },
+    {
+     "amount": 100,
+     "unit": "ml",
+     "grams": 103,
+     "excerpt": 2,
+     "quote": "100 ml of milk weighs 103 g."
+    }
+   ],
+   "weights": []
+  }
+ },
+ {
+  "name": "Cream Cheese",
+  "brand": "Philadelphia",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://us.example/phil",
+    "title": "Philadelphia Original Cream Cheese 8 oz",
+    "text": "Serving size 1 oz (28g). 8 servings per container. NET WT 8 OZ (226g)."
+   },
+   {
+    "url": "https://conv.example/cc",
+    "title": "Cream cheese cups",
+    "text": "1 cup (8 oz) cream cheese."
+   }
+  ],
+  "truth": [
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 226
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "A soft spreadable cheese.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "cream cheese"
+   ],
+   "measures": [],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 226,
+     "excerpt": 1,
+     "quote": "NET WT 8 OZ (226g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Wheat Tortillas",
+  "brand": "Mission",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://us.example/mission",
+    "title": "Mission Soft Taco Flour Tortillas 10 ct",
+    "text": "Serving size 1 tortilla (49g). 10 servings per container. Calories 140. NET WT 17.5 OZ (496g)."
+   }
+  ],
+  "truth": [
+   {
+    "per": "item",
+    "item": "tortilla",
+    "grams": 49
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 496
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "Soft flour tortillas sold for tacos.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [
+    "wheat tortillas"
+   ],
+   "standardFoods": [
+    "flour tortillas"
+   ],
+   "measures": [],
+   "weights": [
+    {
+     "per": "1 tortilla",
+     "grams": 49,
+     "excerpt": 1,
+     "quote": "1 tortilla (49g)"
+    },
+    {
+     "per": "pack",
+     "grams": 496,
+     "excerpt": 1,
+     "quote": "NET WT 17.5 OZ (496g)"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Sriracha",
+  "brand": "Huy Fong",
+  "via": "openai",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://us.example/sri",
+    "title": "Huy Fong Sriracha 17 oz",
+    "text": "Serving size 1 tsp (5g). Servings 96. Sodium 60mg. NET WT 17 OZ (1 LB 1 OZ) 482g. A chili sauce for noodles, soups and dipping."
+   }
+  ],
+  "truth": [
+   {
+    "amount": 1,
+    "unit": "tsp",
+    "grams": 5
+   },
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 482
+   }
+  ],
+  "note": "",
+  "reply": {
+   "description": "A chili sauce used for noodles, soups and dipping.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [
+    "sriracha sauce"
+   ],
+   "standardFoods": [
+    "chili sauce"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "tsp",
+     "grams": 5,
+     "excerpt": 1,
+     "quote": "1 tsp (5g)"
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 482,
+     "excerpt": 1,
+     "quote": "NET WT 17 OZ (1 LB 1 OZ) 482g"
+    }
+   ]
+  }
+ },
+ {
+  "name": "Pearl Barley",
+  "brand": "Whitworths",
+  "via": "ollama",
+  "servingSize": "",
+  "packSize": "",
+  "pages": [
+   {
+    "url": "https://uk.example/barley",
+    "title": "Whitworths Pearl Barley 500g",
+    "text": "Whitworths Pearl Barley 500g. Add to soups and stews. Per 60g uncooked serving: Energy 906kJ."
+   },
+   {
+    "url": "https://conv.example/barley",
+    "title": "Barley conversions",
+    "text": "1 cup uncooked pearl barley = 200 g; 1 cup cooked pearl barley = 157 g."
+   }
+  ],
+  "truth": [
+   {
+    "per": "pack",
+    "kind": "net",
+    "grams": 500
+   },
+   {
+    "amount": 1,
+    "unit": "cup",
+    "grams": 200
+   },
+   {
+    "amount": 1,
+    "unit": "cup",
+    "grams": 157
+   }
+  ],
+  "note": "conflict raw/cooked",
+  "reply": {
+   "description": "A pearled grain added to soups and stews.",
+   "descriptionExcerpts": [
+    1
+   ],
+   "otherNames": [],
+   "standardFoods": [
+    "pearl barley"
+   ],
+   "measures": [
+    {
+     "amount": 1,
+     "unit": "cup",
+     "grams": 200,
+     "excerpt": 2,
+     "quote": "1 cup uncooked pearl barley = 200 g"
+    }
+   ],
+   "weights": [
+    {
+     "per": "pack",
+     "grams": 500,
+     "excerpt": 1,
+     "quote": "Whitworths Pearl Barley 500g"
+    }
+   ]
+  }
+ }
+]

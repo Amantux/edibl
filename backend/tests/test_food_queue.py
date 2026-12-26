@@ -402,6 +402,8 @@ def test_a_dataset_that_cannot_be_read_is_not_an_empty_one(
         raise RuntimeError("disk")
     monkeypatch.setattr(ds, "_query", broken)
 
+    # The count alone too: it only looks up the names of foods already chosen.
+    assert _queue(auth_client, limit=0)["available"] is False
     assert _queue(auth_client) == {"available": False, "total": 0, "items": []}
     assert auth_client.get(f"{API}/foods/search?q=butter").get_json()["available"] is False
     got = auth_client.get(f"{API}/products/{pid}/food-identity?suggest=1").get_json()

@@ -1803,9 +1803,9 @@ def run_chat(gid, messages):
         return {"reply": SETUP_MESSAGE, "actions": [], "provider": "none",
                 "model": None, "enabled": False}
     actions = []
-    g.chat_said = _last_said(messages)
     try:
         _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
+        g.chat_said = _last_said(messages)
         if provider == "homeassistant":
             reply, usage = _relay_homeassistant(messages, cfg)
         elif provider == "anthropic":
@@ -1838,10 +1838,10 @@ def run_chat_stream(gid, messages):
                "provider": "none", "model": None, "enabled": False}
         return
     actions = []
-    g.chat_said = _last_said(messages)
     usage = None
     try:
         _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
+        g.chat_said = _last_said(messages)
         if provider in ("ollama", "openai"):
             reply, usage = yield from _stream_openai_style(gid, messages, cfg, actions)
         elif provider == "homeassistant":

@@ -11,17 +11,21 @@ on:
     - cron: "27 6 * * 1"   # weekly, Monday 06:00 UTC — catch newly-disclosed CVEs
   workflow_dispatch:
 
-# Least privilege. `security-events: write` is required to upload SARIF (CodeQL
-# and Trivy); `actions: read` lets CodeQL read workflow metadata.
+# Least privilege at workflow level. Write scopes are granted per job, only to
+# jobs that write security events (CodeQL). Audit and install jobs install
+# third-party packages and must not hold a write token.
 permissions:
   contents: read
-  security-events: write
-  actions: read
 
 jobs:
   codeql:
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
+    # Uploads SARIF (security-events: write); actions: read is needed by codeql init.
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
     strategy:
       fail-fast: false
       matrix:

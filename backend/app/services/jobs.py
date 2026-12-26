@@ -27,6 +27,10 @@ STALE_AFTER_S = 20 * 60
 _HANDLERS: dict[str, callable] = {}
 
 
+_GENERIC_JOB_ERROR = ("The job failed unexpectedly. Try running it again; "
+                      "if it keeps failing, check the server log.")
+
+
 class JobError(RuntimeError):
     """A handler failure that should mark the job errored with this message."""
 
@@ -147,7 +151,12 @@ def run_job(job: Job) -> None:
             job = db.session.get(Job, job.id)  # reattach after rollback
             if job:
                 job.status = "error"
-                job.error = str(exc)[:500]
+                # job.error is served by /jobs and shown in the UI: only a typed
+                # JobError carries a curated message. Anything else (a DB/driver
+                # error can echo the DSN) gets a fixed one; the real exception is
+                # in the log above.
+                job.error = (str(exc)[:500] if isinstance(exc, JobError)
+                             else _GENERIC_JOB_ERROR)
         db.session.commit()
 
 

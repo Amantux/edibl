@@ -14,6 +14,18 @@ from app.extensions import db
 from app.models import ApiToken, TOKEN_ACCESS, generate_raw_token, hash_token
 
 
+@pytest.fixture(autouse=True)
+def _acting_household(monkeypatch):
+    """These tests mint keys in the default user's household, which is the one
+    the sidecar acts as in production. There is no REST server behind the
+    sidecar here, so answer `GET /users/self` from the DB (test_mcp_household.py drives
+    the real HTTP path)."""
+    def gid():
+        with edibl_mcp._get_app().app_context():
+            return _default_user().group_id
+    monkeypatch.setattr(edibl_mcp, "_outbound_group_id", gid)
+
+
 def _key(app, scope="full", access="write"):
     raw = generate_raw_token()
     with app.app_context():

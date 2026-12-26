@@ -4,7 +4,6 @@ from decimal import Decimal
 
 from flask import Blueprint, request, jsonify, abort
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import selectinload
 
 from ..extensions import db, limiter
 from ..utils import to_int, to_positive_float
@@ -15,6 +14,7 @@ from ..schemas.serializers import stock_out, expiry_status, to_money
 from ..services.estimation import estimate_expiry, product_insights
 from ..services.settings import get_currency
 from ..services import inventory
+from ..services.stock_loading import stock_load_opts
 from ..services.units import canonical_unit
 
 bp = Blueprint("stock", __name__)
@@ -260,16 +260,7 @@ def _build_lot(data, product, gid, currency=None):
     )
 
 
-# Everything stock_out reads off a lot, eager-loaded so a list of N lots is a
-# handful of queries instead of ~2N (product + acquisition_lot were per-row
-# lazy loads). /dashboard is polled by the HACS coordinator every 300s.
-def _stock_load_opts():
-    return (
-        selectinload(StockLot.product),
-        selectinload(StockLot.location),
-        selectinload(StockLot.created_by_user),
-        selectinload(StockLot.acquisition_lot),
-    )
+_stock_load_opts = stock_load_opts  # shared loader lives in services/stock_loading
 
 
 @bp.get("/stock")

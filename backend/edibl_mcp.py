@@ -15,12 +15,18 @@ Inbound auth (who may call this MCP server):
   * the legacy static EDIBL_MCP_SERVER_TOKEN (if set).
   Auth is REQUIRED once a server token is set OR any `mcp`-scoped key exists;
   otherwise the endpoint stays open (zero-config), same as before.
+  A key is accepted only if it belongs to the household this server ACTS as
+  (the owner of the outbound token below, asked of the REST API via
+  GET /users/self): every tool runs as that one household, so another
+  household's key would otherwise read and write data that isn't theirs.
 Outbound auth (this server → REST API): set EDIBL_MCP_API_TOKEN when app auth is on
   (the add-on wires the minted integration key here in hardened mode).
 """
 import hmac
 import json as _json
+import logging
 import sys
+import time
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -53,8 +59,8 @@ except ImportError:
 mcp = FastMCP("Edibl", **_fastmcp_kwargs)
 
 
-def _get(path, params=None):
-    r = _HTTP.get(path, params=params or {})
+def _get(path, params=None, timeout=httpx.USE_CLIENT_DEFAULT):
+    r = _HTTP.get(path, params=params or {}, timeout=timeout)
     r.raise_for_status()
     return r.json()
 
@@ -290,16 +296,42 @@ def update_stock(name: str, quantity: float = None, unit: str = "",
 
 
 @mcp.tool()
-def delete_stock(name: str) -> str:
-    """Remove the soonest-to-expire lot matching `name` (discard, no history — use
-    record_consumption instead to log that it was eaten/spoiled).
-    If the name matches several different products this asks which you meant and changes NOTHING — show the options, then call again with the exact name.
+def delete_stock(name: str, confirm: bool = False) -> str:
+    """Permanently remove ONE stock lot — a discard with no history and no undo.
+    To log that food was eaten, spoiled or thrown out, use record_consumption
+    instead: that is recorded and reversible.
+
+    `name` is a food name (picks its soonest-to-expire lot) or a lot id.
+
+    This takes two calls, and that is not optional:
+
+    1. Call it WITHOUT `confirm`. Nothing is removed; you get a preview naming
+       the exact lot (product, quantity, location, expiry, lot id).
+    2. Show that preview to the user in your reply and wait for their answer.
+    3. Only if they agree, call again with the lot id from the preview as
+       `name` and confirm=true, so the lot removed is the lot they saw.
+
+    Never pass confirm=true on the first call, and never decide to confirm on
+    the user's behalf — a wrong delete cannot be recovered.
+
+    If the name matches several different products this asks which you meant
+    and removes NOTHING, even with confirm=true — show the options, then call
+    again with the exact name.
     """
     lot, candidates = _resolve_lot(name)
     if not lot:
         return _clarify(name, candidates)
+    what = f"{lot['quantity']} {lot['unit']} of {lot['product']['name']}"
+    if not confirm:
+        where = (lot.get("location") or {}).get("name") or "no location"
+        expiry = str(lot.get("expiryDate") or "")[:10] or "no expiry date"
+        return (f"About to permanently remove {what} (lot {lot['id']}, in {where}, "
+                f"expires {expiry}). There is no undo and nothing is recorded — use "
+                "record_consumption instead to log it as eaten or discarded. Nothing "
+                "has been removed yet. Show this to the user; if they agree, call "
+                f"delete_stock again with name='{lot['id']}' and confirm=true.")
     _delete(f"/stock/{lot['id']}")
-    return f"Removed {lot['quantity']} {lot['unit']} of {lot['product']['name']}."
+    return f"Removed {what}."
 
 
 @mcp.tool()
@@ -577,6 +609,60 @@ def _get_app():
     return _app
 
 
+# The household this sidecar acts as. Every outbound REST call carries ONE
+# credential (TOKEN — the integration key, or none in open mode), so every tool
+# reads and writes that one household. An inbound key from any OTHER household
+# must therefore be refused, or household B's key would authorise calls executed
+# against household A's data. Asked of the REST API (`GET /users/self`), not
+# re-derived here, so it is exactly the identity REST assigns to our calls.
+_LOG = logging.getLogger("edibl.mcp")
+_OUTBOUND_GROUP_ID = None
+# After a failed lookup, refuse without asking again until this monotonic time.
+# The lookup is a synchronous call made on the event loop, so a hung REST API
+# must cost one short stall per window, not one per request on every session.
+_OUTBOUND_RETRY_AT = 0.0
+_OUTBOUND_RETRY_SECONDS = 5.0
+_OUTBOUND_TIMEOUT_SECONDS = 2.0
+_now = time.monotonic
+
+
+def _outbound_group_id():
+    """Group id the sidecar's outbound REST identity belongs to, or None if it
+    can't be determined (REST down or slow, token rejected, or a response with no
+    group). Only a success is cached — the identity is fixed for the life of the
+    process. A failure is remembered for a few seconds and then retried, so a
+    REST API that isn't up yet costs refused requests, not a locked sidecar."""
+    global _OUTBOUND_GROUP_ID, _OUTBOUND_RETRY_AT
+    if _OUTBOUND_GROUP_ID is not None:
+        return _OUTBOUND_GROUP_ID
+    if _now() < _OUTBOUND_RETRY_AT:
+        return None
+    gid = None
+    try:
+        item = _get("/users/self", timeout=_OUTBOUND_TIMEOUT_SECONDS).get("item") or {}
+        gid = item.get("groupId") or None
+    except Exception as exc:  # noqa: BLE001 — unknown household ⇒ refuse every key
+        _LOG.warning("edibl-mcp: could not resolve the acting household: %s",
+                     type(exc).__name__)
+    if gid is None:
+        _OUTBOUND_RETRY_AT = _now() + _OUTBOUND_RETRY_SECONDS
+        return None
+    _OUTBOUND_GROUP_ID = gid
+    return gid
+
+
+def _same_household(rec) -> bool:
+    """True only if the key belongs to the household the sidecar acts as. Fails
+    closed when either side is unknown.
+
+    Compares the key's stored ``ApiToken.group_id`` with the group of the USER
+    the outbound token authenticates as (that is what REST scopes by). The two
+    are equal because a key is minted into its owner's group — they stay equal
+    only while no code moves a user to another household."""
+    acting = _outbound_group_id()
+    return acting is not None and rec.group_id is not None and rec.group_id == acting
+
+
 def _key_ok(raw: str) -> bool:
     """True if `raw` is a live ApiToken whose scope allows MCP (`mcp` or `full`)."""
     if not raw:
@@ -588,6 +674,11 @@ def _key_ok(raw: str) -> bool:
         with app.app_context():
             rec = db.session.query(ApiToken).filter_by(token_hash=hash_token(raw)).first()
             ok = rec is not None and (rec.scope or "full") in ("mcp", "full")
+            if ok and not _same_household(rec):
+                # Same 401 as an unknown key (no oracle), but say why here.
+                _LOG.warning("edibl-mcp: refused key %s~: it belongs to a different "
+                             "household than this MCP server acts as", rec.hint)
+                ok = False
             db.session.remove()
             return ok
     except Exception as exc:  # noqa: BLE001 — fail closed on any lookup error
@@ -700,6 +791,12 @@ def _key_scope(raw: str):
         from app.models import ApiToken, hash_token
         with app.app_context():
             rec = db.session.query(ApiToken).filter_by(token_hash=hash_token(raw)).first()
+            # No household check here, deliberately. This answers only "is it a
+            # debug key?": debug keys are minted by the instance admin alone and
+            # the debug tools read this instance's logs, not household data via
+            # the outbound token — a household check would only lock the admin
+            # out when their household is not the one the sidecar acts as. Every
+            # other key is household-checked in _key_ok/_key_access.
             scope = (rec.scope or "full") if rec is not None else None
             db.session.remove()
             return scope
@@ -731,7 +828,8 @@ def _key_access(raw: str) -> str:
         from app.models import ApiToken, hash_token
         with app.app_context():
             rec = db.session.query(ApiToken).filter_by(token_hash=hash_token(raw)).first()
-            if rec is None or (rec.scope or "full") not in ("mcp", "full"):
+            if (rec is None or (rec.scope or "full") not in ("mcp", "full")
+                    or not _same_household(rec)):
                 db.session.remove()
                 return ""
             acc = (rec.access or "write")

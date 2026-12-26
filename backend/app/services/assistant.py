@@ -917,16 +917,26 @@ def _active_tools():
     return TOOLS
 
 
+class ToolError(Exception):
+    """A tool failure whose message is safe to show the model and the user."""
+
+
 def _run_tool(gid, name, args, actions):
     fn = _active_tools().get(name)
     if not fn:
         return f"Unknown tool: {name}"
     try:
         result = fn[0](gid, **(args or {}))
-    except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
-        _LOGGER.warning("tool %s failed: %s", name, exc)
+    except ToolError as exc:
         db.session.rollback()
         return f"Tool error: {exc}"
+    except Exception:  # noqa: BLE001 — the model gets a fixed message, not exc text
+        # The text goes to the external LLM provider and may reach the user; a
+        # driver error can echo a DSN. The real exception is logged here.
+        _LOGGER.exception("tool %s failed", name)
+        db.session.rollback()
+        return ("Tool error: that action failed unexpectedly. "
+                "Tell the user it didn't work and to try again.")
     # Mutating handlers return (text, undo); read-only ones return just text.
     if isinstance(result, tuple):
         text, undo = result

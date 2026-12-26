@@ -157,7 +157,9 @@ Let Home Assistant's own assistant reach Edibl's tools:
 1. In the add-on: `mcp_enabled: true` and map port `7767`. For the bearer token,
    either mint an **MCP** (or **Full**) key in **Settings → Access & keys**, or
    set the legacy `mcp_server_token` option. Minting an MCP key turns on MCP
-   authentication; revoke it to cut access.
+   authentication; revoke it to cut access. The key must come from the
+   household the MCP server acts as (the one the integration key is bound to);
+   a key from another household gets `401`, with the reason in the log.
 2. Add HA's **Model Context Protocol** integration (MCP Client) pointing at
    `http://<addon-host>:7767/sse` with that key/token.
 3. Set your Assist pipeline's conversation agent to **Ollama** or **OpenAI

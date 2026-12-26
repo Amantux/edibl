@@ -10,6 +10,7 @@ I order?" and "what can I make?".
 from ..extensions import db
 from ..models import StockLot, Product
 from ..schemas.serializers import expiry_status
+from .stock_loading import stock_load_opts
 
 
 def _on_hand_by_name(gid):
@@ -17,7 +18,8 @@ def _on_hand_by_name(gid):
     ONE entry per lot. Kept per-lot (not pre-summed) so the caller can convert
     each lot into the demanded unit before adding — summing g and kg lots into a
     single number, as this used to, silently inflates on-hand by 1000x."""
-    lots = db.session.query(StockLot).filter_by(group_id=gid, finished=False).all()
+    lots = (db.session.query(StockLot).options(*stock_load_opts())
+            .filter_by(group_id=gid, finished=False).all())
     agg: dict[str, list] = {}
     for s in lots:
         if not s.product:

@@ -10,9 +10,10 @@ pantry. Opens in the sidebar via **Ingress** (no separate login).
    `https://github.com/Amantux/edibl`
 2. Install **Edibl**, then **Start**. Open it from the sidebar.
 
-**Built for ARM.** The web UI is pre-built and shipped with the add-on, so there
-is **no npm build on your device** — install only fetches the small Python
-backend and installs wheels (no compiling). Works on **amd64** and **aarch64**.
+**Built for ARM.** The add-on ships as a prebuilt image: the web UI and the
+Python backend are built together from the same release commit, so **nothing
+builds on your device** — install just pulls the image. Works on **amd64** and
+**aarch64**.
 On a Raspberry Pi, use the **64-bit** Home Assistant OS (aarch64); 32-bit (armv7)
 isn't supported because its crypto libraries have no prebuilt wheels.
 
@@ -66,7 +67,10 @@ minted integration key automatically).
 
 **MCP access:** point an MCP client (e.g. HA's **Model Context Protocol** Client)
 at `http://<addon-host>:7767/sse` and use a **Full** or **MCP** key as its bearer
-token. The MCP endpoint requires a key when **any** of these is true: Edibl runs
+token. The key must belong to the household the MCP server acts as — the one the
+auto-paired integration key is bound to (the household Home Assistant users share).
+A key from any other household is refused with `401`, and the add-on log says
+why. The MCP endpoint requires a key when **any** of these is true: Edibl runs
 in hardened mode (`disable_auth: false`), you set `mcp_server_token`, or you mint
 an **MCP**-scoped key. Otherwise (open mode, no server token, no MCP key) it stays
 open on the internal network — so if you map port `7767` for LAN access, turn on

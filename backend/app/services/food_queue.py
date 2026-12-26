@@ -90,11 +90,12 @@ def suggestions_for(name, brand, concept, family, own=()) -> dict:
                                     (without_brand(name, brand), concept, family))
     if not mine:
         return listed
+    if exact and listed["matchedOn"]:
+        listed = NO_SUGGESTIONS         # beside the very food, a match on part of its name
     unknown = any(judged[f["foodKey"]] for f in mine)
     return {"suggestions": (mine + listed["suggestions"])[:food_reference.SUGGESTIONS_MAX],
             "strong": exact, "withheld": False,
-            "matchedOn": "" if exact else
-            listed["matchedOn"] or (mine[0]["name"] if unknown else "")}
+            "matchedOn": listed["matchedOn"] or (mine[0]["name"] if unknown else "")}
 
 
 def _from_dataset(name, brand, concept, family, asked) -> dict:
@@ -116,7 +117,8 @@ def _from_dataset(name, brand, concept, family, asked) -> dict:
             return {"suggestions": [f for f, _ in foods],
                     "strong": (strong and whole and not unknown
                                and foods[0][0] == found[0]),
-                    "withheld": False, "matchedOn": food_claims.known_part(text, unknown) if unknown else ""}
+                    "withheld": False,
+                    "matchedOn": food_claims.known_part(text, unknown) if unknown else ""}
     return {**NO_SUGGESTIONS, "withheld": withheld}
 
 

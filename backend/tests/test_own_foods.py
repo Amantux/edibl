@@ -245,6 +245,22 @@ def test_an_own_food_follows_the_same_rule_about_words_left_out(auth_client, mak
     assert (got["matchedOn"] or None, got["strong"], got["withheld"]) == (on, False, on is None)
 
 
+def test_beside_the_very_food_there_are_no_partial_matches(auth_client, make):
+    _add(auth_client, make("Something"), "Zorblax Milk")
+    make("Zorblax Milk")
+    got = _waiting(auth_client)["Zorblax Milk"]
+    assert [f["name"] for f in got["suggestions"]] == ["Zorblax Milk"]
+    assert (got["strong"], got["matchedOn"]) == (True, "")
+
+
+@pytest.mark.parametrize("name, brand", [("Milk", "Arla Lactofree"), ("Mince", "Quorn")])
+def test_an_own_food_must_fit_what_the_brand_says_too(auth_client, make, name, brand):
+    _add(auth_client, make("Something"), name, anyway=True)
+    pid = make("Placeholder")
+    auth_client.put(f"{API}/products/{pid}", json={"name": name, "brand": brand})
+    assert _waiting(auth_client)[name]["suggestions"] == []
+
+
 @pytest.mark.parametrize("name", ["Pistachio Milk", "Dairyfree Honey", "Oat Milk", "Zorblax Honey",
                                   "169640", "usda:169640"])
 def test_did_you_mean_never_offers_what_the_name_rules_out(auth_client, make, name):

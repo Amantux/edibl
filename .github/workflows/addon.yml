@@ -172,7 +172,7 @@ jobs:
             # `git diff --quiet` is one process: no pipe to SIGPIPE.
             last=$(git log -1 --format=%H --grep='^chore(ha): auto-bump ' || true)
             if [ -n "$last" ] && git diff --quiet "$last" HEAD -- \
-                 addon backend docker-entrypoint.sh .github/workflows/addon.yml; then
+                 addon backend frontend docker-entrypoint.sh .github/workflows/addon.yml; then
               skip "nothing shippable changed since the last release (${last:0:12})"
             fi
             # The marker counts only in the commit's title: the subject, or for

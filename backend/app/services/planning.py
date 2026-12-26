@@ -47,8 +47,9 @@ def _in_unit(qty, unit, product, wanted):
 
 
 def _need(quantity) -> float:
-    """How much is asked for. Not said is one; zero is zero, and always there."""
-    return float(1 if quantity is None or quantity == "" else quantity)
+    """How much is asked for. 0, empty or not said counts as one: apps save "salt, to
+    taste" as 0, and it still has to be in the house."""
+    return float(quantity or 1)
 
 
 def _missing(need, there) -> float:

@@ -188,8 +188,6 @@ def apply_to_product(p, block: dict | None, code: str = "", *, overwrite: bool =
         return False
     own = p.barcode or ""
     code = code or own
-    if in_shop(code):
-        return False
     if not overwrite and code in labels(p):
         return False
     stored = p.label_allergens if isinstance(p.label_allergens, dict) else {}

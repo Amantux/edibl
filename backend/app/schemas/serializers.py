@@ -205,10 +205,17 @@ def product_out(p):
     # import here closes a cycle.
     from ..services import item_weights
     from ..services.allergens import block_out as allergens_block_out
+    from ..services.barcode_memory import SHOP_PACK
     return {
         "id": p.id, "name": p.name, "brand": p.brand, "category": p.category,
         "family": p.family or "",
         "barcode": p.barcode, "defaultUnit": p.default_unit,
+        # What its pack weight is for ("tin"), so that new stock is counted the same.
+        "packUnit": p.pack_unit or "",
+        # How many packs with a number of their own. `nutrition` is the first one's.
+        "packCount": len({p.barcode or ""} | {r.barcode for r in p.barcodes}),
+        # One of them has a number a shop made itself, so its label can never be read.
+        "shopPack": any(r.barcode.startswith(SHOP_PACK) for r in p.barcodes),
         # Explicit tracking mode (may be "") plus the effective one the UI should use.
         "trackingMode": getattr(p, "tracking_mode", "") or "",
         "effectiveTrackingMode": effective_tracking_mode(p),
@@ -238,6 +245,8 @@ def product_out(p):
         # real cost for a string most callers ignore. `GET /products/<id>/
         # food-identity` resolves it and reports whether it is still current.
         "foodIdentity": _food_identity_out(p),
+        # What else the household calls its food: a name to find it by, no more.
+        "otherNames": [n.name for n in p.food_names],
         "packWeight": item_weights.pack_out(p),
         "unitWeights": item_weights.unit_weights_out(p),
         "createdAt": iso(p.created_at),
@@ -277,6 +286,7 @@ def stock_out(s):
                     # reads stock, not the product catalogue. As stored — no
                     # dataset is opened to serialise a stock list.
                     "foodIdentity": _food_identity_out(s.product),
+                    "otherNames": [n.name for n in s.product.food_names],
                     # What one clove or tin weighs, so a recipe app can compare "2
                     # cloves" or "240 g" with a counted lot. Empty when nobody said.
                     "unitWeights": item_weights.unit_weights_out(s.product)}

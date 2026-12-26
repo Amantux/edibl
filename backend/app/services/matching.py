@@ -8,6 +8,7 @@ See docs/stock-redesign/adr/0003-matching-service.md.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from ..extensions import db
@@ -15,8 +16,11 @@ from ..models import Product, StockLot
 
 
 def normalize(s: str) -> str:
-    s = (s or "").strip().lower()
-    s = re.sub(r"[^a-z0-9 ]+", " ", s)
+    """Lower-case words. Letters of every alphabet stay, with their marks: without them
+    "молоко 500" and "хлеб 500" would be one name."""
+    s = unicodedata.normalize("NFC", (s or "").lower())
+    s = "".join(c if c.isalpha() or c in "0123456789" or unicodedata.category(c)[0] == "M"
+                else " " for c in s)
     s = re.sub(r"\s+", " ", s).strip()
     # crude singularization so "eggs" ~ "egg", "scallions" ~ "scallion"
     if len(s) > 3 and s.endswith("s") and not s.endswith("ss"):
@@ -59,12 +63,14 @@ SCORE_DESCRIPTION = 0.2
 
 def match_products(gid, query, *, item_types=None, allow_substring=True) -> list[Candidate]:
     """Rank a household's products against `query`. Higher score = better.
-      exact name/barcode 1.0 · alias/concept 0.9 · family 0.8 · substring 0.5
+      exact name/barcode 1.0 · alias/concept, or another name of its food 0.9
+      · family 0.8 · substring 0.5
       · brand 0.4/0.3 · category 0.3 · description 0.2.
     The last three are WEAK signals — see MEANINGFUL. They improve ranking and
     surface products a bare name match would miss, but never resolve a mutation
     on their own. `item_types` (e.g. {"food","beverage"}) filters out
     non-matching kinds so a recipe never matches a non-food consumable."""
+    from . import food_names, item_weights
     nq = normalize(query)
     if not nq:
         return []
@@ -74,7 +80,8 @@ def match_products(gid, query, *, item_types=None, allow_substring=True) -> list
     # candidate, which was a query per product on the machine-called cook path.
     from sqlalchemy.orm import selectinload
     products = (db.session.query(Product).filter_by(group_id=gid)
-                .options(selectinload(Product.stock).selectinload(StockLot.location))
+                .options(selectinload(Product.stock).selectinload(StockLot.location),
+                         selectinload(Product.food_names))
                 .all())
     for p in products:
         if item_types and (p.item_type or "food") not in item_types:
@@ -82,12 +89,19 @@ def match_products(gid, query, *, item_types=None, allow_substring=True) -> list
         np = normalize(p.name)
         nbrand = normalize(p.brand or "")
         score, reasons = 0.0, []
+        named = food_names.score(p.food_names, query) if p.food_names else 0
+        if named and not item_weights.food_is_current(p):
+            named = 0                   # its food may be another one by now
+        elif named:                     # and a name may be another food's by now
+            named = food_names.score([n for n in p.food_names if food_names.in_force(n)], query)
         if (query or "").strip().lower() == (p.barcode or "").strip().lower() and p.barcode:
             score, reasons = SCORE_EXACT, ["barcode"]
         elif np == nq:
             score, reasons = SCORE_EXACT, ["exact name"]
         elif nq in _concept_terms(p.concept):
             score, reasons = SCORE_ALIAS, ["alias/concept"]
+        elif named == 2:
+            score, reasons = SCORE_ALIAS, ["other name"]
         elif p.family and normalize(p.family) == nq:
             score, reasons = SCORE_FAMILY, ["family"]
         # The reverse containment (product name inside the query) is what lets
@@ -96,6 +110,8 @@ def match_products(gid, query, *, item_types=None, allow_substring=True) -> list
         # genuine matches.
         elif allow_substring and (nq in np or (len(np) >= 3 and np in nq)):
             score, reasons = SCORE_SUBSTRING, ["substring"]
+        elif allow_substring and named:
+            score, reasons = SCORE_SUBSTRING, ["other name"]
         elif nbrand and nbrand == nq:
             score, reasons = SCORE_BRAND, ["brand"]
         elif nbrand and nq in nbrand:

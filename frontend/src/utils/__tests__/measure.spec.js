@@ -67,6 +67,8 @@ describe('weight per item', () => {
   it.each([[{ net: 400, drained: 240 }, '1 tin holds 400 g, 240 g drained'], [{ net: 400, drained: null }, '1 tin holds 400 g'],
     [{ net: null, drained: 240 }, '1 tin holds 240 g drained'], [{ net: null, drained: null }, '']])(
     'says what a pack holds: %o', (w, text) => expect(packLine({ unit: 'tin', weightUnit: 'g', ...w })).toBe(text))
+  it('says "about" while nobody has said that the weight fits', () =>
+    expect(packLine({ unit: 'tin', weightUnit: 'g', net: 400, unsure: true })).toBe('1 tin holds about 400 g'))
   it('never turns an estimate into a weighed figure when a unit is tapped', () => {
     expect(withUnit(rowsFrom([egg])[0], 'g')).toEqual(rowsFrom([egg])[0])
     expect(withUnit(rowsFrom([egg])[0], 'oz')).toMatchObject({ weight: '', weightUnit: 'oz' })

@@ -311,10 +311,11 @@ def test_no_existing_field_was_renamed_or_removed(auth_client, add_stock):
 
     assert _KEYS_BEFORE <= set(row)
     assert _PRODUCT_KEYS_BEFORE <= set(row["product"])
-    # ...and the additions are exactly the two this change documents, so a
-    # third one cannot ride in unannounced.
+    # ...and the additions are exactly the documented ones, so another
+    # cannot ride in unannounced.
     assert set(row) - _KEYS_BEFORE == {"baseQuantity"}
-    assert set(row["product"]) - _PRODUCT_KEYS_BEFORE == {"foodIdentity", "unitWeights"}
+    assert set(row["product"]) - _PRODUCT_KEYS_BEFORE == {
+        "foodIdentity", "unitWeights", "otherNames"}
 
 
 def _old_mymeal_get_stock(payload):

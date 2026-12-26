@@ -537,7 +537,11 @@ def bulk_add_stock(items: list, storage_method: str = "refrigerated",
         if match:
             shared["locationId"] = match["id"]
     res = _post("/stock/bulk", {"shared": shared, "items": items})
-    return f"Added {res.get('created', 0)} items."
+    said = "".join(f" {r['name']}: remembered from its barcode"
+                   f"{', food ' + r['food'] if r.get('food') else ''}"
+                   f"{', but the pack weight needs a check in Edibl' if r.get('packIs') else ''}."
+                   for r in res.get("remembered") or [])
+    return f"Added {res.get('created', 0)} items.{said}"
 
 
 @mcp.tool()

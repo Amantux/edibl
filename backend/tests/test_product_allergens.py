@@ -43,6 +43,8 @@ def _states(out):
 
 class _Bare:
     """A Product-shaped object, so the service's rules can be tested without a DB."""
+    barcode = ""
+    barcodes = ()
     id = "bare"
     label_allergens = None
     allergen_ruleset_version = ""

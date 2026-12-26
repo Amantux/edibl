@@ -147,7 +147,8 @@ def test_the_query_count_does_not_grow_with_the_catalogue(app, gid, make):
         with app.app_context():
             own_foods.add(gid, own_foods.clean({"name": f"More {i}"}))
             db.session.commit()
-    assert count() == before == 2       # the products, and the household's own foods
+    # The products, the household's own foods and other names, and the foods chosen before (two).
+    assert count() == before == 5
 
 
 # ---- what is suggested ----

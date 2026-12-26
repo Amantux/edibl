@@ -5,6 +5,25 @@ CI** on every release push, so Home Assistant always sees an update.
 
 ## Unreleased
 
+**A barcode remembers what you told Edibl.** Scan it again and the matched food, the pack
+weight and the item weights come back, also after you deleted the product. One product can
+have several barcodes. Allergens are never remembered this way: each pack's label counts for
+itself, and the page says how many labels were not read.
+
+**The add form is steadier.** It keeps what you typed, waits until it knows the unit, adds
+once when you tap twice, and its buttons no longer move while it fills in details.
+
+**Allergy fix: a product could wrongly say that its label declares no allergens.** Barcodes
+that a shop prints itself, as on ham from the counter, are no longer looked up, because the
+answer was about another shop's item. A product that got its allergens that way now says that
+it has not been screened, so please read its label. Nutrition and serving size that came from
+another shop's item stay for now, even if you change the barcode. A label that is saved while
+Edibl looks up the same product is also kept now.
+
+**The add buttons on the Stock page open the form again.** Typing "add butter" there and
+pressing Enter now always shows the form first, and no longer adds butter by itself. Two
+quick taps on Add no longer add the item twice.
+
 **OpenAI shuts down `gpt-4o-mini` on 14 January 2027, so Edibl now uses `gpt-6-luna`.**
 OpenAI also shuts down `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` that day.
 

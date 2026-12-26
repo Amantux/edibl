@@ -2,7 +2,7 @@
 // One product's food, in its details: what it is, and a way to choose, change,
 // confirm or clear it. The parent owns `picking` so it can hide its other actions
 // while the picker is open.
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../api'
 import { ui } from '../ui'
 import { dataChanged } from '../live'
@@ -32,6 +32,7 @@ watch(() => props.picking, (open) => { if (!open) { form.value = false; panel.va
 // (A stock list has no barcodes, and "Look it up" says when it sends one.)
 const full = computed(() => ({ ...props.product, barcode: identity.value?.barcode }))
 const subject = computed(() => ({ productId: full.value.id, name: full.value.name, brand: full.value.brand, barcode: full.value.barcode }))
+const packButton = ref(null)
 let unsure = []                   // the adds that got no reply; one may have landed
 
 const url = (id) => `/products/${id}/food-identity`
@@ -106,6 +107,15 @@ async function savePack(body) {
   await api.put(`/products/${props.product.id}/pack-weight`, body)
   await changed()
 }
+async function packFits() {
+  busy.value = true
+  try { await api.post(`/products/${props.product.id}/pack-weight/confirm`) }
+  catch (e) { ui.error(explain(e)) }
+  finally { busy.value = false }
+  await load()
+  await nextTick()
+  packButton.value?.focus()        // the button that was tapped is gone
+}
 const dismiss = () => save((u) => api.post(`${u}/dismiss`, { expected: identity.value.state }),
   `${props.product.name}: nothing fits. Edibl won’t ask again.`)
 const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON.stringify(identity.value.state))}`),
@@ -116,7 +126,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
   <section class="pf" aria-label="Matched food">
     <h3 class="pf-title">{{ panel === 'pack' ? 'Pack weight' : 'Matched food' }}</h3>
     <WeightForm v-if="panel === 'items'" kind="items" :food="identity.food" :subject="subject" :save="saveItems" @cancel="emit('update:picking', false)" />
-    <WeightForm v-else-if="panel === 'pack'" kind="pack" :pack="identity?.packWeight" :subject="subject" :unit="unit" :save="savePack" @cancel="emit('update:picking', false)" />
+    <WeightForm v-else-if="panel === 'pack'" kind="pack" :pack="identity?.packWeight" :second="identity?.remembered?.pack === 'otherBarcode'" :subject="subject" :unit="unit" :save="savePack" @cancel="emit('update:picking', false)" />
     <OwnFoodForm v-else-if="panel === 'food'" :food="identity.food" :subject="subject" :save="edit"
                  @cancel="emit('update:picking', false)" @deleted="changed" />
     <template v-else-if="picking">
@@ -149,6 +159,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
         <template v-else-if="identity.status === 'unknown'">Food: not chosen.
           <span class="pf-why">The one chosen before is no longer in the list of foods.</span></template>
         <template v-else>Food: {{ identity.dismissed ? 'none of the listed foods fit' : 'not chosen' }}</template>
+        <span v-if="identity.remembered?.food" class="pf-own">Remembered from this barcode.</span>
       </span>
       <span class="pf-acts">
         <button v-if="identity.status === 'stale'" type="button" class="linkbtn" :disabled="busy"
@@ -161,8 +172,8 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
       </span>
     </p>
     <p v-if="!picking && identity" class="pf-line">
-      <span class="pf-text"><template v-if="identity.packWeight">{{ packLine(identity.packWeight) }}<template v-for="k in ['net', 'drained']" :key="k"><FoundFrom v-if="identity.packWeight.found?.[k]" :label="k === 'net' ? 'Net weight' : 'Drained weight'" :found="identity.packWeight.found[k]" /></template></template><template v-else>Pack weight: not given</template></span>
-      <span class="pf-acts"><button type="button" class="linkbtn" :aria-label="identity.packWeight ? 'Change the pack weight' : 'Add a pack weight'" @click="openPanel('pack')">{{ identity.packWeight ? 'Change' : 'Add' }}</button></span></p>
+      <span class="pf-text"><template v-if="identity.packWeight">{{ packLine(identity.packWeight) }}<template v-for="k in ['net', 'drained']" :key="k"><FoundFrom v-if="identity.packWeight.found?.[k]" :label="k === 'net' ? 'Net weight' : 'Drained weight'" :found="identity.packWeight.found[k]" /></template><span v-if="identity.remembered?.pack" class="pf-ask">{{ identity.remembered.pack === 'otherBarcode' ? 'This weight is from another barcode. Is this pack the same size?' : 'Remembered from this barcode. Same size pack?' }}</span></template><template v-else>Pack weight: not given</template></span>
+      <span class="pf-acts"><button v-if="identity.remembered?.pack" type="button" class="linkbtn" :disabled="busy" @click="packFits">Same size</button><button ref="packButton" type="button" class="linkbtn" :aria-label="identity.packWeight ? 'Change the pack weight' : 'Add a pack weight'" @click="openPanel('pack')">{{ identity.packWeight ? 'Change' : 'Add' }}</button></span></p>
   </section>
 </template>
 
@@ -175,6 +186,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
 .pf-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 0; font-size: .9rem; }
 .pf-text { flex: 1 1 180px; min-width: 0; }
 .pf-why, .pf-own { color: var(--muted); }
+.pf-ask { display: block; }
 .pf-text.wide { flex-basis: 100%; }
 .pf-own { display: block; overflow-wrap: anywhere; white-space: pre-line; }
 .pf-acts { display: flex; flex-wrap: wrap; gap: 0 16px; }

@@ -60,13 +60,13 @@ def test_stock_list_does_not_lazy_load_each_lot(auth_client, app):
     q = _count_queries(app, lambda: auth_client.get("/api/v1/stock").get_json())
     # eager-loaded: a small constant (one query per relation), not ~2N.
     # The flat-count test below is what tells a new relation (+1) from an N+1.
-    assert q <= 7, f"{q} relation SELECTs listing 12 lots (N+1)"
+    assert q <= 8, f"{q} relation SELECTs listing 12 lots (N+1)"
 
 
 def test_dashboard_does_not_lazy_load_each_lot(auth_client, app):
     _seed(auth_client, 12)
     q = _count_queries(app, lambda: auth_client.get("/api/v1/dashboard").get_json())
-    assert q <= 9, f"{q} relation SELECTs on the machine-polled dashboard (N+1)"
+    assert q <= 10, f"{q} relation SELECTs on the machine-polled dashboard (N+1)"
 
 
 # --- machine-polled readers must not grow with the number of lots -----------

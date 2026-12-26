@@ -16,6 +16,46 @@ from flask import current_app
 
 _LOGGER = logging.getLogger("edibl.barcode")
 
+CODE_MAX = 64            # the column
+
+
+class BadBarcode(ValueError):
+    """A barcode that cannot be one. The message is written for a person."""
+
+
+def clean(value) -> str:
+    """A barcode as it is stored and compared; "" for none. Every way in uses this."""
+    if value is None:
+        return ""
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str):
+        raise BadBarcode("The barcode has to be text.")
+    value = "".join(value.split())
+    if len(value) > CODE_MAX or not value.isprintable():
+        raise BadBarcode("That is not a barcode.")
+    return value
+
+
+def in_shop(code: str) -> bool:
+    """Whether a shop or a region gives this number out itself: another shop's scale can
+    print it on something else, so it says nothing elsewhere. GS1 General Specifications,
+    release 26 (January 2026), tables 1-4 to 1-6: GS1 prefixes 02, 04, 20-29 and 0000000, U.P.C.
+    prefixes 2 and 4, GS1-8 prefix 2. EAN-13 starting with 4 is not one.
+
+    GS1-8 prefix 0 is one too, but is not counted here: a U.P.C.-E, which is an ordinary
+    number, also has eight digits and starts with 0, and often both check digits fit."""
+    code = "".join(code.split())        # as printed: "2 001234 567893"
+    if not (code.isascii() and code.isdigit()):
+        return False
+    if len(code) == 8:
+        return code[0] == "2"
+    if len(code) not in (12, 13, 14):
+        return False                    # none of these, so nothing is known about it
+    code = code.removeprefix("0") if len(code) == 14 else code.rjust(13, "0")
+    return len(code) == 13 and code.startswith(("02", "04", "2", "0000000"))
+
+
 # Map Open Food Facts category tags → Edibl categories (best-effort, coarse).
 _OFF_CATEGORY_HINTS = {
     "dairy": "dairy", "milk": "dairy", "cheese": "dairy", "yogurt": "dairy",
@@ -148,6 +188,9 @@ def _from_off(code, fetch=None):
     return {"name": name, "brand": (p.get("brands") or "").split(",")[0].strip(),
             "category": _guess_category(p.get("categories_tags")),
             "barcode": code, "source": "openfoodfacts",
+            # The label's own text, "400 g". Half of a longer one could say something else.
+            "packSize": pack if isinstance(pack := p.get("quantity"), str)
+            and len(pack) <= 60 else "",
             "nutrition": _nutrition_from_off(p),
             "allergens": _allergens_from_off(p, code)}
 
@@ -235,8 +278,9 @@ def lookup_barcode(code: str):
     """Return ``{name, brand, category, barcode, source}`` for a barcode, or
     ``None``. Chains Open Food Facts (food) → a general product DB → an Ollama
     web-search fallback. Guarded by config so offline installs never touch the
-    network; each step is best-effort and degrades to the next / to None.
+    network; each step is best-effort and degrades to the next / to None. A number a
+    shop gives out itself is not asked about: the answer would be another shop's item.
     """
-    if not code or not current_app.config.get("BARCODE_LOOKUP"):
+    if not code or in_shop(code) or not current_app.config.get("BARCODE_LOOKUP"):
         return None
     return _from_off(code) or _from_product_db(code) or _from_web_search(code)

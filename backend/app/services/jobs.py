@@ -14,7 +14,7 @@ import logging
 
 from sqlalchemy.exc import IntegrityError
 
-from ..extensions import db
+from ..extensions import db, read_again
 from .metrics import Timer
 from .url_guard import GuardRejected
 from ..models import Job, utcnow
@@ -203,9 +203,10 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
     response it already had in hand a moment earlier.
     """
     from flask import current_app
-    from .allergens import SCREEN_ATTEMPTED, apply_to_product
+    from .allergens import SCREEN_ATTEMPTED, apply_to_product, looked_up, nothing_found
     from .barcode import lookup_barcode
-    from ..models import Product
+    from .barcode_memory import SHOP_PACK
+    from ..models import Product, RememberedBarcode
 
     # Only run when lookups are actually enabled — otherwise every product would be
     # "attempted" with no chance of a hit and get sentinel-marked as checked (below),
@@ -219,10 +220,15 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
                            Product.allergen_source == ""))
             .order_by(Product.created_at.asc()).limit(_NUTRITION_MAX).all())
     filled = screened = 0
-    for p in rows:
+    for pid, code in [(p.id, p.barcode) for p in rows]:
         try:
-            hit = lookup_barcode(p.barcode)
+            hit = lookup_barcode(code)
         except Exception:  # noqa: BLE001 — a transient lookup error: leave NULL, retry next run
+            continue
+        # It took seconds, and somebody may have saved a label meanwhile.
+        p = read_again(Product, pid)
+        if p is None or p.barcode != code:      # deleted, or another pack's by now
+            db.session.commit()
             continue
         nutrition = (hit or {}).get("nutrition")
         if isinstance(nutrition, dict) and nutrition:
@@ -243,6 +249,26 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
             # `allergen_source` and `label_allergens` stays NULL — `stored_allergens`
             # still reports this product as never screened, which is the truth.
             p.allergen_source = SCREEN_ATTEMPTED
+        db.session.commit()
+    # The products' other barcodes: other packs, with labels of their own.
+    packs = (db.session.query(RememberedBarcode, Product)
+             .join(Product, Product.id == RememberedBarcode.product_id)
+             .filter(RememberedBarcode.group_id == gid, Product.group_id == gid,
+                     ~RememberedBarcode.barcode.startswith(SHOP_PACK))
+             .order_by(RememberedBarcode.created_at.asc()).all())
+    left = _NUTRITION_MAX - len(rows)
+    for pid, code in [(p.id, r.barcode) for r, p in packs
+                      if not looked_up(p, r.barcode)][:left]:
+        try:
+            hit = lookup_barcode(code)
+        except Exception:  # noqa: BLE001 — as above
+            continue
+        p, r = read_again(Product, pid), read_again(RememberedBarcode, (gid, code))
+        if p is not None and r is not None and r.product_id == p.id:
+            if apply_to_product(p, (hit or {}).get("allergens"), code):
+                screened += 1
+            elif not looked_up(p, code):
+                nothing_found(p, code)
         db.session.commit()
     return filled, screened
 

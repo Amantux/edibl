@@ -335,6 +335,13 @@ class Product(IDMixin, TimestampMixin, db.Model):
                     " FoodItemWeight.group_id == Product.group_id)")
 
 
+    # Its other barcodes, and what is still open about them (services.barcode_memory).
+    barcodes = relationship(
+        "RememberedBarcode", viewonly=True,
+        primaryjoin="and_(foreign(RememberedBarcode.product_id) == Product.id,"
+                    " RememberedBarcode.group_id == Product.group_id)")
+
+
 OWN_FOOD_PREFIX = "own:"
 
 
@@ -401,6 +408,29 @@ class FoodItemWeight(IDMixin, db.Model):
     # "found" was accepted from a lookup, and `found` is {title, url, quote, caution}.
     source: Mapped[str] = mapped_column(String(16))
     found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+
+
+class RememberedBarcode(TimestampMixin, db.Model):
+    """A barcode this household used that is not on a product of its own: its product was
+    deleted (`product_id` is NULL and the answers are kept here), or it is another pack of
+    `product_id`. See services.barcode_memory, the only writer. The answers have the same
+    columns as Product's. Never allergens: those are read from a label, not remembered."""
+    __tablename__ = "remembered_barcodes"
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"), primary_key=True)
+    barcode: Mapped[str] = mapped_column(String(64), primary_key=True)
+    product_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    brand: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    food_key: Mapped[str] = mapped_column(String(128), default="", server_default="")
+    food_key_dataset_version: Mapped[str] = mapped_column(
+        String(64), default="", server_default="")
+    food_match_dismissed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    pack_unit: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    pack_net: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+    pack_drained: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+    pack_weight_unit: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    pack_found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
 
 # --------------------------------------------------------------------------- #

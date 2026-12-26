@@ -205,10 +205,17 @@ def product_out(p):
     # import here closes a cycle.
     from ..services import item_weights
     from ..services.allergens import block_out as allergens_block_out
+    from ..services.barcode_memory import SHOP_PACK
     return {
         "id": p.id, "name": p.name, "brand": p.brand, "category": p.category,
         "family": p.family or "",
         "barcode": p.barcode, "defaultUnit": p.default_unit,
+        # What its pack weight is for ("tin"), so that new stock is counted the same.
+        "packUnit": p.pack_unit or "",
+        # How many packs with a number of their own. `nutrition` is the first one's.
+        "packCount": len({p.barcode or ""} | {r.barcode for r in p.barcodes}),
+        # One of them has a number a shop made itself, so its label can never be read.
+        "shopPack": any(r.barcode.startswith(SHOP_PACK) for r in p.barcodes),
         # Explicit tracking mode (may be "") plus the effective one the UI should use.
         "trackingMode": getattr(p, "tracking_mode", "") or "",
         "effectiveTrackingMode": effective_tracking_mode(p),

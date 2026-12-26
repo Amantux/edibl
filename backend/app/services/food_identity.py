@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from ..extensions import db
 from ..models import Product, utcnow
-from . import own_foods
+from . import barcode_memory, own_foods
 
 
 def _iso(at: datetime | None) -> str | None:
@@ -77,6 +77,8 @@ def _replace(p, expected: dict | None, values: dict) -> bool:
         column = getattr(Product, column)
         q = q.filter(column.is_(None) if value is None else column == value)
     done = q.update(values, synchronize_session=False) == 1
+    if done:
+        barcode_memory.answered(p.id, barcode_memory.FOOD)
     # A refused write takes the food just added for it along (own_foods.add).
     db.session.commit() if done else db.session.rollback()
     db.session.refresh(p)

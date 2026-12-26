@@ -4,7 +4,7 @@ import pytest
 
 from app.extensions import db
 from app.models import FoodConcept, FoodName, Group, Product, StockLot
-from app.services import food_names, food_reference, matching
+from app.services import food_names, food_reference, matching, own_foods
 
 API = "/api/v1"
 FLOUR, HONEY, MILK = "usda:174288", "usda:169640", "usda:171265"
@@ -407,3 +407,66 @@ def test_the_same_name_in_another_alphabet_is_exact(auth_client, app, have, aske
     with app.app_context():
         [c] = matching.match_products(db.session.get(Product, pid).group_id, asked)
         assert c.reasons == ["exact name"]
+
+
+# ---- look-alikes, two at once, and a list that changes ----
+
+@pytest.mark.parametrize("name", ["\u043cilk", "mil\u043a", "whole \u043cilk", "h\u03bfney"])
+def test_one_word_in_two_alphabets_is_refused(auth_client, flour, name):
+    assert "two alphabets" in call(auth_client, name, status=400)["error"]
+
+
+@pytest.mark.parametrize("name", ["m i l k", "m\u00edlk", "M\u00cdLK", "mi lk", "\uff4d\uff49\uff4c\uff4b", "m-i-l-k",
+                                  "h o n e y", "wh\u00f6le milk"])
+def test_a_listed_food_is_known_however_it_is_spelled(auth_client, flour, name):
+    assert "already means" in call(auth_client, name, status=409)["error"]
+
+
+@pytest.mark.parametrize("name", ["\u043c\u0443\u043a\u0430 besan", "\u043c\u0443\u043a\u0430", "cr\u00e8me zog", "zog e zog"])
+def test_other_alphabets_and_accents_are_fine(auth_client, flour, name):
+    call(auth_client, name)
+
+
+@pytest.mark.parametrize("first", ["name", "food"])
+def test_a_name_and_an_own_food_at_the_same_moment(app, auth_client, flour, add_stock, first):
+    """No constraint covers both tables, so the second waits and then sees the first."""
+    import threading
+    pid = add_stock("Bag", 1)["product"]["id"]
+    done = []
+    values = own_foods.clean({"name": "Zog mix"})
+
+    def name(g):
+        food_names.save(g, FLOUR, "zog mix")
+
+    def food(g):
+        own_foods.add_for(db.session.get(Product, pid), values)
+        db.session.commit()
+
+    def second(g):
+        with app.app_context():
+            try:
+                (food if first == "name" else name)(g)
+                done.append("both")
+            except (own_foods.Invalid, food_names.Taken):
+                done.append("refused")
+    with app.app_context():
+        g = gid()
+        other = threading.Thread(target=second, args=(g,))
+        real = db.session.commit
+        if first == "name":
+            food_names.add(g, FLOUR, "zog mix")
+        else:
+            own_foods.add_for(db.session.get(Product, pid), values)
+        other.start()
+        other.join(0.7)                 # it has looked, or it waits
+        real()
+        other.join(10)
+    assert done == ["refused"]
+
+
+def test_a_name_the_list_later_gives_to_another_food_is_not_used(app, auth_client, flour, monkeypatch):
+    call(auth_client, "besan")
+    with app.app_context():
+        assert [c.product.id for c in matching.match_products(gid(), "besan")] == [flour]
+        monkeypatch.setattr(food_reference, "other_meaning", lambda *a: "Honey")
+        assert matching.match_products(gid(), "besan") == []

@@ -27,8 +27,8 @@ from urllib.parse import urlsplit
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from ..extensions import db
-from ..models import OWN_FOOD_PREFIX, OwnFood, OwnFoodMeasure, Product, utcnow
+from ..extensions import db, one_at_a_time
+from ..models import OWN_FOOD_PREFIX, Group, OwnFood, OwnFoodMeasure, Product, utcnow
 from . import food_reference
 from .quantity import convert_for_food_key, unit_factor
 
@@ -296,6 +296,8 @@ def _one_of_a_name(gid, name, but=None):
 def _fill(food: OwnFood, values: dict) -> None:
     """Put `values` on a new or stored food and flush, without committing. Raises
     Duplicate, with nothing written."""
+    # Another name for a food is in another table, so no constraint covers both.
+    one_at_a_time(Group, food.group_id)
     other = _named(food.group_id, name_key(values["name"]), but=food.food_key)
     if other is not None:
         raise Duplicate(other)

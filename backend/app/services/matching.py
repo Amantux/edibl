@@ -92,6 +92,8 @@ def match_products(gid, query, *, item_types=None, allow_substring=True) -> list
         named = food_names.score(p.food_names, query) if p.food_names else 0
         if named and not item_weights.food_is_current(p):
             named = 0                   # its food may be another one by now
+        elif named:                     # and a name may be another food's by now
+            named = food_names.score([n for n in p.food_names if food_names.in_force(n)], query)
         if (query or "").strip().lower() == (p.barcode or "").strip().lower() and p.barcode:
             score, reasons = SCORE_EXACT, ["barcode"]
         elif np == nq:

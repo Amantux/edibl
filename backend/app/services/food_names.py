@@ -12,8 +12,8 @@ import unicodedata
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from ..extensions import db
-from ..models import FoodName, Product, utcnow
+from ..extensions import db, one_at_a_time
+from ..models import FoodName, Group, Product, utcnow
 from . import food_reference, own_foods
 from .food_claims import _stem
 
@@ -39,6 +39,38 @@ def words(text) -> list[str]:
 def key(text) -> str:
     """"Garbanzo-Beans" and "garbanzo bean" are one name, and so is "garbanzobeans"."""
     return "".join(words(text))[:255]
+
+
+_ALPHABETS = ("LATIN", "GREEK", "CYRILLIC", "ARMENIAN", "CHEROKEE")
+
+
+def mixes_alphabets(text) -> bool:
+    """A word with letters of two alphabets that share shapes: "\u043cilk" looks like
+    "milk" and is another word to every check."""
+    return any(len({a for c in word if c.isalpha()
+                    for a in _ALPHABETS if a in unicodedata.name(c, "").split()}) > 1
+               for word in re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", text)))
+
+
+def _readings(text) -> set[str]:
+    """The ways a person reads it: "m\u00edlk", "m i l k" and "mi lk" are all milk."""
+    plain = own_foods._fold(unicodedata.normalize("NFKC", text))
+    joined = re.sub(r"\b(\w) (?=\w\b)", r"\1", " ".join(re.findall(r"\w+", plain)))
+    return {text, plain, joined, joined.replace(" ", "")}
+
+
+def _listed(name, food_key, called) -> str | None:
+    """The other listed food that the name means, in any reading."""
+    return next(filter(None, (food_reference.other_meaning(t, food_key, called)
+                              for t in sorted(_readings(name)))), None)
+
+
+def in_force(row) -> bool:
+    """Whether a stored name still means its food: the list can give it to another later."""
+    try:
+        return _listed(row.name, row.food_key, _food_name(row.group_id, row.food_key) or "") is None
+    except food_reference.ReferenceUnavailable:
+        return False
 
 
 def score(names, query) -> int:
@@ -135,7 +167,7 @@ def meaning(gid, name, food_key) -> str | None:
                     f"{_food_name(gid, p.food_key) or 'another one'}.")
     if not food_reference.is_available():
         raise food_reference.ReferenceUnavailable
-    listed = food_reference.other_meaning(name, food_key, _food_name(gid, food_key) or "")
+    listed = _listed(name, food_key, _food_name(gid, food_key) or "")
     return listed and f"“{name}” already means {listed} in the list of foods."
 
 
@@ -146,6 +178,9 @@ def add(gid, food_key, text) -> FoodName:
     wanted = key(name)
     if not any(c.isalpha() for c in wanted):
         raise own_foods.Invalid("Give the name in words.")
+    if mixes_alphabets(name):
+        raise own_foods.Invalid("One word has letters of two alphabets. Type it again in one.")
+    one_at_a_time(Group, gid)           # an own food can take the name meanwhile
     rows = of(gid, food_key)
     there = next((r for r in rows if r.name_key == wanted), None)
     if there is not None:

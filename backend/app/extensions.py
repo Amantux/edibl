@@ -32,6 +32,13 @@ def read_again(model, key):
     return db.session.get(model, key, populate_existing=True, with_for_update=True)
 
 
+def one_at_a_time(model, key) -> None:
+    """Hold this row until the commit. For a check over rows that do not exist yet, where
+    two requests could both find nothing and both write."""
+    begin_write()
+    db.session.query(model.id).filter_by(id=key).with_for_update().first()
+
+
 @event.listens_for(Engine, "connect")
 def _sqlite_pragmas(dbapi_conn, _record):
     if isinstance(dbapi_conn, sqlite3.Connection):

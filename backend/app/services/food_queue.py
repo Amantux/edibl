@@ -26,7 +26,9 @@ LOOKUPS_PER_PRODUCT = 6     # see _lookups
 # "350g", "2 L", "4 x 125 g", "12 pack". Not "2%": that is the food.
 _PACK_SIZE = re.compile(
     r"(?<!\w)(?:\d+\s*x\s*)?\d+(?:[.,]\d+)?\s*"
-    r"(?:g|kg|ml|cl|l|lb|lbs|oz|pack|pk|pcs|ct)(?!\w)", re.IGNORECASE)
+    r"(?:g|kg|ml|cl|l|lb|lbs|oz|pack|pk|pcs|ct)(?!\w)"
+    # "Eggs 12": how many, but only last and after a plural. "Omega 3" is a name.
+    r"|(?<=[a-z]s) [1-9]\d?\s*$", re.IGNORECASE)
 
 
 def without_brand(name: str, brand: str) -> str:
@@ -59,6 +61,9 @@ def _lookups(name, brand, concept, family):
                   flags=re.IGNORECASE)
     text = re.sub(r"\btinned\b", "canned", text, flags=re.IGNORECASE)
     text = re.sub(r"\bself[ -]raising\b", "self-rising", text, flags=re.IGNORECASE)
+    # foodcore offers a meatless food only to a name that says "meatless".
+    text = re.sub(r"\b(?:meat[ -]free|vegetarian)(?= (?:sausage|chicken))", "meatless",
+                  text, flags=re.IGNORECASE)
     words = text.split()
     yield " ".join(words), True
     yield food_claims.without_shape(" ".join(words)), False

@@ -17,10 +17,14 @@ someone's pantry if they slip:
    `test_foodcore_directions_invert_for_a_food_with_two_portions` — and Edibl
    still converts once, in one direction.
 """
+import hashlib
+import json
+from pathlib import Path
+
 import pytest
 
 from app.extensions import db
-from app.models import Product
+from app.models import Product, StockLot
 from app.services import food_reference as fr
 from app.services.inventory import selection
 from app.services.quantity import convert, convert_for_food_key
@@ -285,6 +289,66 @@ def test_spilling_across_lots_still_works_with_an_identity(version):
 # --------------------------------------------------------------------------- #
 # The API: explicit, confirmable, clearable
 # --------------------------------------------------------------------------- #
+CORNSTARCH = "usda:169698"
+
+
+def test_every_food_chosen_under_foodcore_0_3_0_keeps_its_name_and_weights(version):
+    """A product stores only a key, so an upgrade that moves what a key means changes
+    a pantry nobody touched. The file holds what 0.3.0 answered: a digest of every key
+    with its name, and grams per US cup and tablespoon for each food that has one.
+    """
+    then = json.loads((Path(__file__).parent / "food_weights_0_3_0.json").read_text())
+    rows = {row.key: row.name for vowel in "aeiouy"
+            for row in fr._dataset().search_foods(vowel, limit=100_000)}
+    listed = "\n".join(f"{k} {n}" for k, n in sorted(rows.items()))
+
+    assert version == "SR Legacy 2018-04"       # or every stored key turns stale
+    assert len(rows) == then["foods"] == 7793
+    assert hashlib.sha256(listed.encode()).hexdigest() == then["names_sha256"]
+    moved = {}
+    for key in rows:
+        now = [convert_for_food_key(1, unit, "g", key) for unit in ("cup", "tbsp")]
+        was = then["grams"].get(key, [None, None])
+        if any(n != (w and pytest.approx(w, rel=1e-5)) for n, w in zip(now, was)):
+            moved[key] = (was, now)
+    assert moved == {}
+
+
+def test_cornflour_already_matched_keeps_its_food_and_still_converts(
+        auth_client, add_stock, app, version):
+    """0.3.1 no longer reads the NAME as cornstarch. A choice made before stands."""
+    pid = add_stock("Cornflour", 500, unit="g")["product"]["id"]
+    with app.app_context():
+        p = db.session.get(Product, pid)
+        p.food_key, p.food_key_dataset_version = CORNSTARCH, version
+        db.session.commit()
+
+    body = auth_client.get(f"/api/v1/products/{pid}/food-identity").get_json()
+    assert (body["status"], body["food"]["name"]) == ("current", "Cornstarch")
+    with app.app_context():
+        lots = StockLot.query.filter_by(product_id=pid).all()
+        picks, short = selection.plan_consumption(lots, 2, demand_unit="cup")
+        assert ([p.take for p in picks], short) == ([pytest.approx(256)], 0)
+
+
+def test_cornflour_nobody_matched_waits_for_a_person_with_cornstarch_first(
+        auth_client, add_stock, app):
+    pid = add_stock("Cornflour", 500, unit="g")["product"]["id"]
+    url = f"/api/v1/products/{pid}/food-identity"
+
+    asked = auth_client.put(url, json={})
+    card = auth_client.get("/api/v1/products/food-queue").get_json()["items"][0]
+
+    assert asked.status_code == 409 and _stored(app, pid) == ("", "")
+    assert asked.get_json()["candidates"][0]["foodKey"] == CORNSTARCH
+    assert (card["product"]["id"], card["strong"]) == (pid, False)
+    assert card["suggestions"][0]["foodKey"] == CORNSTARCH
+    assert len(card["suggestions"]) > 1
+    with app.app_context():     # by the name alone it never converted, in any version
+        lots = StockLot.query.filter_by(product_id=pid).all()
+        assert selection.plan_consumption(lots, 2, demand_unit="cup") == ([], 2)
+
+
 @pytest.fixture()
 def product_id(auth_client, add_stock):
     return add_stock("Honey", 1000, unit="g")["product"]["id"]

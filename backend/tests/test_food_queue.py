@@ -161,6 +161,13 @@ def test_pack_sizes_and_describing_words_do_not_hide_the_food(
     assert item["suggestions"][0]["name"].startswith(first)
 
 
+def test_a_brand_nobody_asked_for_is_suggested_last(auth_client, make):
+    """foodcore lists "SILK Coffee, soymilk" first for coffee."""
+    make("Coffee")
+    names = [f["name"] for f in _queue(auth_client)["items"][0]["suggestions"]]
+    assert names[0].startswith("Beverages, coffee"), names
+
+
 def test_part_of_a_name_is_never_one_clear_answer(auth_client, make):
     """"Honey" alone is clear. "Zzunknown Honey" may not be honey at all."""
     make("Honey", uses=2)

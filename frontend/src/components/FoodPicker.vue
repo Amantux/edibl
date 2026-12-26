@@ -59,6 +59,7 @@ const foods = computed(() => ({ idle: props.suggestions, ready: results.value })
 .search { margin-bottom: 8px; }
 /* 16px: anything smaller makes iOS zoom the page when the field is tapped. */
 .search input { font-size: 16px; padding: 12px; }
+.search input:disabled { opacity: .5; }
 .p-status { color: var(--muted); font-size: .9rem; }
 .p-status:not(:empty) { padding: 4px 0 8px; }
 .foods { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }

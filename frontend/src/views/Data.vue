@@ -423,9 +423,11 @@ const canList = computed(() => (s.value?.canListModels || {})[form.value.provide
 
 watch(() => form.value.provider, (p) => {
   models.value = []; modelsMsg.value = ''; testMsg.value = ''
-  // A base URL belongs to its provider. Reset it before loadModels, which would
-  // otherwise send the new provider's saved key to the old provider's server.
+  // A base URL and a typed key belong to their provider. Reset both before
+  // loadModels, which would otherwise send the new provider's saved key to the old
+  // provider's server, or the typed key to the new one.
   form.value.baseUrl = p === s.value?.provider ? s.value.baseUrl : ''
+  form.value.apiKey = ''
   if (canList.value) loadModels()
 })
 
@@ -823,7 +825,8 @@ async function eraseUsage() {
     <div v-for="area in JOB_AREAS" :key="area.k" style="margin-bottom:14px">
       <div class="muted" style="font-size:.85rem;font-weight:600;margin-bottom:4px">{{ area.l }}</div>
       <div class="row" style="gap:8px">
-        <select v-model="jobAi[area.k].provider" style="flex:1">
+        <select v-model="jobAi[area.k].provider" style="flex:1"
+                @change="Object.assign(jobAi[area.k], { baseUrl: '', apiKey: '' })">
           <option value="">Same as chat</option>
           <option v-for="p in ['ollama','openai','anthropic','homeassistant']" :key="p" :value="p">
             {{ providerLabels[p] || p }}

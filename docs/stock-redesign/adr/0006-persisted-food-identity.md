@@ -120,7 +120,35 @@ container never serves a request. A branch must be bootable on its own.
   products with no food identity at all.
 - **−** Two more columns, and a decision users must make per product before they see any
   benefit. Deliberate: the alternative is making it for them, invisibly.
-- **−** No UI yet. The identity is exposed on `product_out` and through three endpoints that
-  report `none`/`current`/`stale`/`unknown` and allow clearing; building the picker is its own
-  task. Per ADR-0005's precedent, a half-surfaced identity is worse than none — whatever UI
-  lands must show what the identity *is* and offer the clear.
+- **+** The picker this ADR left open now exists: the "Match foods" screen (`/match-foods`)
+  and a "Food" line in an item's details in Stock. Both show what the identity *is*, say in
+  words when it is `stale` or `unknown`, and can clear it. The rules above are unchanged:
+  the screen suggests, one product at a time, and saves only what a person taps. There is no
+  "accept all".
+- **"None of these" is an answer, and it is stored** in `Product.food_match_dismissed_at`
+  (migration `0016`; NULL = not answered). Without it, a food the dataset lacks would be asked
+  about forever. It is not an identity: `food_key` stays `""` and nothing that converts or
+  matches reads it. Choosing or clearing a food resets it. The alternative, a sentinel value
+  in `food_key`, needs no column but hands every reader of that key a food that is not one.
+- **An answer applies to what the person was looking at.** Two phones often work the same list,
+  so a write may carry `expected`, the state its card showed. If the product has changed since,
+  the write is refused (409, with `current`) and the first answer stays. `expected` is
+  optional, so existing API callers are unaffected.
+- **Undo restores the version too.** Each write returns a token holding what it replaced, so
+  undoing a confirmed stale food leaves it stale rather than quietly confirming it. Undo is
+  refused (409) once the product has changed again. One gap remains: if somebody clears a food
+  and then chooses the same one again, the values are identical and an older undo still applies.
+- **A suggestion never contradicts the product's name.** A look-up often uses only part of the
+  name, and it may leave out only words known to be harmless (`services/food_claims.py`): pack
+  words, numbers, the brand, quality and marketing words. The brand is still read for claims
+  ("Tesco Free From") and for foods made to replace others ("Quorn"). A word left out that is a food in the
+  dataset, or a claim ("dairy free", "sans gluten", "vegan"), withholds the food unless the
+  food's name says it too; foodcore's allergen screening is a second check on claims. Any other
+  word is unknown: the food is still suggested, never as a clear match, and the screen says which
+  words it was matched on. A gap in a word list therefore costs a suggestion or shows that note.
+  It is wrong only if a word is wrongly listed as harmless.
+- **"Could not look" is never "no such food".** If the dataset is missing or cannot be read, the
+  screens say matching is unavailable instead of reporting good matches as gone.
+- **Cost of the queue** (`GET /products/food-queue`): one SQL query for the household, one
+  memoised key read per distinct food already chosen, and at most 5 dataset scans for each of
+  at most 10 products per page. The scans dominate and do not grow with the catalogue.

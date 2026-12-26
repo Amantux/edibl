@@ -300,6 +300,12 @@ class Product(IDMixin, TimestampMixin, db.Model):
     # provider ids that a rebuild can legitimately re-point.
     food_key_dataset_version: Mapped[str] = mapped_column(
         String(64), default="", server_default="")
+    # When a person looked at the reference foods and said none of them is this
+    # product (gochujang is not in the dataset), so the "Match foods" screen stops
+    # asking. NULL = not answered. Never an identity: `food_key` stays "" and
+    # nothing that converts or matches reads this. Choosing or clearing resets it.
+    food_match_dismissed_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True)
     notes: Mapped[str] = mapped_column(Text, default="")
     group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
     group = relationship("Group", back_populates="products")

@@ -19,7 +19,10 @@ async function request(method, path, body) {
   if (res.status === 401) { setToken(null); if (!location.hash.includes('/login')) location.hash = '#/login' }
   const ct = res.headers.get('content-type') || ''
   const data = ct.includes('application/json') ? await res.json() : await res.text()
-  if (!res.ok) throw new Error((data && data.error) || res.statusText)
+  if (!res.ok) {
+    // `status` lets a caller tell "the server said no" from "we never reached it".
+    throw Object.assign(new Error((data && data.error) || res.statusText), { status: res.status, data })
+  }
   return data
 }
 

@@ -89,9 +89,9 @@ async function edit(body) {
   await changed()
 }
 async function changed() {
+  await load()                     // before closing, or the old weights show for a moment
   if (panel.value) emit('update:picking', false)
   dataChanged()
-  await load()
 }
 async function saveItems(body) {
   await api.put(`/foods/${encodeURIComponent(identity.value.foodKey)}/item-weights`, body)

@@ -268,6 +268,8 @@ def test_what_one_clove_and_one_tin_weigh(app_url, phone, only):
     form.get_by_label("What is it called?").fill("head")
     form.get_by_label("Weight of 1 head").fill("45")
     assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    # A slow answer: the old weights must not show meanwhile.
+    phone.route("**/food-identity?suggest=1", lambda route: (phone.wait_for_timeout(400), route.continue_()))
     form.get_by_role("button", name="Save").click()
     sheet.get_by_role("button", name="Change item weights").wait_for()
     sheet.get_by_text("1 clove weighs 5 g").wait_for()

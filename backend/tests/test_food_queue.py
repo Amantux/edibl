@@ -11,7 +11,7 @@ import pytest
 
 from app.extensions import db
 from app.models import ConsumptionEvent, Product, StockLot, utcnow
-from app.services import food_queue, food_reference as fr
+from app.services import food_queue, food_reference as fr, own_foods
 
 API = "/api/v1"
 
@@ -144,7 +144,10 @@ def test_the_query_count_does_not_grow_with_the_catalogue(app, gid, make):
     before = count()
     for i in range(12):
         make(f"More {i}", uses=2, family="Milk")
-    assert count() == before == 1
+        with app.app_context():
+            own_foods.add(gid, own_foods.clean({"name": f"More {i}"}))
+            db.session.commit()
+    assert count() == before == 2       # the products, and the household's own foods
 
 
 # ---- what is suggested ----

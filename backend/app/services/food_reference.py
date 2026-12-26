@@ -665,7 +665,7 @@ def _singular(word: str) -> str:
     return word[:-1] if len(word) > 3 and word.endswith("s") else word
 
 
-def _words(text: str) -> list[str]:
+def words(text: str) -> list[str]:
     """Letters and digits only, so "2%" and "(whole)" are the words in the names."""
     return [_singular(w) for w in re.findall(r"[^\W_]+", text.lower())]
 
@@ -677,14 +677,14 @@ def _rank(name: str, asked: list[list[str]]) -> int | None:
     Each thing asked for is a list of parts, because "low-fat" has to find both
     "low fat" and USDA's "lowfat".
     """
-    words = _words(name)
+    have = words(name)
 
     def there(part):
         # Half a word is still being typed; half a number ("2" in "3.25%") is not it.
-        return part in words if part.isdigit() else any(w.startswith(part) for w in words)
+        return part in have if part.isdigit() else any(w.startswith(part) for w in have)
     if not all(there("".join(parts)) or all(map(there, parts)) for parts in asked):
         return None
-    head = _words(name.split(",")[0])
+    head = words(name.split(",")[0])
     if len(head) != 1:
         return 2
     whole = ["".join(parts) for parts in asked]
@@ -703,7 +703,7 @@ def search(text: str, limit: int = SEARCH_MAX) -> tuple[list[dict], bool]:
     Two dataset scans and SEARCH_MAX rows at most.
     """
     name = " ".join(re.sub(r"[,()]", " ", (text or "").lower()).split())[:_LOOKUP_TEXT_MAX]
-    asked = [parts for parts in map(_words, name.split()) if parts]
+    asked = [parts for parts in map(words, name.split()) if parts]
     ds = _dataset() if len(name) >= 2 and asked else None
     if ds is None:
         return [], False

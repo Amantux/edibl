@@ -317,3 +317,108 @@ describe('when saving fails', () => {
     expect(q.left.value).toBe(11)
   })
 })
+
+describe('adding a food of your own', () => {
+  const body = { name: ' Gochujang ', description: '', measures: [] }
+
+  it('matches the product, moves on, and can be undone', async () => {
+    const q = await open()
+    await act(q, 'add', body)
+    expect(api.post).toHaveBeenCalledWith('/products/1/food-identity/own', { ...body, expected: item('1').state, earlier: [] })
+    expect(name(q)).toBe('P2')
+    expect(q.last.value).toMatchObject({ kind: 'choose', food: { name: 'Gochujang' } })
+    await act(q, 'undo')
+    expect(name(q)).toBe('P1')
+  })
+
+  it('asks again for the cards it was holding, and misses none of them', async () => {
+    const q = await open()
+    await act(q, 'add', body)
+    expect(api.get).toHaveBeenCalledTimes(2)
+    const seen = []
+    while (q.state.value === 'card') { seen.push(name(q)); await act(q, 'choose', BUTTER) }
+    expect(seen).toEqual(Array.from({ length: 11 }, (_, i) => `P${i + 2}`))
+  })
+
+  it.each(['existing', 'similar'])('leaves a food that is already there (%s) to the form', async (key) => {
+    const q = await open()
+    api.post.mockRejectedValueOnce(refuse(409, 'x', { [key]: BUTTER }))
+    await expect(q.add(body)).rejects.toMatchObject({ status: 409 })
+    expect(name(q)).toBe('P1')
+    expect(q.busy.value).toBe('')
+    expect(q.problem.value).toBe('')
+  })
+
+  it('recognises its own save when only the reply was lost', async () => {
+    const q = await open()
+    api.post.mockRejectedValueOnce(new Error('network'))
+    await expect(q.add(body)).rejects.toThrow('network')
+    api.post.mockRejectedValueOnce(refuse(409, 'x', { current: holds('own:1'), yours: 'earlier' }))
+    const corrected = { ...body, description: 'Hot' }
+    await act(q, 'add', corrected)
+    expect(api.post.mock.calls[1][1].earlier).toEqual([body])
+    expect(api.put).toHaveBeenCalledWith('/own-foods/own%3A1', corrected)
+    expect(q.last.value.kind).toBe('choose')
+    expect(q.last.value.undo).toEqual({ replacing: holds('own:1'), added: true, restore: item('1').state })
+  })
+
+  it('sends nothing more when what was saved is what the form says', async () => {
+    const q = await open()
+    api.post.mockRejectedValueOnce(new Error('network'))
+    await expect(q.add(body)).rejects.toThrow('network')
+    api.post.mockRejectedValueOnce(refuse(409, 'x', { current: holds('own:1'), yours: 'this' }))
+    await act(q, 'add', body)
+    expect(api.put).not.toHaveBeenCalled()
+    expect(q.last.value.undo.replacing).toEqual(holds('own:1'))
+  })
+
+  it('never writes over a food somebody else added under the same name', async () => {
+    const q = await open()
+    api.post.mockRejectedValueOnce(new Error('network'))
+    await expect(q.add(body)).rejects.toThrow('network')
+    api.post.mockRejectedValueOnce(refuse(409, 'x', { current: holds('own:2'), currentFood: { name: 'Gochujang' }, yours: null }))
+    await act(q, 'add', body)
+    expect(api.put).not.toHaveBeenCalled()
+    expect(q.last.value.kind).toBe('taken')
+  })
+
+  it('does not take a food that was only chosen for the one being added', async () => {
+    const q = await open()
+    api.put.mockRejectedValueOnce(new Error('network'))
+    await act(q, 'choose', { foodKey: 'own:9', name: 'Miso' })
+    api.post.mockRejectedValueOnce(refuse(409, 'x', { current: holds('own:9'), yours: null }))
+    api.post.mockResolvedValueOnce({ undo: { replacing: holds('own:1'), restore: holds('own:9'), added: true } })
+    await act(q, 'add', body)
+    expect(api.post.mock.calls[1][1].expected).toEqual(holds('own:9'))
+    expect(q.last.value.undo.replacing).toEqual(holds('own:1'))
+  })
+
+  it('does not claim a different answer as its own', async () => {
+    const q = await open()
+    api.post.mockRejectedValueOnce(new Error('network'))
+    await expect(q.add(body)).rejects.toThrow()
+    api.post.mockRejectedValueOnce(refuse(409, 'x', { current: holds('usda:9'), currentFood: null }))
+    await act(q, 'add', body)
+    expect(q.last.value.kind).toBe('taken')
+  })
+
+  it('takes the food off the cards again when the add is undone', async () => {
+    const q = await open()
+    const state = holds('own:1')
+    api.post.mockResolvedValueOnce({ undo: { replacing: state, restore: item('1').state, added: true } })
+    waiting = waiting.slice(1)
+    await act(q, 'add', body)
+    q.current.value = { ...q.current.value, suggestions: [{ foodKey: 'own:1', name: 'Gochujang' }, BUTTER] }
+    await act(q, 'undo')
+    await act(q, 'skip')
+    expect(q.current.value.suggestions).toEqual([BUTTER])
+  })
+
+  it('shows an edited food as it is now, and drops a deleted one', async () => {
+    const q = await open()
+    q.foodChanged(BUTTER.foodKey, { ...BUTTER, name: 'New' })
+    expect(q.current.value.suggestions[0].name).toBe('New')
+    q.foodChanged(BUTTER.foodKey, null)
+    expect(q.current.value.suggestions).toEqual([])
+  })
+})

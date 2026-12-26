@@ -13,7 +13,7 @@ import { dataChanged } from '../live'
 // coming back tomorrow resumes on its own. Only skips live here, and they are
 // meant to be forgotten.
 //
-// Nothing is saved except from choose() and dismiss(), which only a tap calls.
+// Nothing is saved except from choose(), dismiss() and add(), which only a tap calls.
 const PAGE = 5
 // The next card puts its choices where the last ones were, so the second half of
 // a double tap would answer a product nobody has read yet.
@@ -22,6 +22,12 @@ const ARM_MS = 400
 /** Did the server answer? Without one (or with a 5xx) a save may still have landed. */
 const refused = (e) => !!e?.status && e.status < 500
 
+/** After a lost reply: the product already has the food one of our attempts described
+ *  (`yours`, the server compares). Send the form again only if it was corrected since. */
+export async function resume({ current, yours }, body) {
+  if (yours === 'earlier') await api.put(`/own-foods/${encodeURIComponent(current.foodKey)}`, body)
+  return { replacing: current, added: true }
+}
 const same = (a, b) => !!a && !!b
   && ['foodKey', 'datasetVersion', 'dismissedAt'].every((k) => (a[k] ?? null) === (b[k] ?? null))
 
@@ -51,8 +57,8 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
   // starts at the first product we have not seen.
   let cursor = 0
   let timer = null
-  // Set when saves got no reply: { item, wants: [(state) => mine?] }, to recognise
-  // them later.
+  // Set when saves got no reply: { item, wants: [(state) => mine?], bodies }, to
+  // recognise them later.
   let unsure = null
 
   async function fill() {
@@ -105,14 +111,15 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
   function leftTheQueue() { total.value--; cursor-- }
 
   /** Save one answer, telling the server what this card shows. */
-  async function save(item, send, wants) {
+  async function save(item, send, wants, kind, body) {
     const url = `/products/${item.product.id}/food-identity`
     const attempt = async (expected) => {
       try {
-        return await send(url, expected)
+        return await send(url, expected, unsure?.item === item ? unsure.bodies : [])
       } catch (e) {
         if (!refused(e)) {
-          unsure = { item, wants: [...(unsure?.item === item ? unsure.wants : []), wants] }
+          const before = unsure?.item === item ? unsure : { wants: [], bodies: [] }
+          unsure = { item, wants: [...before.wants, wants], bodies: [body, ...before.bodies].filter(Boolean) }
         }
         throw e
       }
@@ -123,29 +130,33 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
       const now = e?.status === 409 && e.data?.current
       // Our own earlier tap did land; only its reply was lost. Carry on from there,
       // but let Undo go back to what the person started from.
-      if (now && unsure?.item === item && unsure.wants.some((w) => w(now))) {
-        const undo = wants(now)
-          ? { replacing: now } : (await attempt(now)).undo
+      if (now && unsure?.item === item && unsure.wants.some((w) => w(now, e.data))) {
+        const undo = kind === 'add' && e.data.yours ? await resume(e.data, body)
+          : wants(now, e.data) ? { replacing: now } : (await attempt(now)).undo
         return { undo: { ...undo, restore: item.state } }
       }
       throw e
     }
   }
 
-  async function answer(kind, send, wants, food) {
+  async function answer(kind, send, wants, food, body) {
     const item = current.value
     if (!item || busy.value || !armed.value) return
     busy.value = kind
     problem.value = ''
     try {
-      const r = await save(item, send, wants)
-      last.value = { kind, item, food, undo: r.undo }
+      const r = await save(item, send, wants, kind, body)
+      last.value = { kind: kind === 'add' ? 'choose' : kind, item, food, undo: r.undo }
+      if (kind === 'add') refetch()               // the next cards may suggest it
       answered.value++
     } catch (e) {
       // Deleted, or answered on another device: either way it is not ours to answer.
-      const kind = { 404: 'gone', 409: 'taken' }[e?.status]
-      if (!kind) { problem.value = explain(e); return }
-      last.value = { kind, item }
+      // A 409 can also be about the food being added; that is for the form.
+      const about = e?.data?.existing || e?.data?.similar
+      const gone = e?.status === 404 ? 'gone' : e?.status === 409 && !about && 'taken'
+      if (!gone && kind === 'add') throw e        // the form is open and says why
+      if (!gone) { problem.value = explain(e); return }
+      last.value = { kind: gone, item }
     } finally {
       busy.value = ''
     }
@@ -159,6 +170,28 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
   const dismiss = () =>
     answer('dismiss', (url, expected) => api.post(`${url}/dismiss`, { expected }),
       (now) => !!now.dismissedAt)
+
+  /** Add a food of the household's own and match this product to it. Rejects when the
+   *  form has to answer: a bad value, or a food of that name that is there already. */
+  const add = (body) =>
+    answer('add', (url, expected, earlier) => api.post(`${url}/own`, { ...body, expected, earlier }),
+      (now, data) => !!data?.yours,
+      { name: body.name.trim() }, body)
+
+  /** Forget the cards fetched but not shown, so they come back up to date. */
+  function refetch() {
+    cursor = Math.max(cursor - buffer.value.length, 0)
+    buffer.value = []
+  }
+
+  /** One of the household's foods was edited, or deleted (`food` is null). */
+  function foodChanged(key, food) {
+    refetch()
+    const c = current.value
+    if (!c) return
+    const suggestions = c.suggestions.map((f) => (f.foodKey === key ? food : f)).filter(Boolean)
+    current.value = { ...c, suggestions, strong: c.strong && c.suggestions[0]?.foodKey !== key }
+  }
 
   async function skip() {
     const item = current.value
@@ -193,6 +226,8 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
       total.value++
       cursor++
       answered.value--
+      // The food this answer added is gone again, so no card may still suggest it.
+      if (was.undo.added) foodChanged(was.undo.replacing.foodKey, null)
       dataChanged()
     }
     last.value = null
@@ -210,5 +245,5 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
   }
 
   return { state, current, busy, armed, problem, last, answered, skipped, left,
-    choose, dismiss, skip, undo, start, retry: next }
+    choose, dismiss, add, foodChanged, skip, undo, start, retry: next }
 }

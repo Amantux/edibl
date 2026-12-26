@@ -9,7 +9,9 @@ from ..models import (Product, StockLot, FoodConcept, ITEM_TYPES, CATEGORIES, UN
 from ..auth import login_required, owner_required, current_group
 from ..schemas.serializers import product_out, concept_out
 from ..services import food_identity as food_identity_writes
+from ..services import own_foods
 from ..services.estimation import product_insights
+from ..services.stock_loading import product_load_opts
 
 bp = Blueprint("products", __name__)
 
@@ -73,7 +75,7 @@ def list_products():
                             Product.barcode.ilike(like), Product.search_text.ilike(like)))
     if request.args.get("category"):
         q = q.filter(Product.category == request.args["category"])
-    rows = q.order_by(Product.name.asc()).all()
+    rows = q.options(*product_load_opts()).order_by(Product.name.asc()).all()
     # Prefill fuel: each product's most-recent lot price (one extra query, not N).
     from ..schemas.serializers import money_out
     last_price = {}
@@ -267,14 +269,21 @@ def food_identity(product_id):
     if suggest:
         out.update(food_queue.NO_SUGGESTIONS)
     try:
+        own = own_foods.all_for(p.group_id)
+        if own_foods.is_own(p.food_key):
+            # Readable whatever the dataset does. Gone only if it was deleted.
+            food = own_foods.get(p.group_id, p.food_key)
+            out["food"] = own_foods.out(food) if food else None
+            out["status"] = "current" if food else "unknown"
         # All read before any is reported: half an answer would claim to be current
         # with no food to show.
-        read = {"food": food_reference.identity_for_key(p.food_key),
-                "status": food_reference.identity_status(p.food_key, stored_version)}
+        read = {} if own_foods.is_own(p.food_key) else {
+            "food": food_reference.identity_for_key(p.food_key),
+            "status": food_reference.identity_status(p.food_key, stored_version)}
         if suggest:
             read.update(food_queue.suggestions_for(
                 p.name, p.brand, p.concept.canonical_name if p.concept else "",
-                p.family))
+                p.family, own))
         out.update(read)
     except food_reference.ReferenceUnavailable:
         out["available"] = False
@@ -321,12 +330,20 @@ def _expected():
     return expected
 
 
-def _answered_already(p):
+def _answered_already(p, tried=()):
     """409: someone answered since this card was drawn. `current` says what holds
-    now, so a client retrying a save whose reply got lost can recognise its own."""
+    now, so a client retrying a save whose reply got lost can recognise its own.
+    `yours`: the food it is now is the one a body in `tried` describes, "this" (the
+    first, the one just sent) or "earlier"; None when somebody else described it."""
+    food = own_foods.get(p.group_id, p.food_key)
     return jsonify({"error": "This product was already answered on another device, "
                              "so it was left as it is.",
-                    "current": food_identity_writes.state(p)}), 409
+                    "current": food_identity_writes.state(p),
+                    # A food just added has a key the client has not seen yet.
+                    "currentFood": own_foods.brief(food) if food else None,
+                    "yours": next(("earlier" if i else "this" for i, body in enumerate(tried)
+                                   if food and own_foods.is_described_by(food, body)),
+                                  None)}), 409
 
 
 @bp.put("/products/<product_id>/food-identity")
@@ -354,9 +371,15 @@ def set_food_identity(product_id):
     key = str(data.get("foodKey") or "").strip()
 
     not_loaded = {"error": "The list of foods isn\u2019t loaded, so nothing was saved."}
-    if key and not is_available():
+    if own_foods.is_own(key):
+        food = own_foods.get(p.group_id, key)
+        chosen = food and {**own_foods.brief(food), "datasetVersion": ""}
+        if chosen is None:
+            # The same words whether it never existed or is another household's.
+            return jsonify({"error": "That food no longer exists."}), 400
+    elif key and not is_available():
         return jsonify(not_loaded), 400
-    if key:
+    elif key:
         try:
             chosen = identity_for_key(key)
         except ReferenceUnavailable:
@@ -383,6 +406,58 @@ def set_food_identity(product_id):
     return jsonify({"status": "current", "foodKey": p.food_key,
                     "datasetVersion": p.food_key_dataset_version,
                     "food": chosen, "undo": token})
+
+
+@bp.post("/products/<product_id>/food-identity/own")
+@login_required
+def add_own_food(product_id):
+    """Add a food of the household's own AND match this product to it, or neither.
+
+    Three different 409s, told apart by their key: `current` (the product was
+    answered meanwhile), `existing` (the household has a food of that name) and
+    `similar` (the dataset has one clear food of that name; send `anyway: true` to
+    add it all the same). `earlier`: the bodies of attempts that got no reply.
+    """
+    p = _get(product_id)
+    data = _body()
+    try:
+        values = own_foods.clean(data)
+    except own_foods.Invalid as e:
+        return jsonify({"error": str(e)}), 400
+    expected = _expected()
+    earlier = data.get("earlier")
+    tried = [data, *(earlier[:5] if isinstance(earlier, list) else [])]
+    # First, so that a retry after a lost reply hears "answered", not "exists".
+    if expected is not None and not food_identity_writes.holds(p, expected):
+        return _answered_already(p, tried)
+    from ..services import food_queue, food_reference
+    if data.get("anyway") is not True:
+        try:
+            # The same rule as every suggestion: "Oat Milk" is not asked "Did you mean Milk?"
+            found = food_queue.suggestions_for(values["name"], "", "", "")
+        except food_reference.ReferenceUnavailable:
+            found = food_queue.NO_SUGGESTIONS
+        foods = found["suggestions"]
+        # Typing "Milk" for "Oat Milk" must not lead to one tap on whole milk.
+        if found["strong"] and food_queue.may_fit(p, foods[0]["name"]):
+            same = own_foods.name_key(foods[0]["name"]) == own_foods.name_key(values["name"])
+            return jsonify({"error": f"{foods[0]['name']} is already in the list. Use that one?"
+                            if same else f"Did you mean {foods[0]['name']}?",
+                            "similar": foods[0]}), 409
+    try:
+        food = own_foods.add_for(p, values)
+    except own_foods.Invalid as e:
+        return jsonify({"error": str(e)}), 400
+    except own_foods.Duplicate as e:
+        from .own_foods import taken
+        return taken(e.food, p.name, food_queue.may_fit(p, e.food.name))
+    added = own_foods.out(food)
+    token = food_identity_writes.choose(p, {"foodKey": food.food_key}, expected)
+    if token is None:
+        return _answered_already(p, tried)
+    return jsonify({"status": "current", "foodKey": added["foodKey"],
+                    "datasetVersion": "", "food": added,
+                    "undo": {**token, "added": True}}), 201
 
 
 @bp.delete("/products/<product_id>/food-identity")
@@ -450,17 +525,20 @@ def food_queue_page():
 @bp.get("/foods/search")
 @login_required
 def search_foods():
-    """Reference foods for words a person typed. Reads the shipped dataset only."""
+    """Foods for words a person typed: the household's own first, then the dataset's.
+    `available` is about the dataset; own foods are found without it."""
     from ..services import food_reference
+    text = request.args.get("q") or ""
+    limit = to_int(request.args.get("limit"), default=food_reference.SEARCH_MAX,
+                   lo=1, hi=food_reference.SEARCH_MAX)
+    mine = own_foods.search(current_group().id, text, limit)
     try:
-        items, more = food_reference.search(
-            request.args.get("q") or "",
-            to_int(request.args.get("limit"), default=food_reference.SEARCH_MAX,
-                   lo=1, hi=food_reference.SEARCH_MAX))
+        items, more = food_reference.search(text, limit)
+        available = food_reference.is_available()
     except food_reference.ReferenceUnavailable:
-        return jsonify({"available": False, "items": [], "more": False})
-    return jsonify({"available": food_reference.is_available(),
-                    "items": items, "more": more})
+        items, more, available = [], False, False
+    return jsonify({"available": available, "items": (mine + items)[:limit],
+                    "more": more or len(mine) + len(items) > limit})
 
 
 # --------------------------------------------------------------------------- #

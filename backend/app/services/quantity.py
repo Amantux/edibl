@@ -15,6 +15,7 @@ See docs/stock-redesign/adr/0002-quantity-value-object.md.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from fractions import Fraction
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
@@ -55,7 +56,7 @@ _reg(MASS, 453.59237, "lb", "lbs", "pound", "pounds")
 _reg(VOLUME, 1, "ml", "milliliter", "millilitre")
 _reg(VOLUME, 1000, "l", "liter", "litre", "liters", "litres")
 _reg(VOLUME, 10, "cl")
-_reg(VOLUME, 29.5735295625, "floz", "fl_oz", "fluid_ounce")
+_reg(VOLUME, 29.5735295625, "fl oz", "floz", "fl_oz", "fluid_ounce")
 _reg(VOLUME, 236.5882365, "cup", "cups")
 _reg(VOLUME, 14.78676478125, "tbsp", "tablespoon")
 _reg(VOLUME, 4.92892159375, "tsp", "teaspoon")
@@ -193,7 +194,13 @@ def _reference_operands(value, fu, tu):
     return None if v is None else (fu, tu, float(v))
 
 
-def convert_for_food_key(value, from_unit, to_unit, food_key) -> Optional[float]:
+def unit_factor(unit) -> Fraction:
+    """How many g or ml one `unit` is, exactly."""
+    return Fraction(UNIT_DIMENSIONS[unit][1])
+
+
+def convert_for_food_key(value, from_unit, to_unit, food_key,
+                         grams_per_ml: Optional[Fraction] = None) -> Optional[float]:
     """`convert_for_food`, but for a food identity that was PERSISTED earlier.
 
     Same contract, same refusals, one difference that is the entire point:
@@ -209,6 +216,12 @@ def convert_for_food_key(value, from_unit, to_unit, food_key) -> Optional[float]
     i.e. exactly what `convert` would have returned, which is a refusal across
     dimensions. A dataset that stopped recognising a key is a reason to stop
     answering, not to fall back to a name match.
+
+    `grams_per_ml` is for a food the household described itself, which the dataset
+    does not have: the density its own measure implies (services.own_foods). Without
+    one such a food refuses like any other unknown key. The arithmetic is here and
+    not in foodcore's engine because that needs a dataset loaded, and its spoon sizes
+    are rounded, so 1 cup there and back came to 1.0000034.
     """
     direct = convert(value, from_unit, to_unit)
     if direct is not None:
@@ -220,6 +233,10 @@ def convert_for_food_key(value, from_unit, to_unit, food_key) -> Optional[float]
     operands = _reference_operands(value, fu, tu)
     if operands is None:
         return None
+    if grams_per_ml is not None:
+        base = Fraction(_to_decimal(value)) * unit_factor(fu)
+        base = base * grams_per_ml if dimension_of(fu) == VOLUME else base / grams_per_ml
+        return float(base / unit_factor(tu))
     from .food_reference import convert_amount_for_key  # local: the only importer
     return convert_amount_for_key(operands[2], operands[0], operands[1], food_key)
 

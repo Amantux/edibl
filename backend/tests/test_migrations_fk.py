@@ -12,6 +12,8 @@ import sqlite3
 import subprocess
 import sys
 
+import pytest
+
 
 # ---- shared harness ----
 
@@ -190,4 +192,50 @@ def test_0016_adds_and_removes_the_dismissal_and_keeps_the_products(tmp_path):
     c = sqlite3.connect(db)
     assert c.execute("SELECT name, food_match_dismissed_at FROM products"
                      ).fetchall() == [("Milk", None)]
+    c.close()
+
+
+# ---- 0017: two tables, and the matches that point into them ---- #
+
+def _assert_one_measure_per_item(c, food):
+    """A clove and a bulb are two measures of one food; two cloves are not."""
+    def add(i, item):
+        _insert(c, "own_food_measures", {"id": i, "food_key": food, "kind": "item",
+                                         "item": item, "weight": 5})
+    add("clove", "clove")
+    add("bulb", "bulb")
+    with pytest.raises(sqlite3.IntegrityError):
+        add("again", "clove")
+
+
+def test_0017_downgrade_clears_own_matches_and_keeps_the_rest(tmp_path):
+    db = _seed_head(tmp_path)
+    c = sqlite3.connect(db)
+    gid = c.execute("SELECT id FROM groups").fetchone()[0]
+    _insert(c, "own_foods", {"food_key": "own:1", "name": "X", "name_key": "x",
+                             "group_id": gid})
+    _insert(c, "own_food_measures", {"id": "m", "food_key": "own:1", "weight": 250})
+    _assert_one_measure_per_item(c, "own:1")
+    c.execute("UPDATE products SET food_key='own:1'")
+    _insert(c, "products", {"id": "honey", "name": "Honey", "group_id": gid,
+                            "food_key": "usda:169640"})
+    c.commit()
+    c.close()
+
+    r = _alembic(db, "downgrade", "0016_food_match_dismissed")
+    assert r.returncode == 0, f"0017 downgrade failed:\n{r.stderr[-800:]}"
+    _assert_clean(db)
+    c = sqlite3.connect(db)
+    tables = {t for t, in c.execute("SELECT name FROM sqlite_master")}
+    assert not tables & {"own_foods", "own_food_measures"}
+    assert dict(c.execute("SELECT name, food_key FROM products")) == {
+        "Milk": "", "Honey": "usda:169640"}
+    c.close()
+
+    # The upgrade path users take: 0016 has neither table.
+    r = _alembic(db, "upgrade", "head")
+    assert r.returncode == 0, r.stderr[-800:]
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT count(*) FROM own_foods").fetchone() == (0,)
+    _assert_one_measure_per_item(c, "own:2")
     c.close()

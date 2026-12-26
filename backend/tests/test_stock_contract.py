@@ -250,18 +250,16 @@ def test_the_largest_amount_that_still_fits_is_still_reported(
     assert row["baseQuantity"] == {"value": 1e308, "unit": "g"}
 
 
-def test_a_fluid_ounce_lot_has_no_base_amount_today(auth_client, add_stock):
-    """A known gap, pinned so it cannot change unnoticed. Intake stores every
-    fluid-ounce spelling as "fl oz", and the quantity table registers "floz"
-    and "fl_oz" but not that one — so it is an unregistered unit and gets the
-    honest answer for one: null, compared unit-for-unit. When the table learns
-    the spelling this becomes 29.57 ml per fl oz and this test should say so."""
+def test_a_fluid_ounce_lot_is_millilitres(auth_client, add_stock):
+    """Intake stores every fluid-ounce spelling as "fl oz", so that is the one the
+    quantity table has to know."""
     add_stock("Vanilla", 4, unit="floz")
 
     row = _row(auth_client, "Vanilla")
 
     assert (row["quantity"], row["unit"]) == (4, "fl oz")
-    assert row["baseQuantity"] is None
+    assert row["baseQuantity"]["unit"] == "ml"
+    assert row["baseQuantity"]["value"] == pytest.approx(118.294118)
 
 
 def test_an_estimated_amount_is_still_a_number(auth_client):

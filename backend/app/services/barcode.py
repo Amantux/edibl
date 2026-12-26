@@ -8,11 +8,15 @@ EDIBL_BARCODE_LOOKUP=1. Failures degrade to ``None`` (manual entry still works).
 Future computer-vision / on-device recognition can plug in behind the same
 ``lookup_*`` contract: return ``{name, brand, category}`` or ``None``.
 """
+import json
 import logging
 import math
 import re
+import time
 
 from flask import current_app
+
+from .food_evidence import food_words
 
 _LOGGER = logging.getLogger("edibl.barcode")
 
@@ -130,15 +134,41 @@ def _short(value, limit=60):
     return text if len(text) <= limit else ""
 
 
-def _from_off(code):
-    """Open Food Facts — food-focused, no key. {name,brand,category,...} or None."""
+_OFF_SECONDS, _OFF_MAX = 10, 2 * 1024 * 1024
+
+
+def _off_answer(url):
+    """The JSON at ``url``, read for at most _OFF_SECONDS and up to _OFF_MAX bytes:
+    httpx's own timeout starts again with every byte."""
     import httpx
 
+    end, body = time.monotonic() + _OFF_SECONDS, bytearray()
+    with httpx.stream("GET", url, timeout=6, headers={"User-Agent": "Edibl/1.0"}) as r:
+        r.raise_for_status()
+        # Unpacked bytes: this server compresses even when asked not to.
+        for chunk in r.iter_bytes():
+            body += chunk
+            if len(body) > _OFF_MAX or time.monotonic() > end:
+                raise ValueError("answer too large or too slow")
+    return json.loads(body)
+
+
+def _described(p):
+    """What the product is, in plain words: its English generic name, else its most
+    exact category. Anyone can edit these, so one that makes a claim is left out."""
+    generic = food_words(p.get("generic_name_en")
+                         or (p.get("generic_name") if p.get("lang") == "en" else ""))
+    tags = p.get("categories_tags") if isinstance(p.get("categories_tags"), list) else []
+    kinds = (food_words(str(t)[3:].replace("-", " ").capitalize())
+             for t in reversed(tags) if str(t).startswith("en:"))
+    return generic, generic or next(filter(None, kinds), "")
+
+
+def _from_off(code):
+    """Open Food Facts — food-focused, no key. {name,brand,category,...} or None."""
     url = f"https://world.openfoodfacts.org/api/v2/product/{code}.json"
     try:
-        r = httpx.get(url, timeout=6, headers={"User-Agent": "Edibl/1.0"})
-        r.raise_for_status()
-        data = r.json()
+        data = _off_answer(url)
     except Exception as exc:  # noqa: BLE001 — best-effort
         _LOGGER.info("OFF lookup failed for %s: %s", code, exc)
         return None
@@ -148,11 +178,13 @@ def _from_off(code):
     name = (p.get("product_name") or p.get("generic_name") or "").strip()
     if not name:
         return None
+    generic, description = _described(p)
     return {"name": name, "brand": (p.get("brands") or "").split(",")[0].strip(),
             "category": _guess_category(p.get("categories_tags")),
             "barcode": code, "source": "openfoodfacts",
             # The pack's own weight as printed ("400 g"); see services/food_lookup.
             "packSize": _short(p.get("quantity")),
+            "genericName": generic, "description": description,
             "nutrition": _nutrition_from_off(p),
             "allergens": _allergens_from_off(p, code)}
 

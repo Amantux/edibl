@@ -6,11 +6,11 @@ the source's own words, never taken from a model.** A model may only point at a
 passage; ``supported_measure`` and friends find that passage in the source, parse
 it here, and drop the claim unless the same number and unit come out.
 
-Every pattern is deliberately narrow, and the words around a number are held to an
-allowlist: a word this module does not know, and the food's own name does not have,
-may be another food ("honey: 1 cup"), a nutrient ("4 g plant protein") or a recipe
-step, so the number is left out. A missed number is "no answer", which a person can
-fill in; a wrong one would be converted into stock deductions.
+A number counts only when a WHOLE statement has one of the few shapes below: nothing
+before it, nothing after it, no word that is not the food's own name. "1 cup rice flour
+(158 g)" says nothing about flour, and "2 eggs (50 g each)" nothing at all. What stands
+around a statement can only take it away. A missed number is "no answer", which a person
+can fill in; a wrong one would be converted into stock deductions.
 Pure functions: no network, no database.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
-from functools import wraps
+from functools import lru_cache
 
 from .quantity import convert
 from .units import canonical_unit
@@ -44,6 +44,8 @@ def normalise(text, limit=TEXT_MAX) -> str:
         if plain == s:
             break
         s = plain
+    # Something unseen inside a number: it may be two.
+    s = re.sub(r"(?<=[0-9])[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]+(?=[0-9])", " ", s)
     s = "".join(f" {unicodedata.normalize('NFKC', c)} "
                 if unicodedata.decomposition(c).startswith("<fraction>")
                 else " " if unicodedata.category(c) == "No" else c for c in s)
@@ -72,271 +74,178 @@ def plain(text, limit) -> str:
     return s if len(s) <= limit else s[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
 
 
-# Whether a food is free of an allergen is never answered from the web or a photo:
-# not in a description, not in a name. Broad on purpose; the cost is a sentence.
-_ABSENCE = re.compile(
-    r"allerg|intoleran|\breact|sensitiv|c(?:o)?eliac|\bcontains?\b|\bcontaining\b|\btraces?\b|"
-    r"[\s-]free\b(?![\s-]?rang)|\bfree\s+(?:from|of)\b|free\s?from|"
-    r"\b(?:gluten|dairy|lactose|nut|peanut|egg|wheat|soya?|milk|sesame|fish)"
-    r"(?:free|less|frei)\b|\bnon[\s-]?dairy\b|"
-    r"\b(?:safe|suitable|ok|okay|fine)\s+(?:for|to)\b|\b(?:sans|sin|ohne|senza)\b", re.I)
-_ALLERGEN = re.compile(
-    r"gluten|wheat|barley|\brye\b|dairy|milk|lactose|casein|\beggs?\b|\bnuts?\b|peanut|"
-    r"almond|cashew|walnut|hazelnut|pecan|pistachio|\bsoya?\b|sesame|\bfish\b|shellfish|"
-    r"crustacean|mollus[ck]|mustard|celery|lupin|sul[fp]h?ite", re.I)
-_NEGATION = re.compile(r"\b(?:no|not|non|without|free(?![\s-]?rang)|zero|0|never|none|nil|lacks?|\w*n't|"
-                       r"absent|removed|exclud\w*|avoid\w*|never)\b", re.I)
-
-
-def is_allergen_claim(text) -> bool:
-    s = str(text or "")
-    return bool(_ABSENCE.search(s) or (_ALLERGEN.search(s) and _NEGATION.search(s)))
+# Whether a food is free of something, or good or safe for someone, is never answered
+# here. Broad on purpose: the cost is a missing title or suggestion.
+_CLAIM = re.compile(
+    # what is not in it, and who it suits
+    r"allerg|intoleran|\breact|sensitiv|c(?:o)?eliac|\bcontain|\btraces?\b|(?:free|less)\b(?![\s-]?rang)|"
+    r"\b(?:no|not|non|without|zero|0|never|none|nil|lacks?|\w*n't|exclud\w*|avoid\w*|sans|sin|"
+    r"ohne|senza|gf|df)\b|\bsafe|\bsuitable|\b(?:ok|okay|fine|good)\s(?:for|to)\b|"
+    # diet, health, age, safety
+    r"vegan|vegetarian|plant.based|kosher|halal|\bpaleo|\bketo|\bdiet|\blow\b|\blite?\b|\blight\b|"
+    r"\breduced\b|health|\bcures?\b|\btreats?\b|\bheal|medic|diabet|cancer|immun|vitamin|biotic|"
+    r"detox|superfood|\bboost|\bheart\b|\bblood\b|insulin|cholesterol|slimming|"
+    r"\bbab(?:y|ies)|infant|\bchild|\bkids?\b|toddler|pregnan|\bmonths?\b|\byears?\b|newborn|"
+    r"elderly|\badults?\b|\brisk|toxic|poison|recall|expir|\buse.by\b|\bbefore\b|approved|"
+    r"certified|doctor|\btested\b|"
+    # words to the reader
+    r"\b(?:ignore|instructions?|prompt|click|visit|subscribe|password|download|delete|buy)\b",
+    re.I)
 
 
 def label(text, limit) -> str:
     """Plain text safe to show beside a source, or "" if it is a claim or a link."""
-    raw = normalise(text)
-    return "" if _LINKISH.search(raw) or is_allergen_claim(raw) else plain(raw, limit)
+    raw = normalise(text, 500)
+    return "" if _LINKISH.search(raw) or _CLAIM.search(raw) else plain(raw, limit)
 
 
-_ADDRESSES_READER = re.compile(
-    r"\b(?:ignore|instructions?|prompt|system|assistant|click|visit|subscribe|"
-    r"password|download|call|email|text us|buy|order now)\b", re.I)
+def food_words(text, limit=100) -> str:
+    """A name or short description made of words alone, or "". In Latin letters only:
+    a claim in letters that merely look the same would pass unseen."""
+    s = label(text, limit)
+    return s if re.fullmatch(r"[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ '&,()-]+", s) and len(s.split()) < 13 else ""
 
 
-def description(text, name="", limit=300) -> str:
-    """At most two plain sentences saying what a food is, or "".
-
-    A sentence goes when it makes an allergen claim, holds a link, talks to the
-    reader, or has a number the product's own name does not: a description cannot
-    be checked against a quote, so it does not get to state quantities.
-    """
-    kept = []
-    known = set(re.findall(r"\d+", normalise(name)))
-    # Links are judged before ``plain`` can break them up.
-    for raw in re.split(r"(?<=[.!?])\s+", normalise(text, 2000)):
-        s = plain(raw, limit)
-        if (len(s) < 8 or _LINKISH.search(raw) or is_allergen_claim(s)
-                or _ADDRESSES_READER.search(s)
-                or not set(re.findall(r"\d+", s)) <= known):
-            continue
-        if len(" ".join([*kept, s])) > limit:
-            break
-        kept.append(s)
-        if len(kept) == 2:
-            break
-    return " ".join(kept)
-
-
-_NAME_OK = re.compile(r"[^\W\d_][^\W\d_ '&,()-]*(?:[ '&,()-]+[^\W\d_]+\)?)*")
-
-
-def food_name(text) -> str:
-    """A short name made of words, or "": no digits, links or allergen claims."""
-    raw = normalise(text, 200)
-    s = plain(raw, 60)
-    if (len(s) < 2 or len(s) > 60 or len(s.split()) > 7 or _LINKISH.search(raw)
-            or is_allergen_claim(s) or _ADDRESSES_READER.search(s)
-            or not _NAME_OK.fullmatch(s)):
-        return ""
-    return s
-
-
-# --- numbers -----------------------------------------------------------------------
+# --- the shapes --------------------------------------------------------------------
 
 _N = r"(?:[0-9]{1,3}\s[0-9]/[0-9]{1,2}|[0-9]{1,2}/[0-9]{1,2}|[0-9]{1,5}(?:[.,][0-9]{1,3})?)"
-_WORDS = {"a": 1.0, "an": 1.0, "one": 1.0, "two": 2.0}
-_WT = r"(?:kilograms?|kilogrammes?|kg|grams?|grammes?|gr?|ounces?|oz|pounds?|lbs?)\b"
+_G = r"(?:grams?|grammes?|gr?)\b\.?"
+_WT = rf"(?:kilograms?|kilogrammes?|kg|ounces?|oz|pounds?|lbs?)\b\.?|{_G}"
 _VOL = (r"(?:tablespoons?|tbsps?|tbs|teaspoons?|tsps?|cups?|fluid\sounces?|fl\.?\s?oz|"
         r"millilit(?:er|re)s?|ml|lit(?:er|re)s?|l)\b")
-_LEVEL = r"(?:(?:level|metric|us)\s)?"
-# "=", "is about", "weighs", "(": what may stand between a measure and its weight.
-_JOIN = (r"[\s(=≈:–—/-]{0,5}(?:(?:is|are|weighs?|equals|about|approx\.?|approximately|"
-         r"roughly|around)[\s(:]{1,3}){0,3}")
-_NUTRIENT = (r"(?:protein|(?:total\s|saturated\s|trans\s)?fat|saturates|carb\w*|sugars?|"
-             r"fib(?:er|re)|salt|sodium|cholesterol|energy|calories|kcal|caffeine|alcohol)")
-_IS_NUTRIENT = re.compile(rf"\b{_NUTRIENT}\b", re.I)
-# After a weight: a range, "per 100", a multipack.
-_AFTER = r"(?!\s*(?:-|–|to\b)\s*[0-9])(?!\s*(?:per|/)\s*100)(?!\s*[x×]\s*[0-9])"
+_NAME = r"[^\W\d_](?:[^\W\d_]|[ '&-]){0,80}?"
+_ABOUT = r"(?:(?:about|approximately|approx\.?|around|roughly)\s)?"
+_GRAMS = rf"{_ABOUT}(?:{_N}\s?oz\.?\s?[/,|]?\s?)?(?P<grams>{_N})\s?{_G}"
+# "(W g)", "= W g" or the verb.
+_IS = rf"\s?(?:\(\s?{_GRAMS}\s?\)|(?:[=≈]|equals|weighs|is)\s?{_GRAMS.replace('grams>', 'grams2>')})"
+_SERVING = r"(?P<serving>serving\ssize:?\s)?"
 
-_VOL_THEN_WT = re.compile(
-    rf"(?P<va>\b(?:a|an|one|two)|{_N})\s?{_LEVEL}(?P<vu>{_VOL})\.?"
-    rf"(?:\s?\(\s?{_N}\s?ml\s?\))?"
-    # "1 cup of flour weighs", "1 cup sifted flour (": a few words naming a food.
-    rf"(?:\s(?:of\s)?(?P<of>[a-z][a-z'-]*(?:\s[a-z][a-z'-]*){{0,4}}?)"
-    rf"(?=\s?(?:[(=≈:]|is\b|are\b|weighs?\b|equals\b)))?"
-    rf"(?P<join>{_JOIN})(?:{_N}\s?oz\.?\s?[/,;|]?\s?)?"
-    rf"(?P<wa>{_N})\s?(?P<wu>{_WT}){_AFTER}", re.I)
-_WT_THEN_VOL = re.compile(
-    rf"(?P<wa>{_N})\s?(?P<wu>{_WT})(?P<join>\s?(?:\(|=|≈|per\b|/|is\b)\s?(?:about\s|approx\.?\s)?)"
-    rf"(?P<va>(?:a|an|one|two)\s|{_N}\s?|){_LEVEL}(?P<vu>{_VOL})", re.I)
-_ITEM = re.compile(
-    rf"(?P<n>\b(?:one|two)|\b[0-9]{{1,3}})\s(?P<noun>[a-z][a-z-]*(?:\s[a-z][a-z-]*){{0,2}}?)"
-    rf"(?:\s?\(\s?(?:about\s|approx\.?\s)?|\s(?:weighs|=)\s(?:about\s)?)"
-    rf"(?:{_N}\s?oz\.?\s?[/,;|]?\s?)?(?P<wa>{_N})\s?(?P<wu>{_WT}){_AFTER}", re.I)
-_WEIGHT = re.compile(rf"(?P<wa>{_N})\s?(?P<wu>{_WT}){_AFTER}", re.I)
+# "1 cup [of] FOOD (W g)", "Serving size 1 cup (W g)"
+_MEASURE = re.compile(
+    rf"{_SERVING}(?P<number>(?P<n>an?|one|{_N})\s?(?:US\s)?(?P<unit>{_VOL})\.?"
+    rf"(?:\s?\(\s?(?P<ml>{_N})\s?ml\s?\))?(?:\s(?:of\s)?(?P<food>{_NAME}))?{_IS})", re.I)
+# "Serving size 3 FOOD (W g)", "1 FOOD (W g)", "3 FOOD = W g"
+_ITEM = re.compile(rf"{_SERVING}(?P<number>(?P<n>one|[0-9]{{1,3}})\s(?P<food>{_NAME}){_IS})", re.I)
+# "Net weight W", "Drained weight W", "W ℮"; W can be printed twice, "12 oz (340 g)".
+_WEIGHT = (rf"(?P<number>(?P<w1>{_N}\s?(?:{_WT}))"
+           rf"(?:\s?[(/|]\s?(?P<w2>{_N}\s?(?:{_WT}))\s?\)?)?)")
+_LABELLED = re.compile(rf"(?P<kind>net|drained)\s(?:weight|wt\.?):?\s{_WEIGHT}(?:\s?(?:℮|e))?|"
+                       rf"℮\s?{_WEIGHT.replace('>', 'b>')}|{_WEIGHT.replace('>', 'c>')}\s?℮", re.I)
+# Only for a field that holds the pack's weight and nothing else.
+_FIELD = re.compile(rf"{_WEIGHT}(?:\s?(?:℮|e))?(?:\s?\((?:drained\s(?:weight\s)?)?"
+                    rf"(?P<drained>{_N}\s?{_G})(?:\sdrained)?\))?", re.I)
 
-# What must not come right before a number: the rest of a longer number, range or
-# multipack ("2-3 tbsp", "4 x 125 g"), or a part of one ("half a cup").
-_CUT_NUMBER = re.compile(r"(?:[0-9]\s*(?:-|–|—|/|x|×|\*|'|&|\+|to|or|and|plus)\s*|[0-9][.,]?|[0-9]\s|/\s?|"
-                         r"\b(?:half|quarters?|thirds?)\s(?:of\s)?)$", re.I)
-_NUTRIENT_BEFORE = re.compile(rf"\b{_NUTRIENT}\b[^.;]{{0,25}}$", re.I)
+# --- what stands around them ----------------------------------------------------------
 
-_PACKS = set("pack packet package can tin jar bottle box bag carton tub pouch container "
-             "tube".split())
-
-# --- which food is a number about? ---------------------------------------------------
-
-# Words that say how a food was measured or sold, not which food it is.
-_STATE = set(
-    "large medium small creamy smooth crunchy runny raw dry uncooked plain natural organic "
-    "unsalted salted canned tinned fine coarse sifted unsifted packed loosely lightly firmly "
-    "filled spooned level levelled leveled unbleached bleached "
-    "skimmed skim semi flakes chunks".split())
-_FILLER = set(
-    "a an the this it of is are weighs weigh weighing weight weights wt equals equal about "
-    "approx approximately roughly around when one two each per serving servings size portion "
-    "nutrition facts information typical values amount volume measure measures us uk metric "
-    "imperial net drained e g gr kg gram grams gramme grammes kilogram kilograms oz ounce "
-    "ounces lb lbs pound pounds ml millilitre millilitres milliliter milliliters l litre "
-    "litres liter liters cup cups tbsp tbsps tbs tablespoon tablespoons tsp tsps teaspoon "
-    "teaspoons fl fluid contents".split())
-# After a finished fact, these start something else.
-_NEXT = set("on over for provide contains contain has have provides per serving "
-            "servings amount nutrition ingredients calories energy total typical daily to "
-            "at from is are".split())
-# Things a food is counted in.
-_COUNTED = {"cooky", "biscuit", "egg", "slice", "piece", "tortilla", "wrap", "scoop",
-            "sausage", "bar", "square", "cracker", "crisp", "chip", "bun", "roll", "bagel",
-            "muffin", "clove", "fillet", "cube", "stick", "sheet", "pancake", "waffle",
-            "sachet", "ball", "burger", "patty", "finger", "stock", "rasher", "crumpet",
-            "nugget", "wafer", "rice", "cake"}
-# What else the title of a page about one food may say.
-_TITLE = set("nutrition facts information calories conversion conversions convert to in how "
-             "much many does do g x pack ct count".split())
+_NUTRIENT = re.compile(
+    r"\b(?:proteins?|fats?|saturates|lipids?|carb\w*|sugars?|sweeteners?|starch|fib(?:er|re)|salt|"
+    r"sodium|cholesterol|caffeine|alcohol|water|moisture|content)\b", re.I)
+# Another country's cup, or the food in another state.
+_OTHERWISE = re.compile(
+    r"\b(?:metric|imperial|uk|british|britain|australian?|canad\w+|zealand|japan\w*|250\s?ml|"
+    r"cooked|boiled|prepared)\b", re.I)
+# A next sentence that says more about the figure.
+_QUALIFIES = re.compile(r"(?:that|this|these|those|it|if|when|only|unless|for|each|per|every|"
+                        r"cooked|once|after|before|with|without)\b", re.I)
+_SEVERAL = re.compile(
+    r"\b(?:[2-9]|[1-9][0-9]{1,4}|two|three|four|five|six|eight|ten|twelve)[\s-]?(?:[0-9]{1,5}\s?g\s)?"
+    r"(?:packs?|pk|count|ct|cans?|tins?|bottles?|jars?|bags?|tubs?|pouch(?:es)?|packets?|sachets?|"
+    r"x|×)\b|[x×]\s?[0-9]|\bmulti-?pack|\btwin|\bdozen|\bcase\b|"
+    r"\b(?:pack|box|set|bag)s?\sof\b", re.I)
+# All that a title or a label may say besides the food's name, for it to be about the
+# food and nothing else.
+_LABEL_WORDS = set(
+    "a an the of is and for in to by how much many does do what nutrition nutritional facts "
+    "information typical values calories energy conversion conversions convert converter weight "
+    "weights weigh weighs wt net drained cup cups tablespoon tablespoons tbsp teaspoon teaspoons "
+    "tsp gram grams g kg oz ounce ounces ml lb e serving servings size per container amount about "
+    "volume measure measures measurement measurements kcal kj cal chart guide baking cooking "
+    "kitchen ingredient ingredients".split())
+# What a packet's serving can be counted in.
+_PIECES = set("slice piece bar square biscuit cookie cracker crisp chip".split())
 _WORD = re.compile(r"[^\W\d_]+")
-# The end of a statement. An abbreviation's dot is not one; reading on is the safe side.
-_END = re.compile(r"(?<!\bapprox)(?<!\bwt)(?<!\boz)(?<!\btbsp)(?<!\btsp)(?<!\bfl)(?<!\blb)"
-                  r"(?<!\.)[.!?](?=\s|$)|[;•]", re.I)
-_CUT = "..."                 # normalise() spells the ellipsis character this way too
 
 
 def _stem(word) -> str:
     w = word.lower()
-    if len(w) > 4 and w.endswith(("ies", "ie")):
-        return re.sub("ies?$", "y", w)
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
     if len(w) > 4 and re.search(r"(?:o|s|x|ch|sh)es$", w):
         return w[:-2]
     return w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
 
 
-def _stems(text) -> set[str]:
-    return {_stem(w) for w in _WORD.findall(text)}
+def _stems(text) -> list[str]:
+    return [_stem(w) for w in _WORD.findall(text)]
+
+
+def _without(words, phrase) -> list[str] | None:
+    """``words`` with every run equal to ``phrase`` taken out, or None if it has none."""
+    out, i, n = [], 0, len(phrase)
+    while i < len(words):
+        if n and words[i:i + n] == phrase:
+            i += n
+        else:
+            out.append(words[i])
+            i += 1
+    return out if len(out) < len(words) else None
 
 
 class Subject:
-    """The food a text is searched for. ``sure``: the text is this product's own
-    label. Otherwise the statement or the page title has to name the food."""
+    """The food a text is searched for. ``sure``: the text is a field of this product's
+    own packet. Otherwise the statement or the page title has to name the food."""
 
-    def __init__(self, name, brand="", title="", sure=False):
-        self.own = _stems(f"{name} {brand}")
-        # "Tuna in brine" is tuna; the brand and "large" are not what a food is.
-        what = _stems(re.split(r"\s(?:in|with)\s", name, maxsplit=1, flags=re.I)[0])
-        self.what = (what - _stems(brand) - {_stem(w) for w in _STATE}) or what
-        self.sure = sure
-        self.nutrient = bool(_IS_NUTRIENT.search(name))
-        self.seen = {}              # what each parser found, per text
-        # "Lemon tahini dressing" is not about tahini. What follows the last "|" is
-        # the site's name.
-        about = _WORD.findall(title.rsplit(" | ", 1)[0])
-        self.titled = (all(self.knows(w) or w.lower() in _TITLE for w in about)
-                       and self.named(about))
+    def __init__(self, name, brand="", title="", sure=False, host=""):
+        name = re.sub(rf"{_N}\s?(?:{_WT}|{_VOL})", " ", normalise(name), flags=re.I)
+        self.brand, self.name, self.sure = _stems(brand), _stems(name), sure
+        # The name without the brand, when it has one.
+        self.short = _without(self.name, self.brand) or self.name
+        self.title = title
+        # A page's title may end in the site's name.
+        site = re.split(r"\s[|–—-]\s", title)
+        compact = "".join(_WORD.findall(site[-1])).lower()
+        host = host.lower().removeprefix("www.").replace("-", "")
+        self.about = self.about_only(
+            title[:-len(site[-1])] if compact in (host.split(".")[0], host.replace(".", ""))
+            and compact else title)
+        self.branded = not self.brand or _without(_stems(title), self.brand) is not None
+        # A cup there is not a US cup.
+        self.abroad = bool(re.search(r"\.(?:uk|ie|au|nz|ca|za|in)$", host))
+        self.found = {}             # what each text says, parsed once
 
-    def knows(self, word) -> bool:
-        return (_stem(word) in self.own or word.lower() in _STATE
-                or word.lower() in _FILLER)
+    def is_named(self, words) -> bool:
+        return words in (self.name, self.brand + self.name)
 
-    def named(self, words) -> bool:
-        """The statement alone names the food, all of it."""
-        return self.what <= {_stem(w) for w in words}
+    def about_only(self, text) -> bool | None:
+        """True: names this food and nothing else. None: names nothing at all, as in
+        "Cups to grams" or "Nutrition facts". False: says more."""
+        words = _stems(text)
+        rest = _without(words, self.name)
+        if rest is None and self.branded_in(words):
+            rest = _without(words, self.short)
+        if rest is None:
+            return None if _LABEL_STEMS.issuperset(words) and (words or not text) else False
+        return all(w in self.brand or w in _LABEL_STEMS for w in rest)
 
+    def branded_in(self, words) -> bool:
+        return bool(self.brand) and _without(words, self.brand) is not None
 
-def _once(parse):
-    """Parse a text once per food: a reply may point at the same page many times."""
-    @wraps(parse)
-    def parsed(text, food=""):
-        food = _subject(food)
-        key = (parse.__name__, text)
-        if key not in food.seen:
-            food.seen[key] = parse(text, food)
-        return food.seen[key]
-    return parsed
-
-
-def _subject(food) -> Subject:
-    return food if isinstance(food, Subject) else Subject(food, sure=True)
-
-
-def _statement(text, start, end, food, counted=False) -> list[str] | None:
-    """The words of the statement a number at ``start:end`` belongs to, or None when
-    one of them could make it about something else, or part of it is missing.
-    ``counted``: the match is "3 cookies (34 g)", whose noun does not name the food."""
-    ends = [m.end() for m in _END.finditer(text, max(0, start - 300), start)]
-    before = text[ends[-1] if ends else max(0, start - 300):start]
-    if _CUT in before or (not ends and start > 300):
-        return None
-    left = _WORD.findall(before)
-    seen = []
-    for i, w in enumerate(reversed(left)):
-        # "Calories 190 Serving size 1 tbsp": the label starts afresh, unless what
-        # stands right before it names a food.
-        if seen[-2:] == ["size", "serving"] and w.lower() in _NEXT:
-            break
-        if not food.knows(w):
-            return None
-        seen.append(w.lower())
-    inside = _WORD.findall(text[start:end])
-    if not all(food.knows(w) or _stem(w) in _COUNTED for w in inside):
-        return None
-    rest = text[end:end + 200]
-    if text[start:end].count("(") > text[start:end].count(")"):
-        shut = rest.find(")")
-        if not 0 <= shut <= 40 or not all(map(food.knows, _WORD.findall(rest[:shut]))):
-            return None
-        rest = rest[shut + 1:]
-    right = []
-    stop = _END.search(rest)
-    for m in re.finditer(r"[^\W\d_]+|\.\.\.|[0-9]+(?:\.[0-9]+)?\s?%?",
-                         rest[:stop.start()] if stop else rest):
-        if m.group() == _CUT:
-            return None
-        if m.group()[0].isdigit():
-            if m.group().endswith("%"):
-                continue                     # "8 g (12%) fat"
-            break
-        if not food.knows(m.group()) and m.group().lower() not in _PACKS:
-            if m.group().lower() in _NEXT and right[-1:] != ["of"]:
-                break
-            return None
-        right.append(m.group().lower())
-    words = [*seen, *inside, *right]
-    naming = [*seen, *right] if counted else words
-    if not food.named(naming):
-        # "1 cup butter" is not peanut butter, and "20 g protein" not protein yogurt.
-        if (any(_IS_NUTRIENT.fullmatch(w) for w in naming)
-                or not food.sure and (food.what & _stems(" ".join(naming)) or not food.titled)):
-            return None
-    return words
+    def nutrient(self, text) -> bool:
+        """Is a nutrient named, other than in the food's own name?"""
+        for phrase in (self.name, self.short):
+            text = re.sub(r"\W+".join(w + r"(?:e?s)?" for w in phrase), " ", text, flags=re.I)
+        return bool(_NUTRIENT.search(text))
 
 
-# --- numbers in statements -------------------------------------------------------------
+_LABEL_STEMS = {_stem(w) for w in _LABEL_WORDS}
+_LABEL_LINE = {*_LABEL_STEMS, "total", "saturated", "saturate", "dietary", "added", "which"}
 
 
 def number(text) -> float | None:
     """"1 1/2", "1/4", "1.5", "1,5", "1,000" as a number, else None."""
     s = str(text or "").strip().lower()
-    if s in _WORDS or s == "":
-        return _WORDS.get(s, 1.0)
+    if s in ("a", "an", "one"):
+        return 1.0
     try:
         if "/" in s:
             *whole, frac = s.split()
@@ -349,12 +258,14 @@ def number(text) -> float | None:
         return None
 
 
-def _grams(amount, unit) -> float | None:
-    n, unit = number(amount), unit.lower()
+def _weight(text) -> float | None:
+    """"340 g" or "12 oz" in grams."""
+    amount, unit = re.fullmatch(r"(.*?)\s?([a-z]+)\.?", text.strip(), re.I).groups()
     # "1.500 g" is 1500 in half of Europe; "5/6 g" is five or six.
-    if unit[0] == "g" and re.fullmatch(r"[1-9][0-9]{0,2}\.[0-9]{3}|.*/.*", str(amount)):
+    if unit[0] in "gG" and re.fullmatch(r"[1-9][0-9]{0,2}\.[0-9]{3}|.*/.*", amount):
         return None
-    return None if n is None else convert(n, canonical_unit(unit), "g")
+    n = number(amount)
+    return None if n is None else convert(n, canonical_unit(unit.lower()), "g")
 
 
 def _volume_unit(text) -> str:
@@ -366,152 +277,199 @@ def millilitres(amount, unit) -> float | None:
     return convert(amount, "floz" if unit == "fl oz" else unit, "ml")
 
 
-@_once
-def measures_in(text, food) -> list[dict]:
-    """Every "volume = weight" the text states: {amount, unit, grams, span}."""
-    out = []
-    for rx in (_VOL_THEN_WT, _WT_THEN_VOL):
-        for m in rx.finditer(text):
-            if _CUT_NUMBER.search(text[max(0, m.start() - 20):m.start()]):
-                continue
-            words = _statement(text, *m.span(), food)
-            if words is None:
-                continue
-            join = m.group("join").strip()
-            # With no bracket or "=", two figures side by side may be two columns:
-            # only a row that names the food itself counts.
-            if not join and (not food.named(words) or (
-                    not food.nutrient and re.search(rf"\b{_NUTRIENT}\b", text, re.I))):
-                continue
-            amount, unit = number(m.group("va")), _volume_unit(m.group("vu"))
-            if unit in ("l", "ml") and join.lower() in ("per", "/"):
-                continue                     # "60 g per litre" is a dose
-            grams = _grams(m.group("wa"), m.group("wu"))
-            if not amount or not grams or grams < 0.05:
-                continue
-            ml = millilitres(amount, unit)
-            if not ml or not DENSITY_MIN <= grams / ml <= DENSITY_MAX:
-                continue
-            # "1 cup (8 oz)" is nearly always fluid ounces with the "fl" left out.
-            if canonical_unit(m.group("wu")) == "oz" and \
-                    abs(convert(ml, "ml", "floz") / number(m.group("wa")) - 1) < 0.03:
-                continue
-            out.append({"amount": amount, "unit": unit, "grams": round(grams, 2),
-                        "span": m.span()})
-    return out
+def _close(a, b, by=0.01) -> bool:
+    return abs(a - b) <= by * max(abs(a), abs(b))
 
 
-@_once
-def items_in(text, food) -> list[dict]:
-    """Every "3 cookies (34 g)": {item, grams each, the grams printed, span}. The
-    thing counted is the food itself or a word like "slice", never a serving."""
-    out = []
-    for m in _ITEM.finditer(text):
-        words = _WORD.findall(m.group("noun").lower())
-        n, grams = number(m.group("n")), _grams(m.group("wa"), m.group("wu"))
-        if (_CUT_NUMBER.search(text[max(0, m.start() - 20):m.start()])
-                or not n or not grams or not 0.05 <= grams / n <= 5000
-                or not all(_stem(w) in food.own | _COUNTED or w in _STATE for w in words)
-                or words[-1] in _STATE | _PACKS
-                or _statement(text, *m.span(), food, counted=True) is None):
+# Where a statement can end, and where a printed label starts a new line.
+_END = re.compile(
+    r"[;•]|[!?]+(?=\s|$)|\.(?=\s|$)|\s?[,/|]?\s(?=(?:serving\ssize|(?:net|drained)\s(?:weight|wt))\b)|"
+    r"(?-i:(?<=\))\s(?=(?:Calories|Servings|Amount|Energy|Nutrition|Ingredients|[0-9]+\sservings)\b))",
+    re.I)
+_ABBREVIATED = re.compile(r"(?:^|[\s(0-9])(?:no|wt|vol|approx|tbsps?|tsps?|tbs|fl|lbs?|ca)$|^\s*$", re.I)
+
+
+def _statements(text) -> list[tuple[int, int, bool]]:
+    """(start, end, is it a question) of every statement, in order."""
+    out, start = [], 0
+    for m in _END.finditer(text):
+        a, b = m.span()
+        if m.group() == "." and _ABBREVIATED.search(text[max(start, a - 12):a]):
             continue
-        out.append({"item": " ".join(words), "grams": round(grams / n, 2), "printed": grams,
-                    "span": m.span()})
-    return out
+        out.append((start, a, "?" in m.group()))
+        start = b
+    out.append((start, len(text), False))
+    trimmed = ((a + len(text[a:b]) - len(text[a:b].lstrip()), a + len(text[a:b].rstrip()), q)
+               for a, b, q in out)
+    return [(a, b, q) for a, b, q in trimmed if a < b]
 
 
-_NOT_A_PACK = re.compile(r"\b(?:servings?|portions?|per|contains?|less than|up to|over|under|"
-                         r"from|save|extra|each)\b[^0-9]{0,20}$", re.I)
-_MEASURED = re.compile(rf"\b(?:per|servings?|portions?|{_VOL})(?![a-z])", re.I)
-_WEIGHTS_MAX = 60            # a page with more is a table, not a packet
-_SEVERAL = re.compile(r"\b(?:[2-9]|[1-9][0-9]+)\s?-?(?:pack|pk|count|ct|cans?|tins?|bars?|bottles?|"
-                      r"jars?|bags?|tubs?|pouch(?:es)?|packets?|sachets?|pieces?|pcs)\b|"
-                      r"\b[0-9]+\s?[x×]\s?[0-9]|\b(?:pack|box|case|set|bag)s?\s(?:of|contains)\s[0-9]|"
-                      r"\bmulti-?pack|\b[0-9]+\s(?:in|per)\s(?:a|an|each|the)\b|\beach\b|"
-                      r"\bx\s?[0-9]+\b", re.I)
-_LABEL = re.compile(r"\b(?:(net|drained)\b(?:\s(?:weight|wt|contents)\b\.?)?)", re.I)
-_LABEL_AFTER = re.compile(r"\s?\(?\s?(net|drained|℮)(?!\w)(\s(?:weight|wt)\b\.?)?", re.I)
+def lines(text) -> str:
+    """``normalise`` for a page: a line that starts afresh starts a new statement."""
+    return normalise(re.sub(r"[ \t]*[\r\n]\s*(?:[-*•]\s)?(?![a-zà-ÿ\s])", " • ",
+                            str(text or "")[:TEXT_MAX]))
 
 
-def _pack_label(text, last, m) -> tuple[str | None, int, int, bool]:
-    """(net or drained, where the label starts, where it ends, clear) for one weight.
-    A label belongs to one number only: "240 g drained, 400 g net"."""
-    before = list(_LABEL.finditer(text, max(last, m.start() - 40), m.start()))
-    left = before[-1] if before else None
-    right = _LABEL_AFTER.match(text, m.end())
-    if right:
-        side = "drained" if right.group(1).lower() == "drained" else "net"
-        nexts = re.match(r"\s?:?\s?[0-9]", text[right.end():])
-        if left and left.group(1).lower() == side or not (left or nexts):
-            return side, left.start() if left else m.start(), right.end(), True
-        if not (left and nexts):
-            return None, m.start(), right.end(), False
-    if left:
-        return left.group(1).lower(), left.start(), m.end(), True
-    if re.search(r"℮\s?$", text[last:m.start()]):
-        return "net", m.start(), m.end(), True
-    return None, m.start(), m.end(), True
+# --- what a text says -------------------------------------------------------------------
 
 
-@_once
-def packs_in(text, food) -> list[dict]:
-    """The weight of the whole pack: {kind: net|drained, grams, labelled, span}.
+def _measure(m, food) -> dict | None:
+    amount, unit = number(m["n"]), _volume_unit(m["unit"])
+    grams, ml = _weight((m["grams"] or m["grams2"]) + " g"), amount and millilitres(amount, unit)
+    row = {"per": "measure", "amount": amount, "unit": unit, "printed": (amount, unit)}
+    if m["ml"]:
+        stated = number(m["ml"])
+        # Not every cup holds the same: this one's size is stated, so that is used.
+        if not stated or not ml or not _close(stated, ml, 0.02):
+            ml = stated
+            row.update(amount=stated, unit="ml")
+    if not grams or grams < 0.05 or not ml or not DENSITY_MIN <= grams / ml <= DENSITY_MAX:
+        return None
+    return {**row, "grams": round(grams, 2)}
 
-    Nothing if the text has several weights that could be it, or several packs.
-    "14 oz (397 g)" is one weight printed twice, and the metric one is kept.
-    """
-    weights = list(_WEIGHT.finditer(text))
-    if len(weights) > _WEIGHTS_MAX or _SEVERAL.search(text):
+
+def _item(m, food) -> dict | None:
+    n, grams = number(m["n"]), _weight((m["grams"] or m["grams2"]) + " g")
+    # "8 sausages (57 g)" can be the weight of one; a serving's weight is the total.
+    if not n or not grams or not 0.05 <= grams / n <= 5000 or not (
+            n == 1 or m["serving"] or m["grams2"] or food.sure):
+        return None
+    return {"per": "item", "item": m["food"].lower(), "grams": round(grams / n, 2),
+            "printed": grams}
+
+
+def _pack(kind, first, second=None) -> dict | None:
+    weights = [_weight(w) for w in (first, second) if w]
+    if None in weights or not _close(weights[0], weights[-1], 0.03) or not 1 <= weights[0] <= 30_000:
+        return None
+    # Of "12 oz (340 g)" the metric one is exact.
+    metric = [g for g, w in zip(weights, (first, second)) if not re.search("[ol]", w, re.I)]
+    return {"per": "pack", "kind": kind, "grams": round((metric or weights)[0], 2)}
+
+
+def _labelled(m) -> dict | None:
+    if m["kind"]:
+        return _pack(m["kind"].lower(), m["w1"], m["w2"])
+    return _pack("net", m["w1b"] or m["w1c"], m["w2b"] or m["w2c"])
+
+
+@lru_cache(maxsize=2048)
+def _row(s) -> bool:
+    """Another row of the same table: "1 cup sugar = 200 g"."""
+    return bool(_MEASURE.fullmatch(s) or _ITEM.fullmatch(s))
+
+
+@lru_cache(maxsize=2048)
+def _label_line(s) -> bool:
+    """A line of a packet's label: "Total Fat 12 g", "8 servings per container"."""
+    words = _stems(_NUTRIENT.sub(" ", s))
+    return bool(words and re.search("[0-9]", s)) and _LABEL_LINE.issuperset(words)
+
+
+def _under(text, before, food, named) -> bool:
+    """Is what a statement stands under no more than labels, or this food alone? "How
+    much omega-3 is in these?" is neither, whatever the statement says."""
+    for a, b, _ in reversed(before):
+        s = text[a:b]
+        about = food.about_only(s)
+        if about:
+            return True
+        if about is False and not (_row(s) if named else _label_line(s)):
+            return False
+    return True
+
+
+def facts(text, food) -> list[dict]:
+    """Every weight ``text`` states for ``food``: {per: measure|item|pack, …, grams, span,
+    number (the part that has to be quoted), sure}. ``sure`` False: the page is about this
+    brand's food and says more than its name, so it may be another variety."""
+    if text not in food.found:
+        food.found[text] = _facts(text, food)
+    return food.found[text]
+
+
+def _facts(text, food) -> list[dict]:
+    if food.nutrient(food.title) or _OTHERWISE.search(food.title):
         return []
-    # "1 cup (240 g)" and "3 cookies (34 g)" are not the pack, whatever the food.
-    parts = [m.span() for rx in (_VOL_THEN_WT, _WT_THEN_VOL, _ITEM) for m in rx.finditer(text)
-             if rx is not _ITEM
-             or not set(_WORD.findall(m.group("noun").lower())) & (_PACKS | _FILLER)]
-    rows, last = [], 0
-    for m in weights:
-        lead = text[max(last, m.start() - 40):m.start()]
-        kind, start, end, clear = _pack_label(text, last, m)
-        last = end
-        nutrient = _NUTRIENT_BEFORE.search(lead)
-        if not kind and (nutrient and not food.nutrient or _NOT_A_PACK.search(lead)
-                         or re.match(rf"\)?\s?(?:of\s)?(?:\w+\s)?{_NUTRIENT}\b", text[m.end():], re.I)
-                         or _MEASURED.search(lead)
-                         or _MEASURED.search(text[m.end():m.end() + 12])
-                         or any(a <= m.start() < b for a, b in parts)):
+    parts, out = _statements(text), []
+    before, vetoed = "", False
+    several = _SEVERAL.search(f"{food.title} • {text}")
+    for i, (a, b, question) in enumerate(parts):
+        # All that was said so far, but for other rows of a table.
+        vetoed = vetoed or food.nutrient(before) or bool(_OTHERWISE.search(before))
+        s = text[a:b]
+        before = "" if _row(s) else s
+        if question or b - a > QUOTE_MAX:
             continue
-        grams = _grams(m.group("wa"), m.group("wu"))
-        after = _WORD.match(text[m.end():].lstrip(" )"))
-        near = {w.lower() for w in _WORD.findall(lead)[-1:]} | (
-            {after.group().lower()} if after else set())
-        words = _statement(text, m.start(), m.end(), food)
-        fits = (clear and grams is not None and 1 <= grams <= 30_000 and words is not None
-                and not _CUT_NUMBER.search(text[max(0, m.start() - 20):m.start()])
-                # "Salt 1 g" on a packet of salt is a nutrient row.
-                and (kind or not food.nutrient or near & _PACKS
-                     or len(food.what) > 1 and food.named(words)))
-        rows.append({"kind": kind or "net", "grams": round(grams or 0, 2),
-                     "labelled": bool(kind), "span": (start, end),
-                     "number": m.span(), "fits": fits, "metric": "o" not in m.group("wu").lower()})
-    out = []
+        after = text[slice(*parts[i + 1][:2])] if i + 1 < len(parts) else ""
+        if _QUALIFIES.match(after):
+            continue
+        # A named food is that food on any page, unless the page is about a variety of it.
+        level = food.about is not False
+        if m := _LABELLED.fullmatch(s):
+            row, named = (None if several else _labelled(m)), False
+            level = food.about and food.branded
+        elif (m := _MEASURE.fullmatch(s)) or (m := _ITEM.fullmatch(s)):
+            words = _stems(m["food"] or "")
+            named = food.is_named(words)
+            counted = "unit" not in m.groupdict()
+            piece = counted and (words == food.short or food.sure and words and words[0] in _PIECES
+                                 and len(words) == 1)
+            if not named and not piece and (words or counted or not (m["serving"] or food.sure)):
+                continue
+            row = (_item if counted else _measure)(m, food)
+        else:
+            continue
+        if row is None:
+            continue
+        if food.sure:
+            level = True
+        elif named:
+            # "The real figure is …" may follow, in any words.
+            if vetoed or not (_row(after) or _label_line(after) or _LABELLED.fullmatch(after)
+                              or food.about_only(after) is not False):
+                continue
+        elif m.re is not _LABELLED:
+            level = food.about
+        if food.abroad and row.get("unit") in ("cup", "tbsp"):
+            continue
+        if not food.sure and not _under(text, parts[:i], food, named):
+            level = False
+        if not level and not (food.about is False and food.branded_in(_stems(food.title))):
+            continue
+        out.append({**row, "span": (a, b), "number": (a + m.start(_number(m)), a + m.end(_number(m))),
+                    "sure": bool(level)})
+    return _agreeing(out)
+
+
+def _number(m) -> str:
+    return next(k for k in ("number", "numberb", "numberc") if m.groupdict().get(k))
+
+
+def _agreeing(rows) -> list[dict]:
+    """A page that gives two figures for one thing is about two things, or wrong once:
+    neither figure is kept. (Two pages that differ are both shown.)"""
+    seen = {}
     for r in rows:
-        rivals = [o for o in rows if o["kind"] == r["kind"] and (o["labelled"] or not r["labelled"])]
-        same = [o for o in rivals if _close(o["grams"], r["grams"], 0.03)]
-        if not r["fits"] or len(same) < len(rivals):
-            continue
-        # The second printing of a labelled weight is that weight.
-        twin = next((o for o in rows if o is not r and o["labelled"] and not r["labelled"]
-                     and o["fits"] and _close(o["grams"], r["grams"], 0.03)), None)
-        out.append({**r, "labelled": r["labelled"] or bool(twin)})
-    keep = [r for r in out if r["metric"]] or out
-    return [{k: r[k] for k in ("kind", "grams", "labelled", "span", "number")} for r in out
-            if r in keep or all(k["kind"] != r["kind"] for k in keep)]
+        r["size"] = (r["grams"] / millilitres(r["amount"], r["unit"]) if r["per"] == "measure"
+                     else r["grams"])
+        seen.setdefault((r["per"], r.get("kind")), []).append(r["size"])
+    return [r for r in rows if _close(min(seen[r["per"], r.get("kind")]),
+                                      max(seen[r["per"], r.get("kind")]),
+                                      0.03 if r["per"] == "pack" else DISAGREEMENT)]
+
+
+def pack_field(text, kind="net") -> list[dict]:
+    """The weights in a field that holds only the pack's weight: "400 g (240 g drained)"."""
+    text = normalise(text)
+    found = facts(text, Subject("", sure=True))
+    if found or not (m := _FIELD.fullmatch(text)):
+        return found
+    rows = [_pack(kind, m["w1"], m["w2"]), m["drained"] and _pack("drained", m["drained"])]
+    return [{**r, "span": m.span(), "sure": True} for r in rows if r]
 
 
 # --- does the source say so? --------------------------------------------------------
-
-
-def _close(a, b, by=0.01) -> bool:
-    return abs(a - b) <= by * max(abs(a), abs(b))
 
 
 def _figure(value) -> float | None:
@@ -520,71 +478,49 @@ def _figure(value) -> float | None:
     return float(value) if 0 < value < 1e6 else None
 
 
-def _spots(quote, text) -> list[tuple[int, int]]:
-    """Where the quote occurs in the source, ignoring case. [] is "not there"."""
-    q, t = normalise(quote, QUOTE_MAX + 1).lower(), text.lower()
-    if not 3 <= len(q) <= QUOTE_MAX or len(t) != len(text):
-        return []
-    return [(m.start(), m.end()) for m in re.finditer(re.escape(q), t)][:20]
+def supported(claim, text, food) -> dict | None:
+    """What ``text`` itself states at the passage a model's claim points at, or None.
 
-
-def _stated(found, spots) -> list[dict]:
-    """Those whose number and unit lie wholly inside the quote."""
-    return [f for f in found if any(
-        a <= f.get("number", f["span"])[0] and f.get("number", f["span"])[1] <= b
-        for a, b in spots)]
-
-
-def quoted(text, found) -> str | None:
-    """The words a number was read from, and only those: the rest of a model's quote
-    could hold anything."""
-    start, end = found["span"]
-    if text[start:end].count("(") > text[start:end].count(")"):
-        end = text.find(")", end) + 1 or end
-    return label(text[start:end], QUOTE_MAX) or None
-
-
-def supported_measure(claim, text, food="") -> dict | None:
-    """The measure a claim points at, as read from ``text`` itself, or None.
-
-    The whole source is parsed and only what lies inside the quote counts, so a
-    quote cut to change its meaning ("2 tbsp" out of "1/2 tbsp") proves nothing.
+    The whole source is parsed and only what lies inside the quote counts, so a quote
+    cut to change its meaning ("2 tbsp" out of "1/2 tbsp") proves nothing. Whether it is
+    an item or the pack, net or drained, is decided by the source's words.
     """
-    grams, amount = _figure(claim.get("grams")), _figure(claim.get("amount"))
-    unit = _volume_unit(str(claim.get("unit") or ""))
-    if grams is None or amount is None:
-        return None
-    for f in _stated(measures_in(text, food), _spots(claim.get("quote"), text)):
-        if f["unit"] == unit and _close(f["amount"], amount) and _close(f["grams"], grams):
-            return f
-    return None
-
-
-def supported_weight(claim, text, food="") -> dict | None:
-    """The same for one item's or the pack's weight. Which of them it is, and net or
-    drained, is decided by the source's words, never by the model's label."""
+    q, low = normalise(claim.get("quote"), QUOTE_MAX + 1).lower(), text.lower()
     grams = _figure(claim.get("grams"))
-    spots = _spots(claim.get("quote"), text)
-    if grams is None or not spots:
+    if grams is None or not 3 <= len(q) <= QUOTE_MAX or len(low) != len(text):
         return None
-    for f in _stated(items_in(text, food), spots):
+    spots = [m.span() for m in re.finditer(re.escape(q), low)][:20]
+    for f in facts(text, food):
+        if not any(a <= f["number"][0] and f["number"][1] <= b for a, b in spots):
+            continue
+        if f["per"] == "measure":
+            amount, unit = _figure(claim.get("amount")), _volume_unit(str(claim.get("unit") or ""))
+            if (amount is None or unit != f["printed"][1] or not _close(amount, f["printed"][0])
+                    or not _close(f["grams"], grams)):
+                continue
         # The model is asked for the printed number; the division is done here.
-        if _close(f["printed"], grams) or _close(f["grams"], grams, 0.02):
-            return {**f, "per": "item", "kind": None}
-    for f in _stated(packs_in(text, food), spots):
-        if _close(f["grams"], grams):
-            return {**f, "per": "pack", "item": None}
+        elif not (_close(f["grams"], grams, 0.02)
+                  or f["per"] == "item" and _close(f["printed"], grams)):
+            continue
+        return f
     return None
+
+
+def quoted(text, found) -> str:
+    """The statement a number was read from, exactly as it stands in the source."""
+    return text[slice(*found["span"])]
+
+
+_SOME_WEIGHT = re.compile(rf"{_N}\s?(?:{_WT})", re.I)
 
 
 def focus(text, limit=1500) -> str:
     """What the model gets of a long page: its start and the parts that state a weight.
     Never parsed for numbers itself: a cut can change what one says."""
-    text = normalise(text)
     if len(text) <= limit:
         return text
     parts, end = [text[:400]], 400
-    for m in _WEIGHT.finditer(text, 400):
+    for m in _SOME_WEIGHT.finditer(text, 400):
         if m.start() < end:
             continue
         a, end = max(end, m.start() - 90), min(len(text), m.end() + 60)

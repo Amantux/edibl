@@ -669,3 +669,38 @@ def test_an_export_reads_all_items_at_once(auth_client, app, stocked):
                          json={"name": f"Mine {'abc'[n]}", "items": [one("tube", 90)]})
         counts.append(queries())
     assert counts[0] == counts[2]
+
+
+@pytest.mark.parametrize("unit", ["kg", "l"])
+@pytest.mark.parametrize("dated", [False, True])
+@pytest.mark.parametrize("there, need, short", [
+    (None, 0.004, 0.004), (0.001, 0.004, 0.003), (0.004, 0.004, 0), (0.0001 * 3, 0.0003, 0),
+    (0.1 + 0.2, 0.3, 0), (0.3, 0.1 + 0.2, 0), (1, 1.0004, 0), (1, 1.004, 0.004), (None, 0, 0),
+    (None, 1, 1)])
+def test_a_small_need_is_judged_as_what_it_is(auth_client, app, stocked, unit, dated,
+                                              there, need, short):
+    from app.services.planning import analyze_demand, analyze_demand_phased
+    stocked("Salt", 1, "kg")
+    if there:
+        stocked("Yeast", there, unit)
+    when = {"neededBy": (date.today() + timedelta(days=1)).isoformat()} if dated else {}
+    asked = [{"name": "Yeast", "quantity": need, "unit": unit, **when}]
+    with app.app_context():
+        gid = db.session.query(Product).first().group_id
+        plans = [analyze_demand_phased(gid, asked)] + ([] if dated else [analyze_demand(gid, asked)])
+    for plan in plans:
+        [row] = plan["items"]
+        assert (row["have"], row["shortfall"], plan["canMakeAll"]) == (
+            not short, pytest.approx(short), not short)
+        assert [s["quantity"] for s in plan["shortfall"]] == ([pytest.approx(short)] if short else [])
+        assert ("firstShortfallDate" in row) == bool(short and dated)
+
+
+def test_a_little_yeast_gets_on_the_shopping_list(auth_client):
+    asked = {"items": [{"name": "Yeast", "quantity": 0.004, "unit": "kg"}]}
+    said = auth_client.post(f"{API}/plan/check", json=asked).get_json()
+    assert (said["canMakeAll"], said["items"][0]["have"], said["items"][0]["onHand"]) == (
+        False, False, 0)
+    auth_client.post(f"{API}/integrations/mymeal/plan", json={"meal": "x", **asked})
+    [item] = auth_client.post(f"{API}/plan/order").get_json()["items"]
+    assert (item["name"], item["quantity"], item["unit"]) == ("Yeast", 0.004, "kg")

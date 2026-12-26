@@ -46,6 +46,24 @@ def _in_unit(qty, unit, product, wanted):
     return (qty / known[0], known[1]) if known and known[0] > 0 else None
 
 
+def _need(quantity) -> float:
+    """How much is asked for. Not said is one; zero is zero, and always there."""
+    return float(1 if quantity is None or quantity == "" else quantity)
+
+
+def _missing(need, there) -> float:
+    """What is short, or 0. Judged against the need itself, not a rounded amount: 0.004 kg
+    of yeast is little, but it is all of it. Less than a thousandth of the need is what
+    converting units leaves over, not a reason to go shopping."""
+    short = need - there
+    return short if short > need * 0.001 else 0
+
+
+def _shown(amount) -> float:
+    """Two decimals, and two figures of a small amount: never "short 0"."""
+    return round(amount, 2) if abs(amount) >= 0.1 else float(f"{amount:.2g}")
+
+
 def analyze_demand(gid, demand):
     """`demand` = [{name, quantity?, unit?}]. Returns per-item availability plus a
     consolidated shortfall list (what to order)."""
@@ -55,7 +73,7 @@ def analyze_demand(gid, demand):
         name = (d.get("name") or "").strip()
         if not name:
             continue
-        need = float(d.get("quantity") or 1)
+        need = _need(d.get("quantity"))
         unit = d.get("unit") or "count"
         # substring match so "milk" matches "Whole milk". Convert each lot into
         # the demanded unit before summing; a lot in an incompatible dimension
@@ -73,22 +91,22 @@ def analyze_demand(gid, demand):
                 have_qty += known[0]
                 estimated = estimated or known[1]
                 expiring = expiring or exp
-        missing = round(max(need - have_qty, 0), 2)
+        missing = _missing(need, have_qty)
         items.append(
             {
                 "name": name,
                 "need": need,
                 "unit": unit,
-                "onHand": round(have_qty, 2),
+                "onHand": _shown(have_qty),
                 "onHandUnit": have_unit,
-                "have": missing == 0,      # never "short 0"
-                "shortfall": missing,
+                "have": not missing,
+                "shortfall": _shown(missing),
                 "expiryConcern": expiring,
                 "estimated": estimated,
             }
         )
-        if missing > 0:
-            shortfall.append({"name": name, "quantity": missing, "unit": unit})
+        if missing:
+            shortfall.append({"name": name, "quantity": _shown(missing), "unit": unit})
     return {
         "items": items,
         "shortfall": shortfall,
@@ -146,7 +164,7 @@ def analyze_demand_phased(gid, demand):
         name = (d.get("name") or "").strip()
         if not name:
             continue
-        need = float(d.get("quantity") or 1)
+        need = _need(d.get("quantity"))
         unit = d.get("unit") or "count"
         needed_by = d.get("neededBy")
 
@@ -182,7 +200,7 @@ def analyze_demand_phased(gid, demand):
                 on_hand_at_need += take
                 remaining_need -= take
 
-            if round(remaining_need, 2) > 0:
+            if _missing(need, on_hand_at_need):
                 # Shortfall detected - record the date
                 nb_date = parse_needed_by(needed_by)
                 if nb_date:
@@ -192,30 +210,30 @@ def analyze_demand_phased(gid, demand):
             for conv_qty, u, exp in available_lots:
                 on_hand_at_need += conv_qty
 
-        missing = round(max(need - on_hand_at_need, 0), 2)
+        missing = _missing(need, on_hand_at_need)
 
         item_result = {
             "name": name,
             "need": need,
             "unit": unit,
-            "onHand": round(on_hand_at_need, 2),
+            "onHand": _shown(on_hand_at_need),
             "onHandUnit": unit,
-            "have": missing == 0,      # never "short 0"
-            "shortfall": missing,
+            "have": not missing,
+            "shortfall": _shown(missing),
             "expiryConcern": expiring,
             "estimated": estimated,
         }
 
         # Add phased-specific fields
         if needed_by:
-            item_result["onHandAtNeed"] = round(on_hand_at_need, 2)
+            item_result["onHandAtNeed"] = _shown(on_hand_at_need)
             if first_shortfall_date:
                 item_result["firstShortfallDate"] = first_shortfall_date
 
         items.append(item_result)
 
-        if missing > 0:
-            shortfall_entry = {"name": name, "quantity": missing, "unit": unit}
+        if missing:
+            shortfall_entry = {"name": name, "quantity": _shown(missing), "unit": unit}
             if needed_by:
                 shortfall_entry["neededBy"] = needed_by
             shortfall.append(shortfall_entry)

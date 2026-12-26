@@ -10,7 +10,7 @@ from ..models import Product
 
 bp = Blueprint("food_lookup", __name__)
 
-_FIELDS = ("name", "brand", "barcode", "category")
+_FIELDS = ("name", "brand", "barcode")
 
 
 @contextmanager
@@ -44,7 +44,7 @@ def _household():
 # knows the household.
 @limiter.limit("6/minute;60/day", key_func=_household)
 def lookup():
-    """Body: {productId?, name?, brand?, barcode?, category?, image?, web?}.
+    """Body: {productId?, name?, brand?, barcode?, image?, web?}.
 
     With a ``productId`` its saved fields are the starting point and any field sent
     replaces them. ``image`` is a base64 JPEG or PNG of the label. The web is
@@ -59,8 +59,7 @@ def lookup():
     if not isinstance(data, dict):
         return jsonify({"error": "a JSON object is required"}), 422
     if any(not isinstance(data.get(k, ""), (str, type(None))) for k in (*_FIELDS, "productId", "image")):
-        return jsonify({"error": "name, brand, barcode, category, productId and image "
-                                 "must be text"}), 422
+        return jsonify({"error": "name, brand, barcode, productId and image must be text"}), 422
     product = None
     if data.get("productId"):
         product = (db.session.get(Product, data["productId"])

@@ -21,6 +21,7 @@ const props = defineProps({
   offline: { type: Boolean, default: false },
   saving: { type: String, default: '' },              // foodKey being saved
   add: { type: Function, required: true },            // (body) => Promise
+  product: { type: Object, default: null },           // { id, name, brand?, barcode? }
 })
 // `form`: whether the form is open. `changed`: (foodKey, food or null if deleted).
 const emit = defineEmits(['choose', 'form', 'changed'])
@@ -40,6 +41,9 @@ async function close() {
   addButton.value?.focus()
 }
 const typed = computed(() => (status.value === 'idle' ? '' : query.value.trim()))
+// Another food's form is about that food, not about the product being matched.
+const subject = computed(() => (form.value?.food ? { foodKey: form.value.food.foodKey, name: form.value.food.name }
+  : props.product && { productId: props.product.id, name: props.product.name, brand: props.product.brand, barcode: props.product.barcode }))
 const startAdding = () => open({ initial: { name: typed.value } })
 async function startEditing(f) {
   try { open({ food: await api.get(`/own-foods/${encodeURIComponent(f.foodKey)}`) }) }
@@ -59,7 +63,7 @@ function use(food) { close(); emit('choose', food) }
 </script>
 
 <template>
-  <OwnFoodForm v-if="form" :food="form.food" :initial="form.initial" :save="saveForm"
+  <OwnFoodForm v-if="form" :food="form.food" :initial="form.initial" :subject="subject" :save="saveForm"
                @cancel="close" @use="use" @deleted="changed($event.foodKey, null)" />
   <div v-else class="picker">
     <label class="field search"><span>What food is this?</span>

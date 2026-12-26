@@ -213,7 +213,7 @@ async function remove(id) {
           <td><strong>{{ it.name }}</strong>
             <span v-if="it.expiryConcern" class="badge expiring" style="margin-left:6px">expiring</span></td>
           <td>{{ it.need }} {{ it.unit }}</td>
-          <td>{{ it.onHand }}</td>
+          <td>{{ it.estimated && it.onHand ? 'about ' : '' }}{{ it.onHand }}</td>
           <td><span class="badge" :class="it.have ? 'fresh' : 'expired'">
             {{ it.have ? 'have it' : 'short ' + it.shortfall }}</span></td>
           <td style="text-align:right"><button v-if="plan.planned[idx]" class="ghost sm"

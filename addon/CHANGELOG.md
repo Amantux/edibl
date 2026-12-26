@@ -14,7 +14,8 @@ OpenAI also shuts down `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` that day.
   Edibl keeps your choice. Settings shows a warning below it. Before that date,
   select **Use gpt-6-luna** there, then **Save**.
 - **Your base URL is another server,** such as LiteLLM or Azure: nothing changes. Without
-  a chosen model, Edibl still asks it for `gpt-4o-mini`.
+  a chosen model, Edibl still asks it for `gpt-4o-mini`. If that server passes requests
+  on to OpenAI, see the documentation.
 - **When a provider says it has no such model,** Edibl now tells you so, and which setting
   to change. **Update existing data** stops with that message.
 

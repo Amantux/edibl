@@ -11,13 +11,14 @@ import os
 from ..extensions import db
 from ..models import StockLot
 from ..schemas.serializers import expiry_status, _days_to_expiry
+from .stock_loading import stock_load_opts
 from .reorder import reorder_suggestions
 
 _LOGGER = logging.getLogger("edibl.ha")
 
 
 def _active(gid):
-    return db.session.query(StockLot).filter_by(group_id=gid, finished=False).all()
+    return db.session.query(StockLot).options(*stock_load_opts()).filter_by(group_id=gid, finished=False).all()
 
 
 def sensor_snapshot(gid):

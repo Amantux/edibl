@@ -13,8 +13,10 @@ from flask import Blueprint, request, jsonify, Response
 from sqlalchemy.orm import selectinload
 
 from ..extensions import db
-from ..models import (Location, OwnFood, Product, ShoppingItem, StockLot, utcnow)
-from ..services import own_foods
+from ..models import (FoodItemWeight, Group, Location, OwnFood, Product, ShoppingItem, StockLot, utcnow)
+from ..services import (barcode_memory, food_names, food_reference, item_weights,
+                        own_foods)
+from ..services.barcode import BadBarcode, clean
 from ..services.stock_loading import product_load_opts
 from ..auth import (login_required, owner_required, instance_admin_required,
                     current_group)
@@ -39,13 +41,21 @@ def export():
     """Full JSON snapshot of this household's inventory."""
     gid = current_group().id
     q = lambda m: db.session.query(m).filter_by(group_id=gid)  # noqa: E731
+    weights: dict[str, list] = {}
+    for r in q(FoodItemWeight).order_by(FoodItemWeight.item).all():
+        weights.setdefault(r.food_key, []).append(r)
     return jsonify({
         "edibl": "1",
         "exportedAt": iso(utcnow()),
         "group": current_group().name,
         "locations": [location_out(loc, with_counts=False) for loc in q(Location).all()],
-        "ownFoods": [own_foods.out(f) for f in q(OwnFood)
+        "ownFoods": [own_foods.out(f, weights.get(f.food_key, [])) for f in q(OwnFood)
                      .options(selectinload(OwnFood.measures)).all()],
+        # Of listed foods; an own food carries its own.
+        "itemWeights": [{"foodKey": key, **item_weights.out(r)}
+                        for key, rows in weights.items() if not own_foods.is_own(key)
+                        for r in rows],
+        "foodNames": [{"foodKey": n.food_key, "name": n.name} for n in food_names.all_for(gid)],
         "products": [product_out(p) for p in
                      q(Product).options(*product_load_opts()).all()],
         "stock": [stock_out(s) for s in q(StockLot).filter_by(finished=False)
@@ -112,6 +122,9 @@ def export_csv():
                     headers={"Content-Disposition": "attachment; filename=edibl-stock.csv"})
 
 
+NO_NAME = "It has no name."
+
+
 def _food_key(product) -> str:
     identity = product.get("foodIdentity")
     key = identity.get("foodKey") if isinstance(identity, dict) else None
@@ -123,15 +136,24 @@ def _food_key(product) -> str:
 def data_import():
     """Additive restore from an /export JSON snapshot. Creates locations, products,
     stock lots, and shopping items that don't already exist (matched by name).
-    Never deletes — safe to run against a populated instance."""
+    Never deletes — safe to run against a populated instance. `skipped` names what
+    could not be read, with the reason; what is there already is not in it."""
     gid = current_group().id
     data = request.get_json(force=True) or {}
     counts = {"locations": 0, "ownFoods": 0, "products": 0, "stock": 0, "shopping": 0}
+
+    skipped = []
+
+    def skip(kind, name, reason):
+        name = name.strip()[:120] if isinstance(name, str) else ""
+        skipped.append({"kind": kind, "name": name, "reason": str(reason)})
 
     loc_by_name = {loc.name: loc for loc in
                    db.session.query(Location).filter_by(group_id=gid).all()}
     for lo in data.get("locations", []):
         name = (lo.get("name") or "").strip()
+        if not name:
+            skip("location", "", NO_NAME)
         if not name or name in loc_by_name:
             continue
         loc = Location(name=name, kind=lo.get("kind") or "other",
@@ -144,18 +166,62 @@ def data_import():
     # Keys are new here (a key belongs to one household), so remember which food each
     # exported one became. The file is input like any other: checked the same way.
     own_key = {}
+    # Every limit is checked before anything is written, so no Invalid comes after a write
+    # and the savepoints below have nothing to undo today. They stay so that a check added
+    # later cannot leave half an entry behind.
+    # The update changes nothing. SQLite commits a savepoint that opens the transaction, and
+    # an import that fails further on has to leave nothing behind.
+    db.session.query(Group).filter_by(id=gid).update({"id": gid}, synchronize_session=False)
     entries = data.get("ownFoods")
     for entry in entries if isinstance(entries, list) else []:
         try:
-            food = own_foods.add(gid, own_foods.clean(entry, imported=True))
+            values = own_foods.clean(entry, imported=True)
+            with db.session.begin_nested():      # one bad entry takes only itself along
+                food = own_foods.add(gid, values)
             counts["ownFoods"] += 1
         except own_foods.Duplicate as e:
             food = e.food
-        except own_foods.Invalid:
+        except own_foods.Invalid as e:
+            skip("ownFood", entry.get("name") if isinstance(entry, dict) else "", e)
             continue
         if own_foods.is_own(entry.get("foodKey")):
             own_key[entry["foodKey"]] = food.food_key
 
+    entries = data.get("itemWeights")
+    for entry in entries if isinstance(entries, list) else []:
+        key = entry.get("foodKey") if isinstance(entry, dict) else None
+        key = key.strip() if isinstance(key, str) else ""
+        item = entry.get("item") if isinstance(entry, dict) else ""
+        if not 0 < len(key) <= 128 or own_foods.is_own(key):
+            skip("itemWeight", item, "It does not say which food it is for.")
+            continue
+        try:
+            there = {r.item_key for r in item_weights.of(gid, key)}
+            changes = [c for c in item_weights.clean([entry], imported=True)
+                       if c["weight"] and c["item_key"] not in there]
+            with db.session.begin_nested():
+                item_weights.apply(gid, key, changes)
+        except own_foods.Invalid as e:
+            skip("itemWeight", item, e)
+
+    entries = data.get("foodNames")
+    for entry in entries if isinstance(entries, list) else []:
+        entry = entry if isinstance(entry, dict) else {}
+        key, name = entry.get("foodKey"), entry.get("name")
+        key = key.strip() if isinstance(key, str) else ""
+        key = own_key.get(key, "" if own_foods.is_own(key) else key)
+        try:
+            if not 0 < len(key) <= 128 or not (own_foods.is_own(key)
+                                               or food_reference.food_name(key)):
+                raise own_foods.Invalid("It does not say which food it is for.")
+            with db.session.begin_nested():
+                food_names.add(gid, key, name)
+        except (own_foods.Invalid, food_names.Taken) as e:
+            skip("foodName", name, e)
+        except food_reference.ReferenceUnavailable:
+            skip("foodName", name, "The list of foods isn\u2019t loaded, so it can\u2019t be checked.")
+
+    left_out = {}                       # product name -> why
     prod_by_name = {p.name: p for p in
                     db.session.query(Product).filter_by(group_id=gid).all()}
 
@@ -165,26 +231,49 @@ def data_import():
             return None
         p = prod_by_name.get(name)
         if not p:
+            try:
+                code = clean(src.get("barcode"))
+                other = code and db.session.query(Product).filter_by(
+                    group_id=gid, barcode=code).first()
+                if other:
+                    left_out[name] = f"“{other.name}” already has this barcode."
+            except BadBarcode as e:
+                left_out[name] = str(e)
+            if name in left_out:
+                return None
             p = Product(name=name, category=(src.get("category") or "other"),
                         family=src.get("family") or "", brand=src.get("brand") or "",
-                        barcode=src.get("barcode") or "",
+                        barcode=code,
                         default_unit=src.get("defaultUnit") or "count",
                         shelf_life_days=src.get("shelfLifeDays"),
                         food_key=own_key.get(_food_key(src), ""),
                         notes=src.get("notes") or "", group_id=gid)
+            try:
+                for column, value in item_weights.clean_pack(
+                        src.get("packWeight") or {}).items():
+                    setattr(p, column, value)
+            except (own_foods.Invalid, AttributeError) as e:
+                # An unreadable weight is no reason to lose the product.
+                skip("packWeight", name, e if isinstance(e, own_foods.Invalid)
+                     else "The weight could not be read.")
             db.session.add(p)
             db.session.flush()
+            barcode_memory.recall(p, p.barcode)
             prod_by_name[name] = p
             counts["products"] += 1
         return p
 
     for pr in data.get("products", []):
-        _product(pr.get("name"), pr)
+        if _product(pr.get("name"), pr) is None:
+            name = (pr.get("name") or "").strip()
+            skip("product", name, left_out.get(name, NO_NAME))
 
     for st in data.get("stock", []):
         prod = st.get("product") or {}
-        p = _product(prod.get("name"), prod)
+        name = (prod.get("name") or "").strip()
+        p = _product(name, prod)
         if not p:
+            skip("stock", name, left_out.get(name, NO_NAME))
             continue
         loc = st.get("location") or {}
         loc_id = loc_by_name[loc["name"]].id if loc.get("name") in loc_by_name else None
@@ -204,6 +293,8 @@ def data_import():
                      db.session.query(ShoppingItem).filter_by(group_id=gid).all()}
     for it in data.get("shopping", []):
         key = (it.get("name"), it.get("status", "needed"))
+        if not it.get("name"):
+            skip("shopping", "", NO_NAME)
         if not it.get("name") or key in existing_shop:
             continue
         db.session.add(ShoppingItem(
@@ -214,7 +305,7 @@ def data_import():
         counts["shopping"] += 1
 
     db.session.commit()
-    return jsonify({"imported": counts})
+    return jsonify({"imported": counts, "skipped": skipped})
 
 
 @bp.post("/migrate/postgres")

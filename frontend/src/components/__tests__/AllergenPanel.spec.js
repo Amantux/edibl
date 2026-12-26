@@ -209,4 +209,29 @@ describe('AllergenPanel — reason display', () => {
     const html = await render({ block: block({ milk: { state: 'contains', terms: ['en:lactose'] } }) })
     expect(html).toContain('en:lactose')
   })
+
+  it('says that another pack has a label nobody read, and only then', async () => {
+    const one = await render({ block: block({ milk: { state: 'contains' } }, { labelsRead: 1, unreadPacks: 0 }) })
+    expect(one).not.toContain('been read.')
+    expect(one).not.toContain('This combines')
+    const html = await render({ block: block({}, { labelsRead: 1, unreadPacks: 1 }) })
+    expect(html).toContain('One pack of this product has a label that has not been read.')
+    expect(html).toContain('It may be the one you have')
+    expect(await render({ block: block({}, { labelsRead: 1, unreadPacks: 2 }) })).toContain('2 packs of this product have labels')
+    expect(html.indexOf('has not been read')).toBeLessThan(html.indexOf('<dl'))
+  })
+
+  it('says how many labels it is the worst of', async () => {
+    const html = await render({ block: block({ milk: { state: 'contains' } }, { labelsRead: 2, unreadPacks: 0 }) })
+    expect(html).toContain('This combines the labels of 2 packs with different barcodes')
+  })
+
+  it('says which labels declare nothing', async () => {
+    const some = await render({ block: block({}, { labelsRead: 1, unreadPacks: 1 }) })
+    expect(some).toContain('The one label that was read declares no allergens — which is not')
+    expect(some.match(/Check the packaging yourself/g)).toHaveLength(1)
+    const all = await render({ block: block({}, { labelsRead: 2, unreadPacks: 0 }) })
+    expect(all).toContain('The labels that were read declare no allergens — which is not')
+    expect(all.match(/Check the packaging yourself/g)).toHaveLength(1)
+  })
 })

@@ -9,6 +9,8 @@ import { useToss } from '../composables/useToss'
 import AddStockModal from '../components/AddStockModal.vue'
 import AllergenPanel from '../components/AllergenPanel.vue'
 import ProductFood from '../components/ProductFood.vue'
+import { downscale } from '../utils/photo'
+import { rememberedLine } from '../utils/remembered'
 
 const { tossing, canToss, tossLot } = useToss()
 const addInitialName = ref('')
@@ -40,9 +42,10 @@ const route = useRoute()
 // Every active lot flattened out of the grouped payload (for focused lists).
 const allLots = computed(() => groups.value.flatMap((g) => g.lots || []))
 const q = computed(() => omniQuery.value.trim().toLowerCase())
+const calledSo = (s) => (s.product?.otherNames || []).some((n) => n.toLowerCase().includes(q.value))
 function lotMatchesQuery(s) {
   if (!q.value) return true
-  return (s.product?.name || '').toLowerCase().includes(q.value) ||
+  return calledSo(s) || (s.product?.name || '').toLowerCase().includes(q.value) ||
     (s.groupKey || '').toLowerCase().includes(q.value)
 }
 const expiringLots = computed(() =>
@@ -89,7 +92,7 @@ const displayGroups = computed(() => {
 const groupsFiltered = computed(() =>
   !q.value ? displayGroups.value
     : displayGroups.value.filter((g) => g.group.toLowerCase().includes(q.value) ||
-      (g.products || []).some((n) => n.toLowerCase().includes(q.value))))
+      (g.products || []).some((n) => n.toLowerCase().includes(q.value)) || (g.lots || []).some(calledSo)))
 
 // Freshness split for the mini distribution bar (fresh = the remainder).
 function freshBar(g) {
@@ -274,20 +277,6 @@ async function extractReceipt() {
   try { applyExtracted(await api.post('/stock/extract', { text: receiptText.value }), 'from text') }
   catch (e) { flash('Extract failed: ' + (e.message || 'error')) } finally { extracting.value = false }
 }
-function downscale(file, max, quality) {
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    img.onload = () => {
-      const scale = Math.min(1, max / Math.max(img.width, img.height))
-      const w = Math.round(img.width * scale), h = Math.round(img.height * scale)
-      const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h)
-      resolve(canvas.toDataURL('image/jpeg', quality).split(',')[1])
-    }
-    img.onerror = reject
-    img.src = URL.createObjectURL(file)
-  })
-}
 async function extractPhoto(e) {
   const file = e.target.files?.[0]; e.target.value = ''
   if (!file) return
@@ -340,7 +329,10 @@ async function submitBulk() {
   for (const k of ['locationId', 'category', 'family', 'source']) if (!shared[k]) delete shared[k]
   const res = await api.post('/stock/bulk', { shared, items: rows })
   showBulk.value = false; bulk.value = blankBulk(); receiptText.value = ''
-  flash(`Added ${res.created} items.`); await refresh()
+  const said = (res.remembered || []).map((r) => rememberedLine(r, r.name)).join('\n')
+  if (said) ui.info(said, { timeout: 12000 })
+  else flash(`Added ${res.created} items.`)
+  await refresh()
 }
 // Stage the parsed rows into the review queue instead of adding directly — for
 // lower-confidence extractions you want to double-check first.
@@ -771,7 +763,7 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
       <AllergenPanel v-if="!sheetMode && sheetAllergens !== undefined"
                      :block="sheetAllergens" />
       <ProductFood v-if="sheetFor.product && (!sheetMode || sheetMode==='food')"
-                   :product="sheetFor.product" :picking="sheetMode==='food'"
+                   :product="sheetFor.product" :unit="sheetFor.unit" :picking="sheetMode==='food'"
                    @update:picking="sheetMode = $event ? 'food' : ''" />
 
       <template v-if="!sheetMode">
@@ -844,7 +836,7 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
   <datalist id="dl-storage"><option v-for="s in suggest.storageMethods" :key="s" :value="s" /></datalist>
 
   <!-- Add stock -->
-  <AddStockModal v-model="showAdd" :initial-name="addInitialName" @added="refresh" />
+  <AddStockModal v-model="showAdd" :initial-name="addInitialName" can-check @added="refresh" @check="openSheet" />
 
   <!-- Bulk add -->
   <div v-if="showBulk" class="modal-backdrop" @click.self="showBulk = false">

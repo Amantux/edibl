@@ -6,12 +6,14 @@
 import { ref, computed, nextTick, watch, onBeforeUnmount } from 'vue'
 import { api } from '../api'
 import { ui } from '../ui'
+import { rememberedLine } from '../utils/remembered'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   initialName: { type: String, default: '' },
+  canCheck: { type: Boolean, default: false },   // the parent opens an item's details on `check`
 })
-const emit = defineEmits(['update:modelValue', 'added'])
+const emit = defineEmits(['update:modelValue', 'added', 'check'])
 
 const locations = ref([])
 const products = ref([])
@@ -72,28 +74,49 @@ async function loadData() {
     categories: meta.categories || [], units: meta.units || [], families: [],
     storageMethods: meta.storageMethods || [] }
   loaded.value = true
+  applyProductDefaults()          // for a name typed before the list was here
 }
 
 // server-side item-name autocomplete (debounced)
 const nameOptions = ref([])
+// Products here whose food the household also calls what was typed.
+const called = ref({ q: '', names: [] })
 let nameTimer = null
 function onNameInput() {
   clearTimeout(nameTimer)
   const q = (form.value.productName || '').trim()
   if (q.length < 1) { nameOptions.value = []; return }
   nameTimer = setTimeout(async () => {
-    try { nameOptions.value = (await api.get('/products/autocomplete?q=' + encodeURIComponent(q))).names || [] }
+    try {
+      const r = await api.get('/products/autocomplete?q=' + encodeURIComponent(q))
+      nameOptions.value = r.names || []
+      called.value = { q, names: r.called || [] }
+    }
     catch (e) { /* keep last */ }
   }, 180)
 }
 
+const alsoCalled = computed(() => (called.value.q === (form.value.productName || '').trim() ? called.value.names : []))
+async function useCalled(name) {
+  form.value.productName = name
+  onNameChange()
+  await nextTick()
+  nameInput.value?.focus()
+}
+
+// A unit the app filled in may be replaced by a better guess; one a person chose may not.
+let guessedUnit = 'count'
+const unitIsGuess = () => !form.value.unit || form.value.unit === 'count' || form.value.unit === guessedUnit
+function guessUnit(u) { if (u && unitIsGuess()) form.value.unit = guessedUnit = u }
 function applyProductDefaults() {
   const key = (form.value.productName || '').trim().toLowerCase()
   const p = productMap.value[key]
   if (p) {
     if (!form.value.category) form.value.category = p.category || ''
     if (!form.value.family) form.value.family = p.family || ''
-    if ((!form.value.unit || form.value.unit === 'count') && p.defaultUnit) form.value.unit = p.defaultUnit
+    // Counted as its pack was weighed, or that weight could not be used.
+    if (p.packUnit) guessUnit(p.packUnit)
+    else if ((!form.value.unit || form.value.unit === 'count') && p.defaultUnit) guessUnit(p.defaultUnit)
   }
   if (!form.value.locationId && productLocationMode.value[key]) {
     form.value.locationId = productLocationMode.value[key]
@@ -116,7 +139,7 @@ async function classifyAndFill() {
     if (token !== classifyToken) return
     if (!form.value.category && c.category) form.value.category = c.category
     if (!form.value.family && c.family) form.value.family = c.family
-    if ((!form.value.unit || form.value.unit === 'count') && c.unit) form.value.unit = c.unit
+    if ((!form.value.unit || form.value.unit === 'count') && c.unit) guessUnit(c.unit)
     if (form.value.storageMethod === 'refrigerated' && c.storageMethod) form.value.storageMethod = c.storageMethod
     form.value.itemType = c.itemType || 'food'
     // Default placement: fill when the user hasn't picked an area and history
@@ -145,21 +168,34 @@ async function submitAdd(keepOpen) {
   for (const k of ['bestBy', 'locationId', 'barcode', 'freshness', 'family', 'source', 'category', 'brand']) {
     if (!body[k]) delete body[k]
   }
+  if (label.value.barcode === body.barcode) {
+    for (const k of ['packSize', 'allergens', 'nutrition']) if (label.value[k]) body[k] = label.value[k]
+  }
+  let said
   try {
-    await api.post('/stock', body)
+    said = await api.post('/stock', body)
   } catch (e) { ui.error(e.message || 'Could not add the item.'); return }
   classifyHint.value = ''
   emit('added')
+  const line = rememberedLine(said?.remembered, body.productName.trim(), props.canCheck && !keepOpen)
+  if (line) ui.dismiss(notice)          // one at a time, the newest
   if (keepOpen) {
     Object.assign(form.value, { productName: '', quantity: 1, barcode: '',
       bestBy: '', freshness: '', itemType: 'food' })
-    ui.success('Added — keep going.')
+    scanned.value = { code: '', says: '' }
+    if (line) notice = ui.info(line, { timeout: 12000 })
+    else ui.success('Added — keep going.')
     api.get('/products').then((p) => { products.value = p.items || p })  // learn the new product
     await nextTick(); nameInput.value?.focus()
   } else {
+    if (line) {
+      notice = ui.info(line, { timeout: 12000, ...(props.canCheck && { action: { label: 'Check', run: () => emit('check', said) } }) })
+    }
     close()
   }
 }
+let notice                              // its button works on this page only
+onBeforeUnmount(() => ui.dismiss(notice))
 const add = () => submitAdd(false)
 const addAnother = () => submitAdd(true)
 
@@ -169,12 +205,22 @@ const scanVideo = ref(null)
 let scanStream = null
 let zxingReader = null
 let zxingControls = null
+const label = ref({ barcode: '' })     // { packSize, allergens, nutrition }: what the label of a scanned pack says
+const scanned = ref({ code: '', says: '' })          // the last code looked up, once each
+const scanLine = ref(null)
+// Again when the lists arrive: they add a field above it.
+watch([() => scanned.value.says, loaded], ([says]) => { if (says) scanLine.value?.scrollIntoView({ block: 'nearest' }) }, { flush: 'post' })
 async function lookupBarcode() {
   const code = (form.value.barcode || '').trim()
-  if (!code) return
+  if (!code || code === scanned.value.code) return
+  scanned.value = { code, says: 'Looking it up…' }
+  // The code was changed, or the item added, while this was in flight.
+  const late = () => scanned.value.code !== code || (form.value.barcode || '').trim() !== code
   try {
     const res = await api.get('/products/barcode/' + encodeURIComponent(code))
+    if (late()) return
     const hit = res.found ? res.product : res.suggestion
+    label.value = { ...(res.label || res.suggestion), barcode: code }
     if (hit) {
       form.value.productName = form.value.productName || hit.name || ''
       if (hit.brand) form.value.brand = hit.brand
@@ -184,15 +230,18 @@ async function lookupBarcode() {
       if (hit.category && hit.category !== 'other') form.value.category = hit.category
       if (hit.family) form.value.family = hit.family
       applyProductDefaults()
+      guessUnit(res.found ? hit.packUnit : res.remembered?.pack?.unit)
       // Classify so a scanned item gets a real category / storage / unit (and a
       // sane estimated expiry) instead of the blank-form defaults.
       await classifyAndFill()
+      if (late()) return
       // Surface confidence: a web-search guess is weaker than a product-DB / OFF hit.
-      ui.info(res.found ? `Known: ${hit.name}`
+      scanned.value.says = (res.found ? `Known: ${hit.name}`
+        : hit.source === 'remembered' ? `Remembered: ${hit.name}. Check that it’s the same.`
         : hit.source === 'websearch' ? `Web guess “${hit.name}” — please verify.`
           : `Found “${hit.name}” — check details.`)
-    } else ui.info('Barcode not recognized — fill it in and it’ll be remembered.')
-  } catch (e) { /* offline optional */ }
+    } else scanned.value.says = 'Barcode not recognized — fill it in and it’ll be remembered.'
+  } catch (e) { if (!late()) scanned.value = { code: '', says: '' } }     // offline: ask again next time
 }
 // Scanning works wherever the browser can open the camera. Chromium uses the
 // native BarcodeDetector; Safari and Firefox — including iOS, which has no
@@ -280,10 +329,12 @@ watch(() => props.modelValue, async (v) => {
   if (!v) return
   showMore.value = false
   form.value = blankForm()
+  guessedUnit = 'count'
+  scanned.value = { code: '', says: '' }
   classifyHint.value = ''
+  await nextTick(); nameInput.value?.focus()     // before the lists: later it would take the cursor away
   if (!loaded.value) await loadData(); else loadData()  // first open awaits; later refresh in bg
-  if (props.initialName) { form.value.productName = props.initialName; onNameChange() }
-  await nextTick(); nameInput.value?.focus()
+  if (props.initialName) { form.value.productName = props.initialName; onNameChange(); onNameInput() }
 }, { immediate: true })
 </script>
 
@@ -294,6 +345,8 @@ watch(() => props.modelValue, async (v) => {
       <label class="field" style="margin-bottom:6px"><span>What is it?</span>
         <input ref="nameInput" v-model="form.productName" list="dl-add-names" placeholder="e.g. Organic milk"
           @input="onNameInput" @change="onNameChange" @keyup.enter="add" /></label>
+      <div role="status"><p v-if="alsoCalled.length" class="called">“{{ called.q }}” is another name for something you already have.
+        <button v-for="n in alsoCalled" :key="n" type="button" class="secondary" @click="useCalled(n)">Use {{ n }}</button></p></div>
       <p class="muted" style="font-size:.75rem;margin:0 0 12px;min-height:1.1em">
         <span v-if="classifying">✨ classifying…</span>
         <span v-else-if="classifyHint">{{ classifyHint }} — auto-filled, edit anything below.</span></p>
@@ -340,6 +393,7 @@ watch(() => props.modelValue, async (v) => {
             <input v-model="form.barcode" placeholder="scan or type" @keyup.enter="lookupBarcode" @blur="lookupBarcode" /></label>
           <button type="button" class="secondary" style="align-self:flex-end;height:38px" @click="startScan">📷 Scan</button>
         </div>
+        <p ref="scanLine" class="muted" role="status" style="margin:4px 0 0">{{ scanned.code === form.barcode.trim() ? scanned.says : '' }}</p>
         <div v-if="scanning" class="scanbox"><video ref="scanVideo" muted playsinline></video>
           <button type="button" class="ghost sm" @click="stopScan">Stop</button></div>
       </template>
@@ -360,6 +414,8 @@ watch(() => props.modelValue, async (v) => {
 </template>
 
 <style scoped>
+.called { margin: 0; font-size: .9rem; }
+.called button { display: block; min-height: 44px; margin-top: 8px; max-width: 100%; overflow-wrap: anywhere; }
 .morebtn { padding-left: 0; }
 .scanbox { margin-top: 10px; }
 .scanbox video { width: 100%; border-radius: var(--radius-sm); background: #000; max-height: 240px; }

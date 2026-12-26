@@ -14,9 +14,9 @@ from datetime import timedelta
 from sqlalchemy import and_, func, or_
 
 from ..extensions import db
-from ..models import (ConsumptionEvent, FoodConcept, LOSS_OUTCOMES, Product, StockLot,
-                      utcnow)
-from . import food_claims, food_reference, own_foods
+from ..models import (ConsumptionEvent, FoodConcept, LOSS_OUTCOMES, Product,
+                      RememberedBarcode, StockLot, utcnow)
+from . import food_claims, food_names, food_reference, own_foods
 from .food_identity import state_of
 
 RECENT_DAYS = 90
@@ -94,9 +94,10 @@ def may_fit(p, food_name: str) -> bool:
         return False
 
 
-def suggestions_for(name, brand, concept, family, own=()) -> dict:
-    """Up to five foods for a product: the household's `own` that its names contain,
-    then the dataset's, from the first of its names that finds any.
+def suggestions_for(name, brand, concept, family, own=(), called=None) -> dict:
+    """Up to five foods for a product: the household's `own` that its names contain and
+    those it has another name for (`called`: texts -> foods), then the dataset's, from
+    the first of its names that finds any.
 
     None that contradicts the name (food_claims). `withheld`: there are none for that
     reason. `matchedOn`: the words they were found by, when some of the rest of the name
@@ -107,18 +108,71 @@ def suggestions_for(name, brand, concept, family, own=()) -> dict:
     listed = _from_dataset(name, brand, concept, family, asked)
     # By name only: a description is prose ("Not vegan"), and nothing is inferred from it.
     # Judging is slow, so only the few foods the product's names contain are judged.
-    judged = [(exact, f, food_claims.unmatched(asked, f.name, f.name)) for exact, f in
-              own_foods.named_in(own, (without_brand(name, brand), concept, family))]
-    judged = [hit for hit in judged if hit[2] is not None]
+    texts = (without_brand(name, brand), concept, family)
+    named = [(exact, own_foods.brief(f)) for exact, f in own_foods.named_in(own, texts)]
+    keys = {f["foodKey"] for _, f in named}
+    named += [hit for hit in (called(texts) if called else ()) if hit[1]["foodKey"] not in keys]
+    # Judged by what the food is called itself: another name cannot say what is in it.
+    judged = [(exact, f, food_claims.unmatched(asked, f.get("called") or f["name"], f["name"]))
+              for exact, f in named]
+    judged = sorted((hit for hit in judged if hit[2] is not None), key=lambda hit: not hit[0])
     if not judged:
         return listed
     exact, unknown = judged[0][0], any(words for _, _, words in judged)
-    mine = [own_foods.brief(f) for _, f, _ in judged]
+    mine = [f for _, f, _ in judged]
+    keys = {f["foodKey"] for f in mine}
     if exact and listed["matchedOn"]:
         listed = NO_SUGGESTIONS         # beside the very food, a match on part of its name
-    return {"suggestions": (mine + listed["suggestions"])[:food_reference.SUGGESTIONS_MAX],
+    return {"suggestions": (mine + [f for f in listed["suggestions"] if f["foodKey"] not in keys]
+                            )[:food_reference.SUGGESTIONS_MAX],
             "strong": exact, "withheld": False,
-            "matchedOn": listed["matchedOn"] or (mine[0]["name"] if unknown else "")}
+            "matchedOn": listed["matchedOn"] or (
+                (mine[0].get("called") or mine[0]["name"]) if unknown else "")}
+
+
+def called_here(gid):
+    """`called` for suggestions_for, with the names read once for many products."""
+    rows = food_names.all_for(gid)
+    return (lambda texts: food_names.foods_named(gid, rows, texts)) if rows else None
+
+
+def _alike(name, brand) -> tuple[str, str]:
+    """One product in another size: the same brand and name, whatever the pack."""
+    return (own_foods.name_key(without_brand(_PACK_SIZE.sub(" ", name or ""), brand)),
+            own_foods.name_key((brand or "").split(",")[0]))
+
+
+def chosen_before(gid, own) -> dict:
+    """(name, brand) -> the food a person chose last for such a product here, one that is
+    still there or was deleted. Only to be suggested: another pack can be another food."""
+    mine = {f.food_key: own_foods.brief(f) for f in own}
+    rows = [r for model in (Product, RememberedBarcode) for r in db.session.query(
+        model.name, model.brand, model.food_key, model.food_key_dataset_version,
+        model.updated_at).filter(model.group_id == gid, model.food_key != "")]
+    out = {}
+    for r in sorted(rows, key=lambda r: r.updated_at):
+        key = _alike(r.name, r.brand)
+        if own_foods.is_own(r.food_key):
+            food = mine.get(r.food_key)
+        else:
+            name = (food_reference.food_name(r.food_key) if food_reference.key_is_current(
+                r.food_key, r.food_key_dataset_version) else None)
+            food = name and {"foodKey": r.food_key, "name": name}
+        if food and key[0]:
+            out[key] = {**food, "before": r.name}
+    return out
+
+
+def with_before(found: dict, before: dict, name, brand) -> dict:
+    """`found` with the food chosen before for such a product first; `before` names it."""
+    food = before.get(_alike(name, brand))
+    if not food:
+        return found
+    listed = found["suggestions"]
+    rest = [f for f in listed if f["foodKey"] != food["foodKey"]]
+    return {**found, "withheld": False, "matchedOn": found["matchedOn"] if rest else "",
+            "strong": found["strong"] and listed[0]["foodKey"] == food["foodKey"],
+            "suggestions": [food, *rest][:food_reference.SUGGESTIONS_MAX]}
 
 
 def _from_dataset(name, brand, concept, family, asked) -> dict:
@@ -159,7 +213,7 @@ def _in_scope(gid):
                     ConsumptionEvent.outcome.notin_(LOSS_OUTCOMES))
             .group_by(ConsumptionEvent.product_id).subquery())
     return (db.session.query(
-                Product.id, Product.name, Product.brand, Product.family,
+                Product.id, Product.name, Product.brand, Product.barcode, Product.family,
                 Product.food_key, Product.food_key_dataset_version,
                 Product.food_match_dismissed_at,
                 FoodConcept.canonical_name.label("concept"),
@@ -204,16 +258,21 @@ def _page(gid, limit: int, offset: int) -> dict:
                                  (rs[0].name or "").lower(), rs[0].id))
     limit = max(0, min(limit, PAGE_MAX))
     items = []
+    before = chosen_before(gid, own) if limit else {}
+    called = called_here(gid)
     for row, status in waiting[offset:offset + limit]:
         current = food_reference.food_name(row.food_key) if status == "stale" else None
         items.append({
-            "product": {"id": row.id, "name": row.name, "brand": row.brand or ""},
+            "product": {"id": row.id, "name": row.name, "brand": row.brand or "",
+                        "barcode": row.barcode or ""},
             "status": status, "uses": row.uses, "inStock": row.lots > 0,
             # What this card shows; sent back with the answer so it cannot land on
             # a product somebody else has answered meanwhile.
             "state": state_of(row.food_key, row.food_key_dataset_version,
                               row.food_match_dismissed_at),
             "current": {"foodKey": row.food_key, "name": current} if current else None,
-            **suggestions_for(row.name, row.brand, row.concept, row.family, own),
+            **with_before(suggestions_for(row.name, row.brand, row.concept, row.family, own,
+                                          called),
+                          before, row.name, row.brand),
         })
     return {"available": True, "total": len(waiting), "items": items}

@@ -732,6 +732,49 @@ def search(text: str, limit: int = SEARCH_MAX) -> tuple[list[dict], bool]:
             len(items) > limit or (not found and len(others) >= 10))
 
 
+def also_called(key: str) -> list[str]:
+    """The names a listed food gives itself in brackets after the first: "garbanzo beans"
+    in "Chickpeas (garbanzo beans, bengal gram), mature seeds, raw". Only those that lead
+    back to this food: USDA also puts tribes, cuts and pack sizes in brackets."""
+    name = food_name(key) or ""
+    found = re.match(r"[^,(]+,? ?\(([^)]*)\)", name)
+    parts = re.split(r",| or ", found[1]) if found and not _is_other_brand(name, "") else []
+    head = words(re.split(r"[,(]", name)[0])
+    out = []
+    for part in map(str.strip, parts):
+        if not re.fullmatch(r"[a-z][a-z' -]{2,39}", part) or re.match(
+                r"(?:includes?|with|without|from|for|a) |.* and |heavy duty", part):
+            continue
+        rows = suggest(part)[1]
+        if rows and all(words(re.split(r"[,(]", r["name"])[0]) == head for r in rows):
+            out.append(part)
+    return out
+
+
+def other_meaning(text: str, key: str, called: str) -> str | None:
+    """The listed food these words mean, when it is not the food `key`, `called` that.
+
+    One clear answer has to be that very food. Words that fit several ("chickpeas") are
+    free for each of them, and for a food whose name has what they all share. A word that
+    merely occurs in a name ("special") means nothing by itself.
+    """
+    strong, rows = suggest(text)
+    if not rows or strong:
+        return rows[0]["name"] if rows and rows[0]["foodKey"] != key else None
+    asked = set(words(text))
+
+    def named(name):
+        have = words(name)
+        # Not in the name at all: foodcore knows it as another word for this food.
+        return not asked <= set(have) or have[0] in asked or asked <= set(words(name.split(",")[0]))
+    means = [r["name"] for r in rows
+             if named(r["name"]) and not _is_other_brand(r["name"], text.lower())]
+    if not means or any(r["foodKey"] == key for r in rows):
+        return None
+    shared = set.intersection(*(set(words(n)) for n in means))
+    return None if shared and shared <= set(words(called)) else means[0]
+
+
 def convert_amount_for_key(value: float, from_unit: str, to_unit: str,
                            key: str) -> float | None:
     """``convert_amount``, but for a food identity the host already stored.
@@ -743,6 +786,28 @@ def convert_amount_for_key(value: float, from_unit: str, to_unit: str,
     bare float can say about a convention (ADR-0005).
     """
     return _convert_with_record(value, from_unit, to_unit, _food_record(key))
+
+
+def usual_item_weight(key: str, unit: str) -> dict | None:
+    """{weight, weightUnit, size} the dataset gives for one `unit` of a food, or None.
+
+    The one place an estimate leaves this module: it is only ever offered to a person,
+    who may accept it as one (services.item_weights). Nothing converts with it."""
+    record = _food_record(key)
+    if record is None:
+        return None
+    try:
+        from foodcore.convert import convert as fc_convert
+
+        outcome = fc_convert(1.0, unit, "g", food=record, dataset=_dataset())
+    except Exception as exc:  # noqa: BLE001 - never break a page over a suggestion
+        _LOGGER.debug("no item weight (%s)", type(exc).__name__)
+        return None
+    if not outcome.resolved or not outcome.value:
+        return None
+    medium = "?size=medium" in getattr(outcome.provenance, "source_id", "")
+    return {"weight": round(float(outcome.value), 1), "weightUnit": "g",
+            "size": "medium" if medium else ""}
 
 
 def convert_amount(value: float, from_unit: str, to_unit: str,

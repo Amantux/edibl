@@ -57,7 +57,8 @@ class _Lot:
         self.finished, self.package_state, self.expiry_date = False, "", None
         self.created_at = created_at
         self.product = type("P", (), {
-            "food_key": food_key, "food_key_dataset_version": dataset_version})()
+            "food_key": food_key, "food_key_dataset_version": dataset_version,
+            "pack_unit": "", "item_weights": ()})()
 
 
 # --------------------------------------------------------------------------- #

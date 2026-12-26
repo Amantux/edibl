@@ -16,6 +16,47 @@ from flask import current_app
 
 _LOGGER = logging.getLogger("edibl.barcode")
 
+CODE_MAX = 64            # the column
+
+
+class BadBarcode(ValueError):
+    """A barcode that cannot be one. The message is written for a person."""
+
+
+def clean(value) -> str:
+    """A barcode as it is stored and compared; "" for none. Every way in uses this."""
+    if value is None:
+        return ""
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str):
+        raise BadBarcode("The barcode has to be text.")
+    value = "".join(value.split())
+    if len(value) > CODE_MAX or not value.isprintable():
+        raise BadBarcode("That is not a barcode.")
+    return value
+
+
+def in_shop(code: str) -> bool:
+    """Whether a shop or a region gives this number out itself: another shop's scale can
+    print it on something else, so it says nothing later on. GS1 General Specifications,
+    release 26 (January 2026), tables 1-4 to 1-6: GS1 prefixes 02, 04, 20-29 and 0000000, U.P.C.
+    prefixes 2 and 4, GS1-8 prefixes 0 and 2. EAN-13 starting with 4 is not one."""
+    if not (code.isascii() and code.isdigit()):
+        return False
+    if len(code) == 8:
+        # A U.P.C.-E also has eight digits and starts with 0, but its check digit is that
+        # of the long number it stands for.
+        return code[0] == "2" or code[0] == "0" and _checks(code)
+    code = code.removeprefix("0") if len(code) == 14 else code.rjust(13, "0")
+    return len(code) == 13 and code.startswith(("02", "04", "2", "0000000"))
+
+
+def _checks(code: str) -> bool:
+    digits = [int(c) for c in reversed(code)]
+    return (sum(digits[::2]) + 3 * sum(digits[1::2])) % 10 == 0
+
+
 # Map Open Food Facts category tags → Edibl categories (best-effort, coarse).
 _OFF_CATEGORY_HINTS = {
     "dairy": "dairy", "milk": "dairy", "cheese": "dairy", "yogurt": "dairy",
@@ -148,6 +189,9 @@ def _from_off(code, fetch=None):
     return {"name": name, "brand": (p.get("brands") or "").split(",")[0].strip(),
             "category": _guess_category(p.get("categories_tags")),
             "barcode": code, "source": "openfoodfacts",
+            # The label's own text, "400 g". Half of a longer one could say something else.
+            "packSize": pack if isinstance(pack := p.get("quantity"), str)
+            and len(pack) <= 60 else "",
             "nutrition": _nutrition_from_off(p),
             "allergens": _allergens_from_off(p, code)}
 

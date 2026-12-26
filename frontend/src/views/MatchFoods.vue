@@ -126,7 +126,7 @@ watch(current, async (c) => {
         The food chosen before is no longer in the list. Choose another.</p>
 
       <!-- Keyed, so a search typed for one product never carries into the next. -->
-      <FoodPicker :key="current.product.id" :suggestions="current.suggestions" :strong="current.strong" :withheld="current.withheld" :matched-on="current.matchedOn" skippable
+      <FoodPicker :key="current.product.id" :product="current.product" :suggestions="current.suggestions" :strong="current.strong" :withheld="current.withheld" :matched-on="current.matchedOn" skippable
                   :disabled="locked" :offline="!online" :saving="saving" :add="q.add"
                   @choose="choose" @form="form = $event" @changed="q.foodChanged" />
 

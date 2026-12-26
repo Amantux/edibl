@@ -24,8 +24,13 @@ const refused = (e) => !!e?.status && e.status < 500
 
 /** After a lost reply: the product already has the food one of our attempts described
  *  (`yours`, the server compares). Send the form again only if it was corrected since. */
-export async function resume({ current, yours }, body) {
-  if (yours === 'earlier') await api.put(`/own-foods/${encodeURIComponent(current.foodKey)}`, body)
+export async function resume({ current, yours }, body, earlier = []) {
+  if (yours === 'earlier') {
+    // An item weight that was taken out of the form since has to be named to go.
+    const gone = earlier.flatMap((b) => b.items || []).filter((i) => !body.items?.some((n) => n.item === i.item))
+    await api.put(`/own-foods/${encodeURIComponent(current.foodKey)}`, gone.length
+      ? { ...body, items: [...gone.map((i) => ({ item: i.item, weight: null })), ...(body.items || [])] } : body)
+  }
   return { replacing: current, added: true }
 }
 const same = (a, b) => !!a && !!b
@@ -131,7 +136,7 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
       // Our own earlier tap did land; only its reply was lost. Carry on from there,
       // but let Undo go back to what the person started from.
       if (now && unsure?.item === item && unsure.wants.some((w) => w(now, e.data))) {
-        const undo = kind === 'add' && e.data.yours ? await resume(e.data, body)
+        const undo = kind === 'add' && e.data.yours ? await resume(e.data, body, unsure?.bodies)
           : wants(now, e.data) ? { replacing: now } : (await attempt(now)).undo
         return { undo: { ...undo, restore: item.state } }
       }

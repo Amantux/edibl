@@ -239,3 +239,96 @@ def test_0017_downgrade_clears_own_matches_and_keeps_the_rest(tmp_path):
     assert c.execute("SELECT count(*) FROM own_foods").fetchone() == (0,)
     _assert_one_measure_per_item(c, "own:2")
     c.close()
+
+
+# ---- 0019: where a looked-up weight was read ---- #
+
+def test_0019_adds_and_drops_the_sources_and_keeps_the_weights(tmp_path):
+    db = _seed_head(tmp_path)
+    c = sqlite3.connect(db)
+    c.execute("UPDATE products SET pack_unit='tin', pack_net=400, pack_found='{}'")
+    c.commit()
+    c.close()
+
+    def columns():
+        c = sqlite3.connect(db)
+        try:
+            return [name in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+                    for table, name in (("own_food_measures", "found"),
+                                        ("food_item_weights", "found"),
+                                        ("products", "pack_found"))]
+        finally:
+            c.close()
+    assert columns() == [True] * 3
+    for step, there in ((("downgrade", "0018_item_weights"), False), (("upgrade", "head"), True),
+                        # Repeated after a crash between the columns and the stamp.
+                        (("stamp", "0018_item_weights"), True), (("upgrade", "head"), True)):
+        r = _alembic(db, *step)
+        assert r.returncode == 0, f"{step} failed:\n{r.stderr[-800:]}"
+        assert columns() == [there] * 3
+    _assert_clean(db)
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT pack_net, pack_found FROM products").fetchall() == [(400, None)]
+    c.close()
+
+
+# ---- 0020: what a barcode brings back ---- #
+
+def test_0020_adds_and_drops_the_memory_and_keeps_the_products(tmp_path):
+    db = _seed_head(tmp_path)
+
+    def ask(sql):
+        c = sqlite3.connect(db)
+        try:
+            return c.execute(sql).fetchall()
+        finally:
+            c.commit()
+            c.close()
+    ask("UPDATE products SET barcode='500', food_key='usda:1', pack_unit='tin'")
+    before = ask("SELECT id, barcode, food_key, pack_unit FROM products")
+    there = "SELECT count(*) FROM sqlite_master WHERE name = 'remembered_barcodes'"
+    for step, tables in ((("downgrade", "0019_weight_sources"), 0), (("upgrade", "head"), 1),
+                         # Repeated after a crash between the table and the stamp.
+                         (("stamp", "0019_weight_sources"), 1), (("upgrade", "head"), 1)):
+        r = _alembic(db, *step)
+        assert r.returncode == 0, f"{step} failed:\n{r.stderr[-800:]}"
+        assert ask(there) == [(tables,)]
+    _assert_clean(db)
+    assert ask("SELECT id, barcode, food_key, pack_unit FROM products") == before
+    # The migrated table is the one the models describe.
+    from app.models import RememberedBarcode
+    made = {r[1]: (bool(r[3]) or bool(r[5]), r[5]) for r in ask("PRAGMA table_info(remembered_barcodes)")}
+    assert made == {c.name: (not c.nullable, i + 1 if c.primary_key else 0)
+                    for i, c in enumerate(RememberedBarcode.__table__.columns)}
+
+
+# ---- 0021: other names for a food ---- #
+
+def test_0021_adds_and_drops_the_names_and_keeps_the_products(tmp_path):
+    db = _seed_head(tmp_path)
+
+    def ask(sql):
+        c = sqlite3.connect(db)
+        try:
+            return c.execute(sql).fetchall()
+        finally:
+            c.commit()
+            c.close()
+    ask("UPDATE products SET food_key='usda:1'")
+    before = ask("SELECT id, name, food_key FROM products")
+    there = "SELECT count(*) FROM sqlite_master WHERE name = 'food_names'"
+    for step, tables in ((("downgrade", "0020_barcode_memory"), 0), (("upgrade", "head"), 1),
+                         (("stamp", "0020_barcode_memory"), 1), (("upgrade", "head"), 1)):
+        r = _alembic(db, *step)
+        assert r.returncode == 0, f"{step} failed:\n{r.stderr[-800:]}"
+        assert ask(there) == [(tables,)]
+    _assert_clean(db)
+    assert ask("SELECT id, name, food_key FROM products") == before
+    from app.models import FoodName
+    made = {r[1]: (bool(r[3]) or bool(r[5])) for r in ask("PRAGMA table_info(food_names)")}
+    assert made == {c.name: not c.nullable for c in FoodName.__table__.columns}
+    group = ask("SELECT id FROM groups LIMIT 1")[0][0]
+    one = f"INSERT INTO food_names VALUES ('%s', '{group}', 'usda:1', 'A', 'a')"
+    ask(one % 1)
+    with pytest.raises(sqlite3.IntegrityError):
+        ask(one % 2)

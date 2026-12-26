@@ -144,12 +144,12 @@ def chosen_before(gid, own) -> dict:
                 r.food_key, r.food_key_dataset_version) else None)
             food = name and {"foodKey": r.food_key, "name": name}
         if food and key[0]:
-            out[key] = food
+            out[key] = {**food, "before": r.name}
     return out
 
 
 def with_before(found: dict, before: dict, name, brand) -> dict:
-    """`found` with the food chosen before for such a product first, marked `before`."""
+    """`found` with the food chosen before for such a product first; `before` names it."""
     food = before.get(_alike(name, brand))
     if not food:
         return found
@@ -157,7 +157,7 @@ def with_before(found: dict, before: dict, name, brand) -> dict:
     rest = [f for f in listed if f["foodKey"] != food["foodKey"]]
     return {**found, "withheld": False, "matchedOn": found["matchedOn"] if rest else "",
             "strong": found["strong"] and listed[0]["foodKey"] == food["foodKey"],
-            "suggestions": [{**food, "before": True}, *rest][:food_reference.SUGGESTIONS_MAX]}
+            "suggestions": [food, *rest][:food_reference.SUGGESTIONS_MAX]}
 
 
 def _from_dataset(name, brand, concept, family, asked) -> dict:

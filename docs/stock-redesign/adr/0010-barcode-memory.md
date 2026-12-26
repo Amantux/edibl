@@ -27,10 +27,10 @@ size, another shop), which was never stored anywhere although the screen promise
   in its details, and stays marked until somebody answers there.
 - **An old pack weight is never used silently.** If the label gives another net weight (more than
   3% off) it is dropped, and the screen says what it was. If the label gives none, it is brought back
-  marked, with "Check it if the pack looks different".
+  marked, and the details ask "Same size pack?" until somebody taps "It fits" or changes it.
 - **A second barcode** leads to its product from then on. The pack weight was given for the first
-  one, so that is said once, unless the label gives the same weight. The product still has one pack
-  weight. Naming another product with that barcode moves it there.
+  one, so the message says so and the details ask whether it fits until somebody answers, unless the
+  label gives the same weight. The product still has one pack weight. Naming another product with that barcode moves it there.
 - **Another size with its own barcode and product** (same brand and name without the size) is offered
   the food chosen before, first in the list. It is a suggestion, never applied.
 

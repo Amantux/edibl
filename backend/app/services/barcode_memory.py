@@ -6,8 +6,9 @@ the barcode. Only answers a person gave are kept: which food it is, "none of the
 the pack weight. Item weights belong to the food and are never lost with a product. What a
 label says about allergens is NOT here and must not be: it has to be read again.
 
-On a live product, a row that still holds an answer means "remembered, and nobody has
-looked at it since"; `answered` empties it.
+On a live product, a row that still holds an answer means "nobody has looked at it since":
+it was remembered, or, for a pack weight on another barcode's row, it was given for the
+product's own barcode. `answered` empties it.
 """
 from fractions import Fraction
 
@@ -39,20 +40,22 @@ def _has_food(x) -> bool:
 
 def of(gid, code) -> RememberedBarcode | None:
     code = (code or "").strip()
-    return (db.session.query(RememberedBarcode).filter_by(group_id=gid, barcode=code).first()
-            if 0 < len(code) <= CODE_MAX else None)
+    return db.session.query(RememberedBarcode).filter_by(group_id=gid, barcode=code).first()
 
 
-def _row(gid, code) -> RememberedBarcode | None:
-    """The row for a barcode, made if needed. None for a code that is none, or when
-    another device makes the same row at this moment."""
-    row = of(gid, code)
+def _row(p, code) -> RememberedBarcode | None:
+    """The row for a barcode, made for this product if needed. None for a code that is
+    none, or when another device makes the same row at this moment. Made complete: on
+    SQLite the savepoint may commit it, and a scan could read it before the rest."""
+    row = of(p.group_id, code)
     code = (code or "").strip()
     if row is not None or not 0 < len(code) <= CODE_MAX:
         return row
     try:
         with db.session.begin_nested():
-            row = RememberedBarcode(group_id=gid, barcode=code, **FOOD, **PACK)
+            row = RememberedBarcode(
+                group_id=p.group_id, barcode=code, product_id=p.id, name=p.name,
+                brand=p.brand or "", **FOOD, **PACK)
             db.session.add(row)
             db.session.flush()
         return row
@@ -63,7 +66,7 @@ def _row(gid, code) -> RememberedBarcode | None:
 def keep(p) -> None:
     """Before a product is deleted: keep its answers. The latest wins, also when that is
     no answer. Not committed."""
-    _row(p.group_id, p.barcode)
+    _row(p, p.barcode)
     db.session.flush()
     for row in db.session.query(RememberedBarcode).filter(
             RememberedBarcode.group_id == p.group_id,
@@ -85,13 +88,16 @@ def recall(p, code, printed=None) -> dict | None:
     use was given for this product's other barcode)}."""
     own = (code or "").strip() == (p.barcode or "").strip()
     # A product's own barcode needs no row until the product is deleted.
-    row = of(p.group_id, code) if own else _row(p.group_id, code)
+    row = of(p.group_id, code)
+    known_code = row is not None
+    if not known_code and not own:
+        row = _row(p, code)
     if row is None:
         return None
     if row.product_id not in (None, p.id):          # said to be another product now
         _put(row, {**FOOD, **PACK})
     told = {"food": None, "noneFit": False, "pack": None, "packIs": None}
-    if row.product_id != p.id:
+    if row.product_id != p.id or not known_code:
         known = not own_foods.is_own(row.food_key) or own_foods.get(p.group_id, row.food_key)
         if _has_food(row) and known and not _has_food(p):
             _put(p, _take(row, FOOD))
@@ -110,6 +116,7 @@ def recall(p, code, printed=None) -> dict | None:
             _put(row, PACK)
         if not own and p.pack_unit and _another_size(p, printed) is not False:
             told["pack"], told["packIs"] = item_weights.pack_out(p), "otherBarcode"
+            _put(row, _take(p, PACK))       # asked in the details until it is answered
     _put(row, {"product_id": p.id, "name": p.name, "brand": p.brand or ""})
     db.session.flush()
     return told if any(told.values()) else None
@@ -155,9 +162,12 @@ def answered(product_id, what) -> None:
 
 
 def on(p) -> dict:
-    """Which of a product's answers came from memory and were not looked at since."""
+    """Which of a product's answers nobody has looked at since. `pack` is "remembered",
+    "otherBarcode" (given for another barcode than one in use) or ""."""
     rows = db.session.query(RememberedBarcode).filter_by(product_id=p.id).all()
-    return {"food": any(_has_food(r) for r in rows), "pack": any(r.pack_unit for r in rows)}
+    packs = {r.barcode == (p.barcode or "").strip() for r in rows if r.pack_unit}
+    return {"food": any(_has_food(r) for r in rows),
+            "pack": "otherBarcode" if False in packs else "remembered" if packs else ""}
 
 
 def product_for(gid, code) -> Product | None:

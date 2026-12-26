@@ -23,6 +23,15 @@ def _get(product_id):
     return p
 
 
+def _barcode_taken(data, but=None):
+    """A 409 that names the product here that already has the barcode in `data`, or None."""
+    code = data.get("barcode")
+    other = code and (db.session.query(Product).filter_by(
+        group_id=current_group().id, barcode=code).filter(Product.id != but).first())
+    return (jsonify({"error": f"“{other.name}” already has this barcode.",
+                     "product": {"id": other.id, "name": other.name}}), 409) if other else None
+
+
 def _apply(p, data):
     for k, attr in {"name": "name", "brand": "brand", "barcode": "barcode",
                     "notes": "notes"}.items():
@@ -189,6 +198,8 @@ def autocomplete():
 @login_required
 def create():
     data = request.get_json(force=True) or {}
+    if taken := _barcode_taken(data):
+        return taken
     p = Product(name=data.get("name", ""), group_id=current_group().id)
     _apply(p, data)
     db.session.add(p)
@@ -204,8 +215,11 @@ def create():
 @login_required
 def update(product_id):
     p = _get(product_id)
+    data = request.get_json(force=True) or {}
+    if taken := _barcode_taken(data, but=p.id):
+        return taken
     was_staple, code = p.staple, p.barcode
-    _apply(p, request.get_json(force=True) or {})
+    _apply(p, data)
     if p.barcode != code:
         barcode_memory.recall(p, p.barcode)
     db.session.commit()

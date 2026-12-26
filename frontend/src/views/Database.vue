@@ -129,7 +129,7 @@ onMounted(loadDbBackend)
     <p v-if="result" style="margin-top:10px" role="status">{{ result }}</p>
     <div v-if="skipped.length" class="skipped">
       <p><strong>{{ skipped.length === 1 ? 'One thing was' : `${skipped.length} things were` }} left out.</strong>
-        Everything else was imported. You can add {{ skipped.length === 1 ? 'it' : 'them' }} by hand.</p>
+        {{ skipped.length === 1 ? 'It' : 'They' }} could not be read from the file, so check and add {{ skipped.length === 1 ? 'it' : 'them' }} by hand.</p>
       <ul>
         <li v-for="(s, n) in skipped.slice(0, 50)" :key="n"><strong>{{ KINDS[s.kind] || 'Entry' }}{{ s.name ? ` “${s.name}”` : '' }}:</strong> {{ s.reason }}</li>
       </ul>

@@ -33,12 +33,17 @@ def enabled() -> bool:
     return bool(_search_key())
 
 
+def fetch_results(query, *, key, max_results=3, timeout=_TIMEOUT):
+    """The search itself; raises on failure, so a caller can say it failed."""
+    r = httpx.post(_SEARCH_URL, headers={"Authorization": f"Bearer {key}"},
+                   json={"query": query, "max_results": max_results}, timeout=timeout)
+    r.raise_for_status()
+    return (r.json() or {}).get("results") or []
+
+
 def web_search(query, *, key, max_results=3):
     try:
-        r = httpx.post(_SEARCH_URL, headers={"Authorization": f"Bearer {key}"},
-                       json={"query": query, "max_results": max_results}, timeout=_TIMEOUT)
-        r.raise_for_status()
-        return (r.json() or {}).get("results") or []
+        return fetch_results(query, key=key, max_results=max_results)
     except Exception as exc:  # noqa: BLE001
         _LOGGER.info("web_search failed: %s", exc)
         return []

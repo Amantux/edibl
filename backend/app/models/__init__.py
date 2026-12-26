@@ -325,6 +325,9 @@ class Product(IDMixin, TimestampMixin, db.Model):
     pack_net: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
     pack_drained: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
     pack_weight_unit: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    # {"net"|"drained": {title, url, quote, caution}} for a weight accepted from a lookup, which
+    # is an estimate. One each, because they can come from different pages.
+    pack_found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # What one clove or slice of its food weighs, in this household only.
     item_weights = relationship(
         "FoodItemWeight", viewonly=True, order_by="FoodItemWeight.item",
@@ -372,9 +375,11 @@ class OwnFoodMeasure(IDMixin, db.Model):
     unit: Mapped[str] = mapped_column(String(16))
     weight: Mapped[Decimal] = mapped_column(Numeric(10, 3))
     weight_unit: Mapped[str] = mapped_column(String(16))
-    # "person" typed it; "similar" copied it from the dataset food in `source_ref`.
+    # "person" typed it; "similar" copied it from the dataset food in `source_ref`;
+    # "found" was accepted from a lookup, and `found` says where it was read.
     source: Mapped[str] = mapped_column(String(16))
     source_ref: Mapped[str] = mapped_column(String(128), default="", server_default="")
+    found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
 
 class FoodItemWeight(IDMixin, db.Model):
@@ -392,8 +397,10 @@ class FoodItemWeight(IDMixin, db.Model):
     item_key: Mapped[str] = mapped_column(String(40))
     weight: Mapped[Decimal] = mapped_column(Numeric(10, 3))
     weight_unit: Mapped[str] = mapped_column(String(16))
-    # "person" gave it; "listed" is FoodCore's usual weight, accepted: an estimate.
+    # "person" gave it. Two estimates: "listed" is FoodCore's usual weight, accepted;
+    # "found" was accepted from a lookup, and `found` is {title, url, quote, caution}.
     source: Mapped[str] = mapped_column(String(16))
+    found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
 
 # --------------------------------------------------------------------------- #

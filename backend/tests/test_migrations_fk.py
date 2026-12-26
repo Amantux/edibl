@@ -239,3 +239,34 @@ def test_0017_downgrade_clears_own_matches_and_keeps_the_rest(tmp_path):
     assert c.execute("SELECT count(*) FROM own_foods").fetchone() == (0,)
     _assert_one_measure_per_item(c, "own:2")
     c.close()
+
+
+# ---- 0019: where a looked-up weight was read ---- #
+
+def test_0019_adds_and_drops_the_sources_and_keeps_the_weights(tmp_path):
+    db = _seed_head(tmp_path)
+    c = sqlite3.connect(db)
+    c.execute("UPDATE products SET pack_unit='tin', pack_net=400, pack_found='{}'")
+    c.commit()
+    c.close()
+
+    def columns():
+        c = sqlite3.connect(db)
+        try:
+            return [name in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+                    for table, name in (("own_food_measures", "found"),
+                                        ("food_item_weights", "found"),
+                                        ("products", "pack_found"))]
+        finally:
+            c.close()
+    assert columns() == [True] * 3
+    for step, there in ((("downgrade", "0018_item_weights"), False), (("upgrade", "head"), True),
+                        # Repeated after a crash between the columns and the stamp.
+                        (("stamp", "0018_item_weights"), True), (("upgrade", "head"), True)):
+        r = _alembic(db, *step)
+        assert r.returncode == 0, f"{step} failed:\n{r.stderr[-800:]}"
+        assert columns() == [there] * 3
+    _assert_clean(db)
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT pack_net, pack_found FROM products").fetchall() == [(400, None)]
+    c.close()

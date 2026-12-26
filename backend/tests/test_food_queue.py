@@ -235,6 +235,8 @@ CLAIMS = [
     ("Vegan Mature Cheddar 200g", "", ""), ("Plant-Based Burger", "", ""),
     ("Soya Mince", "", ""), ("Seitan Steak", "", ""), ("Tofu Bacon", "", ""),
     ("No Chicken Nuggets", "", ""), ("Meat Free Sausages", "", "meatless"),
+    ("Vegetarian Sausages", "", "meatless"), ("Meat-Free Chicken", "", "meatless"),
+    ("Vegetarian Sausage Rolls", "", ""),
     ("Dairy Free Cheese", "", ""), ("Dairyfree Milk", "", ""), ("DF Cheese", "", ""),
     ("D.F. Cheese", "", ""), ("Lactose Free Milk", "", ""), ("Lactofree Milk", "", ""),
     ("Lacto Milk", "", ""),
@@ -271,8 +273,6 @@ def test_a_suggestion_never_contradicts_the_name(name, brand, says):
 
 
 @pytest.mark.parametrize("name, first", [
-    ("Whole Nut Milk Chocolate", "Candies, milk chocolate, with almonds"),
-    ("Fruit and Nut Milk Chocolate", "Candies, milk chocolate, with almonds"),
     ("Vegetarian Cheddar", "Cheese, cheddar"),
 ])
 def test_a_word_that_only_looks_like_a_claim_keeps_its_suggestions(name, first):
@@ -280,12 +280,20 @@ def test_a_word_that_only_looks_like_a_claim_keeps_its_suggestions(name, first):
     assert got["suggestions"][0]["name"].startswith(first), got
 
 
+@pytest.mark.parametrize("name", ["Whole Nut Milk Chocolate", "Fruit and Nut Milk Chocolate"])
+def test_chocolate_with_nuts_is_not_a_plant_milk_nor_plain_chocolate(name):
+    """foodcore 0.3.1 keeps the almond chocolate for a name that says almond, and
+    chocolate without nuts would contradict the name, so nothing is left."""
+    assert food_queue.asked_about(name, "", "", "").claims == frozenset()
+    got = food_queue.suggestions_for(name, "", "", "")
+    assert (got["suggestions"], got["withheld"]) == ([], True)
+
+
 @pytest.mark.parametrize("name, on", [
-    ("Zorblax Milk", "Milk"), ("Semi Skimmed Milk 2L", "Milk"),
+    ("Zorblax Milk", "Milk"),
     ("Single Cream", "Cream"), ("Double Cream", "Cream"), ("Greek Style Yogurt", "Yogurt"),
     ("Essential Milk", "Milk"), ("Irish Butter", "Butter"), ("Welsh Butter", "Butter"),
-    ("Chicken Breast Fillets", "Chicken Breast"), ("Minced Beef", "Beef"),
-    ("Salmon Fillets", "Salmon"), ("Fish Fingers", "Fish"),
+    ("Chicken Breast Fillets", "Chicken Breast"), ("Fish Fingers", "Fish"),
     ("Cheddar Cheese Slices", "Cheddar Cheese"),
 ])
 def test_an_unknown_word_is_admitted_and_the_match_is_not_called_clear(name, on):
@@ -308,6 +316,27 @@ def test_a_harmless_word_is_dropped_in_silence(name):
 def test_an_ordinary_brand_or_spelling_is_dropped_in_silence(name, brand, first):
     got = food_queue.suggestions_for(name, brand, "", "")
     assert got["suggestions"][0]["name"].startswith(first) and got["matchedOn"] == ""
+
+
+@pytest.mark.parametrize("name, first", [
+    ("Minced Beef", "Beef, ground"), ("Minced Beef 500g", "Beef, ground"),
+    ("Semi Skimmed Milk 2L", "Milk, reduced fat, fluid, 2%"),
+    ("Salmon Fillets", "Fish, salmon"), ("Bacon", "Pork, cured, bacon"),
+    ("Bread", "Bread, white"), ("Brown Bread", "Bread, whole-wheat"),
+    ("Free Range Eggs 12", "Egg, whole, raw"), ("Eggs 6", "Egg, whole, raw"),
+    ("Bananas 5", "Bananas, raw"),
+])
+def test_everyday_british_names_find_the_everyday_food_first(name, first):
+    got = food_queue.suggestions_for(name, "", "", "")
+    assert got["suggestions"][0]["name"].startswith(first) and got["matchedOn"] == "", got
+
+
+def test_only_a_count_after_a_plural_is_dropped():
+    """A number that belongs to the name decides which food it is."""
+    for name in ("Omega 3", "Sugars 0", "Eggs 100", "Egg 12 Style", "Type 55"):
+        assert food_queue._PACK_SIZE.sub(" ", name) == name
+    names = [f["name"] for f in food_queue.suggestions_for("Omega 3", "", "", "")["suggestions"]]
+    assert names and all("omega-3" in n.lower() for n in names)
 
 
 def test_an_unknown_word_beside_a_clear_family_is_not_a_clear_match():

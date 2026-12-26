@@ -147,6 +147,14 @@ container never serves a request. A branch must be bootable on its own.
   word is unknown: the food is still suggested, never as a clear match, and the screen says which
   words it was matched on. A gap in a word list therefore costs a suggestion or shows that note.
   It is wrong only if a word is wrongly listed as harmless.
+  *Update, foodcore 0.3.1:* foodcore now reads "X free" itself, but only in the text it is
+  given. The queue also looks up parts of a name, so "Dairy Free Milk" still reaches it as
+  "Milk" and the rules here are still needed.
+- **An upgrade never moves a stored food.** A test holds every key's name and its grams per cup
+  and tablespoon to what foodcore 0.3.0 answered. Names may change meaning: since 0.3.1
+  "cornflour" is no longer one clear answer (cornstarch in Britain, a milled grain elsewhere),
+  so it is offered with cornstarch first. A product already matched keeps cornstarch. One that
+  nobody matched never converted between a cup and grams, and still does not.
 - **"Could not look" is never "no such food".** If the dataset is missing or cannot be read, the
   screens say matching is unavailable instead of reporting good matches as gone.
 - **Cost of the queue** (`GET /products/food-queue`): one SQL query for the household, one

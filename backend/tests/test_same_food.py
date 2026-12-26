@@ -603,3 +603,8 @@ def test_two_questions_that_need_no_person(need, name, brand, same):
 @pytest.mark.parametrize("brand", ["Field Roast", "Vegeset", "Vege-Set", "Simply Delish", "Trex"])
 def test_a_yes_to_these_makers_takes_a_second_one(brand):
     assert same_food.maker("Jelly", brand) and not same_food.maker("Vegan Jelly", brand)
+
+
+def test_a_yes_to_butter_by_flora_takes_a_second_one_and_to_its_oil_does_not():
+    assert same_food.maker("Butter", "Flora") and same_food.maker("Flora Butter", "")
+    assert not same_food.maker("Sunflower Oil", "Flora")

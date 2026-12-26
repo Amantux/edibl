@@ -127,7 +127,7 @@ there), `empty` (looked, found nothing), `skipped` or `failed`. `message` can be
 | skipped | `not_asked`, `no_barcode`, `barcode_lookup_off`, `reference_unavailable`, `no_name`, `no_provider`, `search_unsupported`, `photo_unsupported`, `budget_reached` |
 | empty | `not_found`, `no_standard_food`, `no_results` |
 | partial | `search_incomplete` |
-| failed | `key_refused`, `search_key_refused`, `server_not_allowed`, `request_refused`, `provider_busy`, `provider_error`, `unreachable`, `timeout`, `unreadable_answer` |
+| failed | `key_refused`, `search_key_refused`, `server_not_allowed`, `model_not_found`, `request_refused`, `provider_busy`, `provider_error`, `unreachable`, `timeout`, `unreadable_answer` |
 
 ## Which search is used
 

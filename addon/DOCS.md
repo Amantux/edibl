@@ -28,7 +28,7 @@ Data is stored in the add-on's persistent `/data` (survives updates).
 | `llm_base_url` | e.g. `http://homeassistant.local:11434` for the HA **Ollama** add-on. Belongs to `llm_provider`: a different provider chosen in the UI uses its own default URL. |
 | `llm_allow_insecure_lan` | **Off by default.** Owner opt-in to accept a plain-HTTP `llm_base_url` on loopback, the private LAN (10/8, 172.16/12, 192.168/16, fc00::/7) and the 100.64/10 CGNAT space Tailscale uses — e.g. a local Ollama without a certificate. Prompts and API keys then travel unencrypted; link-local/cloud-metadata (169.254.x.x) stays blocked. |
 | `llm_api_key` | Only for `openai` / `anthropic`. Sent only to `llm_base_url` (or the default of `llm_provider` when that is blank); a provider or base URL chosen in the UI needs its own key, entered next to it. |
-| `llm_model` | `llama3.1`, `gpt-4o-mini`, `claude-opus-4-8`, … |
+| `llm_model` | `llama3.1`, `gpt-6-luna`, `claude-opus-4-8`, … |
 | `llm_agent_id` | Only for `homeassistant`: which HA conversation agent to use (e.g. `conversation.ollama`). Blank = HA's default. |
 | `barcode_lookup` | Identify an unknown scanned product barcode (1D UPC/EAN) online — Open Food Facts → product DB → Ollama web-search — to prefill a new item. 2D QR codes aren't treated as product barcodes. Blank/off = no online lookup. |
 | `barcode_db_key` | **Optional.** API key for the product-barcode DB. The default lookup endpoint is keyless — set this only if you've pointed the lookup at a keyed provider. |
@@ -146,7 +146,15 @@ llm_model:    llama3.1
 ```
 
 **OpenAI-compatible** — `llm_provider: openai`, set `llm_api_key`, `llm_model`
-(`gpt-4o-mini`), and `llm_base_url` if you use a compatible gateway.
+(blank = `gpt-6-luna`), and `llm_base_url` if you use a compatible gateway (then set the
+model name it knows; blank = `gpt-4o-mini`). OpenAI shuts down
+`gpt-4o-mini`, `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` on 14 January 2027.
+
+**Does your own gateway pass requests on to OpenAI?** Edibl cannot see that, so it shows no
+warning. A blank model or a saved `gpt-4o-mini` stops working there on 14 January 2027 too.
+Before that date, set the model to one that your gateway offers. If you choose `gpt-6-luna`,
+chat may be refused unless the gateway adds `reasoning_effort: none`, because chat uses
+tools. That last point comes from OpenAI's documentation; we have not tried it.
 
 **Anthropic** — `llm_provider: anthropic`, set `llm_api_key`, `llm_model`
 (`claude-opus-4-8`).

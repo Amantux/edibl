@@ -434,10 +434,15 @@ def test_two_simultaneous_first_registrations_one_adopts(boot, monkeypatch, tmp_
 
 def test_registration_disabled_leaves_the_household_unclaimed(boot):
     app = boot(ALLOW_REGISTRATION=False)
-    assert _register(app, "op@x.test").status_code == 403
-    assert _code(app) is None
+    assert _code(app) is None                    # no use printing one
     assert _code_required(app) == {"setupCodeRequired": False}
-    assert _is_instance_admin(_join(boot(), "op@x.test"))   # turned on later
+
+    on = boot()                                  # turned on later
+    off = boot(ALLOW_REGISTRATION=False)         # and off again: a code exists
+    assert _code(off)
+    r = _register(off, "op@x.test")
+    assert (r.status_code, r.get_json()["error"]) == (403, "registration disabled")
+    assert _is_instance_admin(_join(on, "op@x.test"))
 
 
 @pytest.mark.parametrize("used_before", [False, True])

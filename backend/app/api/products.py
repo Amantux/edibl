@@ -9,7 +9,8 @@ from ..models import (Product, StockLot, FoodConcept, ITEM_TYPES, CATEGORIES, UN
 from ..auth import login_required, owner_required, current_group
 from ..schemas.serializers import product_out, concept_out
 from ..services import food_identity as food_identity_writes
-from ..services import own_foods
+from ..services import allergens, barcode_memory, own_foods
+from ..services.barcode import BadBarcode, clean
 from ..services.estimation import product_insights
 from ..services.stock_loading import product_load_opts
 
@@ -21,6 +22,23 @@ def _get(product_id):
     if not p or p.group_id != current_group().id:
         abort(404)
     return p
+
+
+@bp.app_errorhandler(BadBarcode)
+def _bad_barcode(e):
+    return jsonify({"error": str(e)}), 400
+
+
+def _barcode_taken(data, but=None):
+    """A 409 that names the product here that already has the barcode in `data`, or None.
+    Leaves the barcode in `data` as it is stored."""
+    if data.get("barcode") is not None:
+        data["barcode"] = clean(data["barcode"])
+    code = data.get("barcode")
+    other = code and (db.session.query(Product).filter_by(
+        group_id=current_group().id, barcode=code).filter(Product.id != but).first())
+    return (jsonify({"error": f"“{other.name}” already has this barcode.",
+                     "product": {"id": other.id, "name": other.name}}), 409) if other else None
 
 
 def _apply(p, data):
@@ -146,16 +164,35 @@ def insights(product_id):
 def by_barcode(code):
     """Resolve a scanned barcode. Known products return locally; unknown codes
     optionally fall back to the public Open Food Facts database (EDIBL_BARCODE_LOOKUP)
-    so a scan can pre-fill name/brand/category for a new item."""
+    so a scan can pre-fill name/brand/category for a new item.
+
+    Another barcode of a known product is another pack, so its own label is looked up:
+    `allergens` and `nutrition` are that label's, or null for "not read", never those of
+    the first pack. `label` is what to send along when this pack is added."""
+    code = clean(code)
     p = (db.session.query(Product)
          .filter_by(group_id=current_group().id, barcode=code).first())
     if p:
         return jsonify({"found": True, "product": product_out(p)})
     from ..services.barcode import lookup_barcode
+    if p := barcode_memory.product_for(current_group().id, code):
+        hit = lookup_barcode(code) or {}
+        label = {k: hit.get(k) for k in ("packSize", "allergens", "nutrition")}
+        return jsonify({"found": True, "otherBarcode": True, "label": label, "product": {
+            **product_out(p), "nutrition": label["nutrition"] or None,
+            "allergens": allergens.label_out(label["allergens"])
+            or allergens.pack_out(p, code)}})
+    out = {"found": False, "barcode": code}
     hit = lookup_barcode(code)
+    kept = barcode_memory.waiting(current_group().id, code)
+    if kept:
+        # Looked up all the same: the label is read again, never remembered.
+        row, out["remembered"] = kept
+        hit = hit or {"name": row.name, "brand": row.brand, "barcode": code,
+                      "source": "remembered"}
     if hit:
-        return jsonify({"found": False, "barcode": code, "suggestion": hit})
-    return jsonify({"found": False, "barcode": code})
+        out["suggestion"] = hit
+    return jsonify(out)
 
 
 @bp.get("/products/autocomplete")
@@ -181,9 +218,13 @@ def autocomplete():
 @login_required
 def create():
     data = request.get_json(force=True) or {}
+    if taken := _barcode_taken(data):
+        return taken
     p = Product(name=data.get("name", ""), group_id=current_group().id)
     _apply(p, data)
     db.session.add(p)
+    db.session.flush()
+    barcode_memory.recall(p, p.barcode)
     db.session.commit()
     from ..services.core_items import safe_sync
     safe_sync(p.group_id, product_id=p.id)  # marking staple should list it if already low
@@ -194,8 +235,16 @@ def create():
 @login_required
 def update(product_id):
     p = _get(product_id)
-    was_staple = p.staple
-    _apply(p, request.get_json(force=True) or {})
+    data = request.get_json(force=True) or {}
+    if taken := _barcode_taken(data, but=p.id):
+        return taken
+    was_staple, code = p.staple, p.barcode
+    _apply(p, data)
+    if p.barcode != code:
+        if code:
+            p.nutrition = None          # of the other pack; read again, like its allergens
+        p.allergen_source = ""
+        barcode_memory.recall(p, p.barcode)
     db.session.commit()
     from ..services.core_items import retract_auto, safe_sync
     if was_staple and not p.staple:
@@ -209,7 +258,9 @@ def update(product_id):
 @bp.delete("/products/<product_id>")
 @login_required
 def delete(product_id):
-    db.session.delete(_get(product_id))
+    p = _get(product_id)
+    barcode_memory.keep(p)
+    db.session.delete(p)
     db.session.commit()
     return "", 204
 
@@ -229,6 +280,38 @@ def delete(product_id):
 # free text that is often a brand line ("Tesco Finest Clear Honey"), and it
 # would be stored on thousands of products at once where no one would ever see
 # it. Resolution happens here, one product at a time, with a human present.
+#
+# A remembered barcode (services.barcode_memory) is not such a match: it puts back what a
+# person here already answered about that very barcode, and says so.
+
+
+@bp.put("/products/<product_id>/pack-weight")
+@login_required
+def set_pack_weight(product_id):
+    """What one pack of this product weighs. Body: {unit, net?, drained?, weightUnit,
+    found?}; without a weight it is cleared."""
+    from ..services import item_weights
+    p = _get(product_id)
+    try:
+        columns = item_weights.clean_pack(_body(), p)
+    except own_foods.Invalid as e:
+        return jsonify({"error": str(e)}), 400
+    for column, value in columns.items():
+        setattr(p, column, value)
+    barcode_memory.answered(p.id, barcode_memory.PACK)
+    db.session.commit()
+    return jsonify({"packWeight": item_weights.pack_out(p)})
+
+
+@bp.post("/products/<product_id>/pack-weight/confirm")
+@login_required
+def confirm_pack_weight(product_id):
+    """A person looked at a remembered pack weight and it fits, so stop asking."""
+    from ..services import item_weights
+    p = _get(product_id)
+    barcode_memory.answered(p.id, barcode_memory.PACK)
+    db.session.commit()
+    return jsonify({"packWeight": item_weights.pack_out(p)})
 
 
 @bp.get("/products/<product_id>/food-identity")
@@ -252,7 +335,7 @@ def food_identity(product_id):
     says a person answered "none of these". `?suggest=1` adds the foods the picker
     offers first.
     """
-    from ..services import food_queue, food_reference
+    from ..services import food_queue, food_reference, item_weights
     p = _get(product_id)
     stored_version = p.food_key_dataset_version or ""
     out = {
@@ -264,6 +347,10 @@ def food_identity(product_id):
         "dismissed": p.food_match_dismissed_at is not None,
         # Sent back as `expected` with an answer; see services.food_identity.
         "state": food_identity_writes.state(p),
+        "packWeight": item_weights.pack_out(p),
+        # Put back from an earlier answer about this barcode, and not looked at since.
+        "remembered": barcode_memory.on(p),
+        "barcode": p.barcode or "",
     }
     suggest = bool(request.args.get("suggest"))
     if suggest:
@@ -280,10 +367,17 @@ def food_identity(product_id):
         read = {} if own_foods.is_own(p.food_key) else {
             "food": food_reference.identity_for_key(p.food_key),
             "status": food_reference.identity_status(p.food_key, stored_version)}
+        if read.get("food"):
+            read["food"] = {**read["food"],
+                            "items": [item_weights.out(r) for r in p.item_weights],
+                            "listedItems": item_weights.listed(p.food_key)}
         if suggest:
             read.update(food_queue.suggestions_for(
                 p.name, p.brand, p.concept.canonical_name if p.concept else "",
                 p.family, own))
+            if not p.food_key:
+                read = food_queue.with_before(
+                    read, food_queue.chosen_before(p.group_id, own), p.name, p.brand)
         out.update(read)
     except food_reference.ReferenceUnavailable:
         out["available"] = False

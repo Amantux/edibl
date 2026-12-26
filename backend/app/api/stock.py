@@ -13,7 +13,7 @@ from ..auth import login_required, current_group, current_user
 from ..schemas.serializers import stock_out, expiry_status, to_money
 from ..services.estimation import estimate_expiry, product_insights
 from ..services.settings import get_currency
-from ..services import inventory
+from ..services import inventory, item_weights
 from ..services.stock_loading import stock_load_opts
 from ..services.units import canonical_unit
 
@@ -70,19 +70,23 @@ def _valid_location(gid, location_id):
 
 def _resolve_product(data):
     """Use productId, else find/create by name (+ category)."""
+    from ..services.allergens import apply_to_product as _apply_allergens
+    from ..services.barcode import clean
     gid = current_group().id
+    barcode = clean(data.get("barcode"))
     pid = data.get("productId")
     if pid:
         p = db.session.get(Product, pid)
         if p and p.group_id == gid:
+            _apply_allergens(p, data.get("allergens"), barcode)
             return p
-    barcode = (data.get("barcode") or "").strip()
     # A scanned barcode is the strongest identity: reuse the product that already
     # carries it, so a re-scan never creates a duplicate (even if its name differs
     # from what the online lookup returned this time).
     if barcode:
         p = db.session.query(Product).filter_by(group_id=gid, barcode=barcode).first()
         if p:
+            _apply_allergens(p, data.get("allergens"))
             return p
     name = (data.get("productName") or data.get("name") or "").strip()
     if not name:
@@ -112,7 +116,6 @@ def _resolve_product(data):
         # Applied through the service, never assigned raw: it compacts the block
         # and refuses one with no ruleset version, so a product is either screened
         # against a known ruleset or left NULL (= never screened).
-        from ..services.allergens import apply_to_product as _apply_allergens
         _apply_allergens(p, data.get("allergens"))
         db.session.add(p)
     else:
@@ -125,13 +128,14 @@ def _resolve_product(data):
         if brand and not p.brand:
             p.brand = brand
         nutrition = data.get("nutrition")
-        if isinstance(nutrition, dict) and not p.nutrition:
+        # Of this pack, so only when it is the product's own barcode.
+        if isinstance(nutrition, dict) and not p.nutrition and barcode in ("", p.barcode):
             p.nutrition = nutrition
         # Same back-fill for the label's allergens. `apply_to_product` keeps an
         # existing screening by default, so a re-scan can only ever fill a gap —
-        # it never silently replaces a verdict the household may have acted on.
-        from ..services.allergens import apply_to_product as _apply_allergens
-        _apply_allergens(p, data.get("allergens"))
+        # it never silently replaces a verdict the household may have acted on. The label
+        # of another barcode is another pack's, and is kept beside the product's own.
+        _apply_allergens(p, data.get("allergens"), barcode)
     # Flush under a SAVEPOINT: a concurrent add of the same (group, barcode) can trip
     # the partial unique index (uq_products_group_barcode). On that race, reuse the
     # product that won the barcode rather than surfacing a 500.
@@ -148,6 +152,10 @@ def _resolve_product(data):
             if winner is not None:
                 return winner
         raise
+    if barcode:
+        from ..services import barcode_memory
+        # For the reply only, so not a column.
+        p.recalled = barcode_memory.recall(p, barcode, data.get("packSize"))
     return p
 
 
@@ -359,13 +367,16 @@ def create():
     if not product:
         return jsonify({"error": "productId or productName required"}), 422
     if not _valid_location(gid, data.get("locationId")):
+        db.session.rollback()           # nothing of a refused add stays
         return jsonify({"error": "unknown location"}), 422
     lot = _build_lot(data, product, gid)
     res = inventory.add_lot(
         lot, actor_user_id=current_user().id, source_app=data.get("sourceApp", "web"),
         provenance=data.get("provenance") or "manual", confidence=data.get("confidence"),
         idempotency_key=data.get("idempotencyKey"))
-    return jsonify({**stock_out(res.lot), "eventId": res.event.id if res.event else None}), 201
+    return jsonify({**stock_out(res.lot), "eventId": res.event.id if res.event else None,
+                    # What this barcode brought back, to be said to the person.
+                    "remembered": getattr(product, "recalled", None)}), 201
 
 
 # Registered before /stock/<lot_id> for readability; Werkzeug prefers the static
@@ -690,7 +701,10 @@ def consume_by_product():
     the milk in the Garage"); it never spills outside the scope — an amount larger
     than what's there consumes what it can and reports the rest as `shortfall`.
 
-    Returns each lot's resulting event so every draw is independently reversible."""
+    `consumed` and `shortfall` are in the unit asked for, or without one in the lots' own.
+    `draws` has what each lot gave, in that lot's unit, with its resulting event, so every
+    draw is independently reversible. `notKnown` says why some stock could not be used for
+    this unit (nobody said what one clove weighs) and where to put that right, or is null."""
     from ..services.inventory import selection
     gid = current_group().id
     data = request.get_json(force=True) or {}
@@ -773,6 +787,9 @@ def consume_by_product():
     # unchanged. `policy` MUST stay keyword — demand_unit sits before it now.
     picks, shortfall = selection.plan_consumption(
         lots, qty, demand_unit=data.get("unit"), policy=policy)
+    # Asked before anything is taken: a lot that is used up says nothing any more.
+    unknown = (item_weights.not_known(product, str(data["unit"]), lots)
+               if data.get("unit") and shortfall else None)
     results = []
     for p in picks:
         res = inventory.consume_lot(
@@ -780,7 +797,10 @@ def consume_by_product():
             actor_user_id=current_user().id, source_app=data.get("sourceApp", "web"))
         results.append({"lot": stock_out(res.lot), "amount": p.take,
                         "estimated": p.estimated, "eventId": res.event.id if res.event else None})
-    return jsonify({"consumed": round(sum(p.take for p in picks), 4),
+    # Not the sum of the takes: grams and kilos do not add up.
+    unit = str(data.get("unit") or "").strip()
+    return jsonify({"consumed": round(max(qty - shortfall, 0.0), 4), "unit": unit or None,
+                    "notKnown": unknown,
                     "estimated": any(p.estimated for p in picks),
                     "shortfall": shortfall, "policy": policy, "draws": results})
 
@@ -979,6 +999,7 @@ def _bulk_create(shared, items, gid, batch_key=None):
     Each lot is routed through ``inventory.add_lot`` so it is logged as an event +
     acquisition (same as a single add) and is idempotent: when ``batch_key`` is
     given, a re-submitted batch (same key) replays instead of duplicating."""
+    from ..services.barcode import clean
     location_id = shared.get("locationId") or None
     if not _valid_location(gid, location_id):
         return None, (jsonify({"error": "unknown location"}), 422)
@@ -992,13 +1013,17 @@ def _bulk_create(shared, items, gid, batch_key=None):
         eff_loc = it.get("locationId") or location_id
         if not _valid_location(gid, eff_loc):
             return None, (jsonify({"error": "unknown location"}), 422)
-        prepared.append((it, name, eff_loc))
-    created = []
+        # So is every barcode, for the same reason.
+        prepared.append(({**it, "barcode": clean(it.get("barcode"))}, name, eff_loc))
+    created, remembered = [], []
     currency = get_currency(gid)  # hoist: one settings read per batch, not per item
     for i, (it, name, eff_loc) in enumerate(prepared):
         category = it.get("category") or shared.get("category") or "other"
-        product = _resolve_product({"productName": name, "category": category,
-                                    "barcode": it.get("barcode"), "brand": it.get("brand")})
+        product = _resolve_product({
+            "productName": name, "category": category,
+            **{k: it.get(k) for k in ("barcode", "brand", "packSize", "allergens", "nutrition")}})
+        if told := vars(product).pop("recalled", None):     # once, not for its next lot too
+            remembered.append({"name": product.name, **told})
         merged = {
             "productName": name,
             "quantity": it.get("quantity", 1),
@@ -1020,7 +1045,7 @@ def _bulk_create(shared, items, gid, batch_key=None):
             provenance=merged.get("source") or "bulk", confidence=it.get("confidence"),
             idempotency_key=(f"{batch_key}:{i}" if batch_key else None))
         created.append(res.lot)
-    return created, None
+    return (created, remembered), None
 
 
 @bp.post("/stock/extract")
@@ -1226,7 +1251,8 @@ def bulk_add():
                                 batch_key=data.get("idempotencyKey"))
     if err:
         return err
-    return jsonify({"created": len(created),
+    created, remembered = created
+    return jsonify({"created": len(created), "remembered": remembered,
                     "items": [stock_out(s) for s in created]}), 201
 
 
@@ -1266,5 +1292,6 @@ def butcher_session():
     created, err = _bulk_create(shared, items, gid, batch_key=session_id)
     if err:
         return err
+    created, _ = created
     return jsonify({"session": session_id, "created": len(created),
                     "items": [stock_out(s) for s in created]}), 201

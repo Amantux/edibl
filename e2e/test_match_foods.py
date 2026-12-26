@@ -163,7 +163,7 @@ def test_adding_a_food_from_a_search_then_finding_editing_and_deleting_it(
     form = phone.get_by_role("form", name="Add a food")
     assert form.get_by_label("Name").input_value() == "zzgochujang"
     form.get_by_label("Description (optional)").fill("Fermented chilli paste")
-    form.get_by_role("button", name="Add a weight").click()
+    form.get_by_role("button", name="Weigh a cup or spoonful").click()
     weight = form.get_by_role("textbox", name="weighs")
 
     def pressed(group):
@@ -231,6 +231,93 @@ def test_your_own_food_is_offered_with_a_warning_where_it_may_not_fit(app_url, p
     assert "secondary" in form.get_by_role("button", name="Use Zzdrink").get_attribute("class")
 
 
+def _sheet(phone, app_url, name):
+    phone.goto(f"{app_url}/#/stock")
+    phone.reload()                    # the address may be the same, with a sheet still open
+    phone.get_by_placeholder("Search stock", exact=False).fill(name)
+    phone.locator("tr.grp").first.click()
+    phone.locator("tr.lot", has_text=name).get_by_role("button", name="⋯").click()
+    return phone.get_by_role("dialog", name="Item actions")
+
+
+def test_what_one_clove_and_one_tin_weigh(app_url, phone, only):
+    def stock(name, quantity, unit, food):
+        pid = _api(app_url, "POST", "/stock", {
+            "name": name, "quantity": quantity, "unit": unit})["product"]["id"]
+        _api(app_url, "PUT", f"/products/{pid}/food-identity", {"foodKey": food})
+        return pid
+    garlic = stock("Zz garlic", 100, "g", "usda:169230")
+    tin = stock("Zz chickpeas", 2, "tin", "usda:173800")
+
+    sheet = _sheet(phone, app_url, "Zz garlic")
+    sheet.get_by_role("button", name="Add item weight").click()
+    form = sheet.get_by_role("form", name="How much does one item weigh?")
+    form.get_by_role("group", name="Which item?").wait_for()
+    assert form.locator("[aria-pressed=true]").count() == 0        # nothing is preselected
+    form.get_by_role("button", name="clove", exact=True).click()
+    form.get_by_role("button", name="Save").click()
+    form.get_by_role("alert").get_by_text("How much does 1 clove weigh?").wait_for()
+    form.get_by_role("button", name="Use about 3 g").click()
+    form.get_by_text("1 clove is about 3 g (usual weight).").wait_for()
+    form.get_by_role("button", name="grams").click()               # already so: still an estimate
+    form.get_by_text("1 clove is about 3 g (usual weight).").wait_for()
+    form.get_by_label("Weight of 1 clove").fill("5")
+    form.get_by_text("1 clove weighs 5 g.").wait_for()
+    form.get_by_role("button", name="Add another item").click()
+    form.get_by_role("button", name="something else").click()
+    form.get_by_label("What is it called?").fill("head")
+    form.get_by_label("Weight of 1 head").fill("45")
+    assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    # A slow answer: the old weights must not show meanwhile.
+    phone.route("**/food-identity?suggest=1", lambda route: (phone.wait_for_timeout(400), route.continue_()))
+    form.get_by_role("button", name="Save").click()
+    sheet.get_by_role("button", name="Change item weights").wait_for()
+    sheet.get_by_text("1 clove weighs 5 g").wait_for()
+    sheet.get_by_text("1 head weighs 45 g").wait_for()
+    used = _api(app_url, "POST", "/stock/consume", {
+        "productId": garlic, "quantity": 2, "unit": "cloves"})
+    assert used["consumed"] == 2 and used["draws"][0]["amount"] == 10
+
+    sheet.get_by_role("button", name="Change item weights").click()
+    sheet.get_by_role("button", name="Remove the weight of 1 head").click()
+    sheet.get_by_role("button", name="Save").click()
+    sheet.get_by_role("button", name="Change item weights").wait_for()
+    assert sheet.get_by_text("1 head weighs 45 g").count() == 0
+
+    sheet = _sheet(phone, app_url, "Zz chickpeas")
+    sheet.get_by_role("button", name="Add a pack weight").click()
+    form = sheet.get_by_role("form", name="How much does one pack weigh?")
+    form.get_by_role("button", name="tin", exact=True).and_(
+        form.locator("[aria-pressed=true]")).wait_for()             # it is stocked in tins
+    form.get_by_label("Net weight").fill("240")
+    form.get_by_label("Drained weight").fill("400")
+    form.get_by_role("button", name="Save").click()
+    form.get_by_role("alert").get_by_text("can’t be more than the net weight").wait_for()
+    form.get_by_label("Net weight").fill("400")
+    form.get_by_label("Drained weight").fill("240")
+    form.get_by_text("1 tin holds 400 g, 240 g drained.").wait_for()
+    form.get_by_role("button", name="Save").click()
+    sheet.get_by_role("button", name="Change the pack weight").wait_for()
+    sheet.get_by_text("1 tin holds 400 g, 240 g drained").wait_for()
+    used = _api(app_url, "POST", "/stock/consume", {
+        "productId": tin, "quantity": 120, "unit": "g"})
+    assert used["consumed"] == 120 and used["draws"][0]["amount"] == 0.5
+
+
+def test_an_old_tab_does_not_undo_another_devices_change(app_url, phone, only):
+    pid = _add(app_url, "Zz two tabs")
+    key = _api(app_url, "POST", f"/products/{pid}/food-identity/own", {"name": "Zz tabs food"})["foodKey"]
+    sheet = _sheet(phone, app_url, "Zz two tabs")
+    sheet.get_by_role("button", name="Edit this food").click()
+    sheet.get_by_role("button", name="Weigh a cup or spoonful").wait_for()
+    _api(app_url, "PUT", f"/own-foods/{key}", {"measures": [
+        {"kind": "volume", "amount": "1", "unit": "cup", "weight": "270", "weightUnit": "g"}]})
+    sheet.get_by_label("Name").fill("Zz tabs renamed")
+    sheet.get_by_role("button", name="Save changes").click()
+    sheet.get_by_text("1 cup weighs 270 g").wait_for()
+    assert _status(app_url, pid)[1] == "Zz tabs renamed"
+
+
 def test_adding_a_food_with_only_the_keyboard(app_url, phone, only):
     _api(app_url, "POST", "/stock", {"name": "Zz typing jar", "quantity": 1, "unit": "count"})
     phone.goto(f"{app_url}/#/match-foods")
@@ -253,3 +340,16 @@ def test_adding_a_food_with_only_the_keyboard(app_url, phone, only):
     _tap(phone, "Undo")
     phone.get_by_role("heading", name="Zz typing jar").wait_for()
     assert _api(app_url, "GET", "/foods/search?q=zzkeyboard")["items"] == []
+
+
+def test_an_import_says_what_it_left_out(app_url, phone):
+    """A file that is partly unreadable: the page names each part, and why."""
+    phone.goto(f"{app_url}/#/database")
+    phone.locator("input[type=file]").set_input_files({
+        "name": "export.json", "mimeType": "application/json", "buffer": json.dumps({
+            "products": [{"name": "Imported beans"}],
+            "itemWeights": [{"foodKey": "usda-sr:169230", "item": "cup", "weight": 5,
+                             "weightUnit": "g"}]}).encode()})
+    phone.get_by_text("Imported 1 products").wait_for()
+    phone.get_by_text("One thing was left out.").wait_for()
+    assert "“cup” is a measure already" in phone.locator(".skipped li").inner_text()

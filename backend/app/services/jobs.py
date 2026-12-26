@@ -203,9 +203,9 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
     response it already had in hand a moment earlier.
     """
     from flask import current_app
-    from .allergens import SCREEN_ATTEMPTED, apply_to_product
+    from .allergens import SCREEN_ATTEMPTED, apply_to_product, looked_up, nothing_found
     from .barcode import lookup_barcode
-    from ..models import Product
+    from ..models import Product, RememberedBarcode
 
     # Only run when lookups are actually enabled — otherwise every product would be
     # "attempted" with no chance of a hit and get sentinel-marked as checked (below),
@@ -243,6 +243,22 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
             # `allergen_source` and `label_allergens` stays NULL — `stored_allergens`
             # still reports this product as never screened, which is the truth.
             p.allergen_source = SCREEN_ATTEMPTED
+        db.session.commit()
+    # The products' other barcodes: other packs, with labels of their own.
+    packs = (db.session.query(RememberedBarcode, Product)
+             .join(Product, Product.id == RememberedBarcode.product_id)
+             .filter(RememberedBarcode.group_id == gid, Product.group_id == gid)
+             .order_by(RememberedBarcode.created_at.asc()).all())
+    left = _NUTRITION_MAX - len(rows)
+    for r, p in [(r, p) for r, p in packs if not looked_up(p, r.barcode)][:left]:
+        try:
+            hit = lookup_barcode(r.barcode)
+        except Exception:  # noqa: BLE001 — as above
+            continue
+        if apply_to_product(p, (hit or {}).get("allergens"), r.barcode):
+            screened += 1
+        else:
+            nothing_found(p, r.barcode)
         db.session.commit()
     return filled, screened
 

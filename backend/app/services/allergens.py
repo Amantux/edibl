@@ -27,6 +27,11 @@ Three rules this module exists to enforce
    makes it worse than no verdict: it looks like data and cannot be checked.
    `stored_allergens` refuses it.
 
+4. **A product can have several packs, each with its own label** (another barcode of it,
+   ADR-0010). Each label is stored under its barcode and what the product shows is the
+   worst any of them says. A pack whose label was not read is counted out loud
+   (`unreadPacks`): one pack's label says nothing about another's.
+
 There is deliberately **no boolean anywhere** — no `safe`, no `free`, no `ok`.
 foodcore's `AllergenVerdict.__bool__` raises `TypeError` on purpose, because
 whether a state is acceptable depends on a policy (a medical allergy excludes
@@ -153,13 +158,13 @@ def compact(block: dict | None) -> dict | None:
             "unmappedCount": int(block.get("unmappedCount") or 0)}
 
 
-def apply_to_product(p, block: dict | None, *, overwrite: bool = False) -> bool:
-    """Store a screening on a product. True when something was written.
+def apply_to_product(p, block: dict | None, code: str = "", *, overwrite: bool = False) -> bool:
+    """Store the label of the pack with barcode `code` ("" is the product's own). True
+    when something was written.
 
-    `overwrite=False` keeps the first screening: a re-scan of a product that has
-    already been screened should not silently replace a verdict a household may
-    have acted on. The backfill uses the default; an explicit re-screen passes
-    True.
+    A label that was read is kept: a re-scan should not silently replace a verdict a
+    household may have acted on; an explicit re-screen passes `overwrite`. Another
+    pack's label is stored beside it.
 
     A block that does not compact to a usable screening writes NOTHING and leaves
     the product NULL — never a `{}` sentinel. Nutrition can use `{}` for "looked
@@ -179,42 +184,123 @@ def apply_to_product(p, block: dict | None, *, overwrite: bool = False) -> bool:
             "refusing to store an allergen screening with no ruleset version "
             "(product=%s)", getattr(p, "id", "?"))
         return False
-    if not overwrite and stored_allergens(p) is not None:
+    own = p.barcode or ""
+    code = code or own
+    if not overwrite and code in labels(p):
         return False
-    p.label_allergens = data
+    stored = p.label_allergens if isinstance(p.label_allergens, dict) else {}
+    if code != own:
+        p.label_allergens = {**stored, "packs": {**_packs(p), code: data}}
+        return True
+    packs = {k: v for k, v in _packs(p).items() if k != code}
+    was = stored.get("ownCode", own)
+    if was != own and _readable(stored):      # read for the barcode it had before
+        packs[was] = {k: v for k, v in stored.items() if k != "packs"}
+    p.label_allergens = {**data, "ownCode": code, **({"packs": packs} if packs else {})}
     p.allergen_ruleset_version = data["rulesetVersion"][:64]
     p.allergen_source = (data.get("source") or SOURCE_OFF)[:32]
     return True
 
 
+def _packs(p) -> dict:
+    data = getattr(p, "label_allergens", None)
+    packs = data.get("packs") if isinstance(data, dict) else None
+    return packs if isinstance(packs, dict) else {}
+
+
+def _readable(data, version="") -> bool:
+    """A blob with no ruleset version is no verdict: it cannot be re-interpreted against
+    the rules that produced it."""
+    return (isinstance(data, dict) and isinstance(data.get("verdicts"), list)
+            and bool(data["verdicts"]) and bool(data.get("rulesetVersion") or version))
+
+
+def labels(p) -> dict[str, dict]:
+    """barcode -> what that pack's label says, for every label that was read."""
+    found = {code: data for code, data in _packs(p).items() if _readable(data)}
+    data = getattr(p, "label_allergens", None)
+    if _readable(data, getattr(p, "allergen_ruleset_version", "")):
+        found[data.get("ownCode", getattr(p, "barcode", "") or "")] = data
+    return found
+
+
+def looked_up(p, code) -> bool:
+    """Whether another pack's label was looked for, found or not."""
+    return code in _packs(p) or code in labels(p)
+
+
+def nothing_found(p, code) -> None:
+    """Another pack's label was looked for and there is none: do not ask again. `{}` is
+    not a label, so the pack still counts as not read."""
+    stored = p.label_allergens if isinstance(p.label_allergens, dict) else {}
+    p.label_allergens = {**stored, "packs": {**_packs(p), code: {}}}
+
+
+def forget_pack(p, code) -> None:
+    """The barcode is another product's now, so its label is no longer this one's."""
+    if code in _packs(p):
+        p.label_allergens = {**p.label_allergens,
+                             "packs": {k: v for k, v in _packs(p).items() if k != code}}
+
+
 def stored_allergens(p) -> dict | None:
-    """This product's stored screening, or None when it has never been screened.
+    """What this product's labels say, the worst of them for each allergen, or None when
+    none has been read.
 
     None is the ONLY "no data" answer, and it means *we have not read a label for
     this product* — never "this product is free from allergens". A product that
     was screened and had nothing declared comes back as a real block whose
     verdicts are all `unknown`, which is a different answer and renders
     differently.
-
-    A blob with no ruleset version is treated as never screened: it cannot be
-    re-interpreted against the rules that produced it, so it is not a verdict.
     """
-    data = getattr(p, "label_allergens", None)
-    if not isinstance(data, dict):
-        return None
-    verdicts = data.get("verdicts")
-    if not isinstance(verdicts, list) or not verdicts:
-        return None
-    if not (data.get("rulesetVersion")
-            or getattr(p, "allergen_ruleset_version", "")):
-        return None
-    return data
+    found = list(labels(p).values())
+    if len(found) < 2:
+        return found[0] if found else None
+    worst: dict = {}
+    for v in (v for data in found for v in data["verdicts"]):
+        old = worst.get(v["allergen"])
+        if old is None or _rank(v) < _rank(old):
+            worst[v["allergen"]] = v
+        elif _rank(v) == _rank(old):
+            terms = [*old.get("terms", []), *(t for t in v.get("terms", [])
+                                              if t not in old.get("terms", []))]
+            worst[v["allergen"]] = {**old, **({"terms": terms} if terms else {}),
+                                    "needsReview": bool(old.get("needsReview")
+                                                        or v.get("needsReview"))}
+    tags = {str(t): t for data in found for t in data.get("unmappedTags") or []}
+
+    def said(key):
+        return sorted({data.get(key) or "" for data in found} - {""})
+    return {"source": found[0].get("source") or SOURCE_OFF,
+            "license": found[0].get("license") or "",
+            "rulesetVersion": ", ".join(said("rulesetVersion")),
+            "screenedAt": next(iter(said("screenedAt")), ""),       # the oldest
+            "verdicts": list(worst.values()), "unmappedTags": list(tags.values()),
+            "unmappedCount": len(tags)}
 
 
 # Severity order for display: the states that want attention first, `unknown`
 # ABOVE the quiet ones. `unknown` is not a quiet state and must never be sorted
 # or collapsed into them — "we did not check" belongs where it will be read.
 _ORDER = {"contains": 0, "may_contain": 1, "unknown": 2}
+
+
+def _rank(verdict) -> int:
+    # A state this version does not know about sorts FIRST, not last. Something
+    # unrecognised belongs where it will be read.
+    return _ORDER.get(verdict.get("state"), -1)
+
+
+def label_out(block) -> dict | None:
+    """One pack's own label as a lookup returned it, in the shape of `block_out`."""
+    data = compact(block)
+    return _out(data) if data and data["rulesetVersion"] else None
+
+
+def pack_out(p, code) -> dict | None:
+    """The label read earlier for one barcode of a product, and only that one."""
+    data = labels(p).get(code)
+    return _out(data) if data else None
 
 
 def block_out(p) -> dict | None:
@@ -229,16 +315,20 @@ def block_out(p) -> dict | None:
     data = stored_allergens(p)
     if data is None:
         return None
-    verdicts = sorted(
-        data["verdicts"],
-        # `?? -1` equivalent: a state this version does not know about sorts
-        # FIRST, not last. Something unrecognised belongs where it will be read.
-        key=lambda v: (_ORDER.get(v.get("state"), -1), v.get("label") or ""))
+    read = labels(p)
+    in_use = {p.barcode or ""} | {r.barcode for r in p.barcodes}
+    return {**_out(data, getattr(p, "allergen_ruleset_version", "")),
+            # How many packs' labels this is the worst of, and how many packs of this
+            # product have a label nobody has read, which may say more.
+            "labelsRead": len(read), "unreadPacks": len(in_use - read.keys() - {""})}
+
+
+def _out(data, version="") -> dict:
+    verdicts = sorted(data["verdicts"], key=lambda v: (_rank(v), v.get("label") or ""))
     return {
         "source": data.get("source") or SOURCE_OFF,
         "license": data.get("license") or "",
-        "rulesetVersion": data.get("rulesetVersion")
-        or getattr(p, "allergen_ruleset_version", ""),
+        "rulesetVersion": data.get("rulesetVersion") or version,
         "screenedAt": data.get("screenedAt") or "",
         "verdicts": verdicts,
         # True when a label was read and declared NOTHING. Not a clearance, and

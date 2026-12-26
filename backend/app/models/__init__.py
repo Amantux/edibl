@@ -319,6 +319,29 @@ class Product(IDMixin, TimestampMixin, db.Model):
                     " Product.group_id == OwnFood.group_id)")
 
 
+    # What one tin (or jar, or bag) of this product weighs, as entered: `pack_unit` is
+    # which, "" for not given. Net and drained are different facts and stay apart.
+    pack_unit: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    pack_net: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+    pack_drained: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+    pack_weight_unit: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    # {"net"|"drained": {title, url, quote, caution}} for a weight accepted from a lookup, which
+    # is an estimate. One each, because they can come from different pages.
+    pack_found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # What one clove or slice of its food weighs, in this household only.
+    item_weights = relationship(
+        "FoodItemWeight", viewonly=True, order_by="FoodItemWeight.item",
+        primaryjoin="and_(foreign(FoodItemWeight.food_key) == Product.food_key,"
+                    " FoodItemWeight.group_id == Product.group_id)")
+
+
+    # Its other barcodes, and what is still open about them (services.barcode_memory).
+    barcodes = relationship(
+        "RememberedBarcode", viewonly=True,
+        primaryjoin="and_(foreign(RememberedBarcode.product_id) == Product.id,"
+                    " RememberedBarcode.group_id == Product.group_id)")
+
+
 OWN_FOOD_PREFIX = "own:"
 
 
@@ -346,9 +369,9 @@ class OwnFood(TimestampMixin, db.Model):
 class OwnFoodMeasure(IDMixin, db.Model):
     """What an amount of an own food weighs, exactly as the person entered it.
 
-    One row per kind ("volume" today) and `item`, so that a clove and a bulb can each
-    have a weight later. What a pack weighs is the product's business. `amount` is text
-    because a third of a cup has no exact decimal."""
+    One row per kind; only "volume" exists. What one clove weighs is in FoodItemWeight,
+    which listed foods have too, so `item` stays "". `amount` is text because a third of
+    a cup has no exact decimal."""
     __tablename__ = "own_food_measures"
     __table_args__ = (UniqueConstraint("food_key", "kind", "item",
                                        name="uq_own_food_measures_kind_item"),)
@@ -359,9 +382,55 @@ class OwnFoodMeasure(IDMixin, db.Model):
     unit: Mapped[str] = mapped_column(String(16))
     weight: Mapped[Decimal] = mapped_column(Numeric(10, 3))
     weight_unit: Mapped[str] = mapped_column(String(16))
-    # "person" typed it; "similar" copied it from the dataset food in `source_ref`.
+    # "person" typed it; "similar" copied it from the dataset food in `source_ref`;
+    # "found" was accepted from a lookup, and `found` says where it was read.
     source: Mapped[str] = mapped_column(String(16))
     source_ref: Mapped[str] = mapped_column(String(128), default="", server_default="")
+    found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+
+
+class FoodItemWeight(IDMixin, db.Model):
+    """What one counted item of a food weighs in this household: a clove, a slice.
+
+    `food_key` is what `Product.food_key` holds, a dataset key or an own food's, so
+    there is no foreign key. `item_key` is the item without plural or case. See
+    services.item_weights, the only writer."""
+    __tablename__ = "food_item_weights"
+    __table_args__ = (UniqueConstraint("group_id", "food_key", "item_key",
+                                       name="uq_food_item_weights_item"),)
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
+    food_key: Mapped[str] = mapped_column(String(128))
+    item: Mapped[str] = mapped_column(String(40))
+    item_key: Mapped[str] = mapped_column(String(40))
+    weight: Mapped[Decimal] = mapped_column(Numeric(10, 3))
+    weight_unit: Mapped[str] = mapped_column(String(16))
+    # "person" gave it. Two estimates: "listed" is FoodCore's usual weight, accepted;
+    # "found" was accepted from a lookup, and `found` is {title, url, quote, caution}.
+    source: Mapped[str] = mapped_column(String(16))
+    found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+
+
+class RememberedBarcode(TimestampMixin, db.Model):
+    """A barcode this household used that is not on a product of its own: its product was
+    deleted (`product_id` is NULL and the answers are kept here), or it is another pack of
+    `product_id`. See services.barcode_memory, the only writer. The answers have the same
+    columns as Product's. Never allergens: those are read from a label, not remembered."""
+    __tablename__ = "remembered_barcodes"
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"), primary_key=True)
+    barcode: Mapped[str] = mapped_column(String(64), primary_key=True)
+    product_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    brand: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    food_key: Mapped[str] = mapped_column(String(128), default="", server_default="")
+    food_key_dataset_version: Mapped[str] = mapped_column(
+        String(64), default="", server_default="")
+    food_match_dismissed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    pack_unit: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    pack_net: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+    pack_drained: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+    pack_weight_unit: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    pack_found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
 
 # --------------------------------------------------------------------------- #

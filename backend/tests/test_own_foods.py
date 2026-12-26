@@ -79,7 +79,8 @@ def test_adding_a_food_saves_it_and_matches_the_product(auth_client, app, make):
     pid = make("Chung Jung One gochujang")
     got = _add(auth_client, pid, "  Gochujang ", description="Fermented chilli paste.\nSpicy.")
     assert got["food"] == {"foodKey": got["foodKey"], "name": "Gochujang", "own": True,
-                           "description": "Fermented chilli paste.\nSpicy.", "measures": []}
+                           "description": "Fermented chilli paste.\nSpicy.", "measures": [],
+                           "items": []}
     now = _identity(auth_client, pid)
     assert (now["status"], now["food"]) == ("current", got["food"])
     assert _waiting(auth_client) == {}
@@ -455,6 +456,12 @@ def test_changing_the_measure_rewrites_nothing_recorded(auth_client, app, make, 
 def _flour(client, volume="1 cup", unit="g"):
     options = client.get(f"{API}/own-foods/measures").get_json()
     return next(s for s in options["similar"] if s["foodKey"] == FLOUR)["weights"][volume][unit]
+
+
+def test_the_form_knows_whether_a_barcode_is_looked_up(app, auth_client):
+    for on in (False, True):
+        app.config["BARCODE_LOOKUP"] = on
+        assert auth_client.get(f"{API}/own-foods/measures").get_json()["barcodeLookup"] is on
 
 
 def test_the_quick_fills_are_foodcores_figures(auth_client):

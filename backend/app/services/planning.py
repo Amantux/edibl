@@ -14,7 +14,7 @@ from .stock_loading import stock_load_opts
 
 
 def _on_hand_by_name(gid):
-    """Map lower-cased product name → list of (qty, unit, expiring_soon_bool),
+    """Map lower-cased product name → list of (qty, unit, expiring_soon_bool, product),
     ONE entry per lot. Kept per-lot (not pre-summed) so the caller can convert
     each lot into the demanded unit before adding — summing g and kg lots into a
     single number, as this used to, silently inflates on-hand by 1000x."""
@@ -29,8 +29,40 @@ def _on_hand_by_name(gid):
             continue
         key = s.product.name.lower()
         exp = expiry_status(s.expiry_date) in ("expiring", "expired")
-        agg.setdefault(key, []).append((s.quantity or 0, s.unit, exp))
+        agg.setdefault(key, []).append((s.quantity or 0, s.unit, exp, s.product))
     return agg
+
+
+def _in_unit(qty, unit, product, wanted):
+    """(a lot's amount in the wanted unit, is that an estimate?) or None. By the same
+    rule cooking deducts with, so "you have enough" and what cooking then takes agree."""
+    from .inventory.selection import factor
+    from .quantity import convert
+    plain = convert(qty, unit, wanted)
+    if plain is not None:
+        return plain, False
+    known = factor(product, (wanted or "count").strip().lower(),
+                   (unit or "count").strip().lower())
+    return (qty / known[0], known[1]) if known and known[0] > 0 else None
+
+
+def _need(quantity) -> float:
+    """How much is asked for. 0, empty or not said counts as one: apps save "salt, to
+    taste" as 0, and it still has to be in the house."""
+    return float(quantity or 1)
+
+
+def _missing(need, there) -> float:
+    """What is short, or 0. Judged against the need itself, not a rounded amount: 0.004 kg
+    of yeast is little, but it is all of it. Less than a thousandth of the need is what
+    converting units leaves over, not a reason to go shopping."""
+    short = need - there
+    return short if short > need * 0.001 else 0
+
+
+def _shown(amount) -> float:
+    """Two decimals, and two figures of a small amount: never "short 0"."""
+    return round(amount, 2) if abs(amount) >= 0.1 else float(f"{amount:.2g}")
 
 
 def analyze_demand(gid, demand):
@@ -42,40 +74,40 @@ def analyze_demand(gid, demand):
         name = (d.get("name") or "").strip()
         if not name:
             continue
-        need = float(d.get("quantity") or 1)
+        need = _need(d.get("quantity"))
         unit = d.get("unit") or "count"
         # substring match so "milk" matches "Whole milk". Convert each lot into
         # the demanded unit before summing; a lot in an incompatible dimension
         # (mass vs the demanded volume) can't satisfy it and is skipped, so
         # on-hand is measured in the SAME unit as the need — no 2 kg-reads-as-2
         # blindness, no cross-dimension inflation.
-        from ..services.quantity import convert
-
-        have_qty, have_unit, expiring = 0.0, unit, False
+        have_qty, have_unit, expiring, estimated = 0.0, unit, False, False
         for key, lots in on_hand.items():
             if not (name.lower() in key or key in name.lower()):
                 continue
-            for qty, u, exp in lots:
-                conv = convert(qty, u, unit)
-                if conv is None:
+            for qty, u, exp, product in lots:
+                known = _in_unit(qty, u, product, unit)
+                if known is None:
                     continue  # different dimension — doesn't count toward this need
-                have_qty += conv
+                have_qty += known[0]
+                estimated = estimated or known[1]
                 expiring = expiring or exp
-        missing = round(max(need - have_qty, 0), 2)
+        missing = _missing(need, have_qty)
         items.append(
             {
                 "name": name,
                 "need": need,
                 "unit": unit,
-                "onHand": round(have_qty, 2),
+                "onHand": _shown(have_qty),
                 "onHandUnit": have_unit,
-                "have": have_qty >= need,
-                "shortfall": missing,
+                "have": not missing,
+                "shortfall": _shown(missing),
                 "expiryConcern": expiring,
+                "estimated": estimated,
             }
         )
-        if missing > 0:
-            shortfall.append({"name": name, "quantity": missing, "unit": unit})
+        if missing:
+            shortfall.append({"name": name, "quantity": _shown(missing), "unit": unit})
     return {
         "items": items,
         "shortfall": shortfall,
@@ -91,7 +123,6 @@ def analyze_demand_phased(gid, demand):
     Returns per-item availability with onHandAtNeed and firstShortfallDate, plus
     shortfall entries that include neededBy."""
     from datetime import date
-    from ..services.quantity import convert
 
     on_hand = _on_hand_by_name(gid)
 
@@ -122,7 +153,7 @@ def analyze_demand_phased(gid, demand):
     # Process order: dated items first (sorted by date), then undated items
     process_order = [i for i, _ in dated_items] + [i for i, _ in undated_items]
 
-    # Track remaining stock per product: {lower_name: [(qty, unit, expiring), ...]}
+    # Track remaining stock per product: {lower_name: [(qty, unit, expiring, product), ...]}
     remaining_stock = {}
     for key, lots in on_hand.items():
         remaining_stock[key] = list(lots)
@@ -134,22 +165,23 @@ def analyze_demand_phased(gid, demand):
         name = (d.get("name") or "").strip()
         if not name:
             continue
-        need = float(d.get("quantity") or 1)
+        need = _need(d.get("quantity"))
         unit = d.get("unit") or "count"
         needed_by = d.get("neededBy")
 
         # Convert remaining stock to the demanded unit and track availability over time
-        expiring = False
+        expiring = estimated = False
         available_lots = []  # [(remaining_qty_in_demand_unit, original_lot_unit, expiring)]
 
         for key, lots in remaining_stock.items():
             if not (name.lower() in key or key in name.lower()):
                 continue
-            for qty, u, exp in lots:
-                conv = convert(qty, u, unit)
-                if conv is None:
+            for qty, u, exp, product in lots:
+                known = _in_unit(qty, u, product, unit)
+                if known is None:
                     continue  # different dimension — doesn't count toward this need
-                available_lots.append((conv, u, exp))
+                available_lots.append((known[0], u, exp))
+                estimated = estimated or known[1]
                 expiring = expiring or exp
 
         # Track when shortfall occurs
@@ -169,7 +201,7 @@ def analyze_demand_phased(gid, demand):
                 on_hand_at_need += take
                 remaining_need -= take
 
-            if remaining_need > 0:
+            if _missing(need, on_hand_at_need):
                 # Shortfall detected - record the date
                 nb_date = parse_needed_by(needed_by)
                 if nb_date:
@@ -179,29 +211,30 @@ def analyze_demand_phased(gid, demand):
             for conv_qty, u, exp in available_lots:
                 on_hand_at_need += conv_qty
 
-        missing = round(max(need - on_hand_at_need, 0), 2)
+        missing = _missing(need, on_hand_at_need)
 
         item_result = {
             "name": name,
             "need": need,
             "unit": unit,
-            "onHand": round(on_hand_at_need, 2),
+            "onHand": _shown(on_hand_at_need),
             "onHandUnit": unit,
-            "have": on_hand_at_need >= need,
-            "shortfall": missing,
+            "have": not missing,
+            "shortfall": _shown(missing),
             "expiryConcern": expiring,
+            "estimated": estimated,
         }
 
         # Add phased-specific fields
         if needed_by:
-            item_result["onHandAtNeed"] = round(on_hand_at_need, 2)
+            item_result["onHandAtNeed"] = _shown(on_hand_at_need)
             if first_shortfall_date:
                 item_result["firstShortfallDate"] = first_shortfall_date
 
         items.append(item_result)
 
-        if missing > 0:
-            shortfall_entry = {"name": name, "quantity": missing, "unit": unit}
+        if missing:
+            shortfall_entry = {"name": name, "quantity": _shown(missing), "unit": unit}
             if needed_by:
                 shortfall_entry["neededBy"] = needed_by
             shortfall.append(shortfall_entry)
@@ -216,17 +249,19 @@ def analyze_demand_phased(gid, demand):
                 for lot_info in list(lots):
                     if remaining_to_deduct <= 0:
                         break
-                    qty, u, exp = lot_info
-                    conv = convert(qty, u, unit)
-                    if conv is None:
+                    qty, u, exp, product = lot_info
+                    known = _in_unit(qty, u, product, unit)
+                    if known is None:
                         continue
+                    conv = known[0]
                     take = min(conv, remaining_to_deduct)
-                    remaining_in_lot = qty - take
+                    # `take` is in the demanded unit, the lot in its own.
+                    remaining_in_lot = qty - take * (qty / conv) if conv else 0
                     if remaining_in_lot <= 0:
                         lots.remove(lot_info)
                     else:
                         # Update lot with remaining quantity
-                        lots[lots.index(lot_info)] = (remaining_in_lot, u, exp)
+                        lots[lots.index(lot_info)] = (remaining_in_lot, u, exp, product)
                     remaining_to_deduct -= take
 
     return {

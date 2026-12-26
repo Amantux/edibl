@@ -12,7 +12,9 @@ reader of that column has to know the prefix. The rules:
 A weight copied from a similar food ("about the same as flour") is an estimate, and
 foodcore's own estimates are refused (ADR-0002: a float cannot say it is one). This
 one converts, because a person picked that comparison for this food on purpose; it is
-stored as `source="similar"` and shown with "about" wherever it appears.
+stored as `source="similar"` and shown with "about" wherever it appears. A weight
+accepted from a lookup (`source="found"`) is an estimate in the same way, and keeps the
+page and the sentence it was read from.
 """
 import re
 import unicodedata
@@ -20,8 +22,10 @@ from contextlib import contextmanager
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 
 from ..extensions import db
 from ..models import OWN_FOOD_PREFIX, OwnFood, OwnFoodMeasure, Product, utcnow
@@ -32,6 +36,8 @@ NAME_MAX = 120
 DESCRIPTION_MAX = 500
 PER_HOUSEHOLD = 500
 WEIGHT_MAX = Decimal(100_000)
+SOURCE_MAX = 300                    # of a page's title, and of the sentence quoted from it
+LINK_MAX = 2000
 
 # (label, amount, unit). A part of a cup is an amount, not a unit of its own, and
 # stays a fraction: a third has no exact decimal.
@@ -58,6 +64,11 @@ PLAUSIBLE = (0.05, 2.0)
 
 class Invalid(Exception):
     """What a person typed cannot be stored. The message is written for them."""
+
+
+class Gone(Exception):
+    """The food was deleted, or changed under a delete, on another device."""
+    message = "This food was just changed or deleted on another device. Look at it again."
 
 
 class Duplicate(Exception):
@@ -141,11 +152,38 @@ def _weight(value) -> Decimal:
     return round(weight, 3)
 
 
+def _link(url) -> str | None:
+    """An http(s) address, or None: it becomes a link on the screen."""
+    if not isinstance(url, str) or len(url) > LINK_MAX or not url.isprintable() or " " in url:
+        return None
+    try:
+        parts = urlsplit(url)
+        return url if parts.scheme in ("http", "https") and parts.hostname else None
+    except ValueError:
+        return None
+
+
+def found_in(data) -> dict:
+    """Where a looked-up weight was read: {title, url, quote, caution}. The form sends back what
+    the lookup returned, so it is input like any other. Raises Invalid without a title:
+    a number that nobody can check is not kept as a found one."""
+    title, quote = ((data.get(k) if isinstance(data, dict) else None) for k in ("title", "quote"))
+    title = _text(title[:SOURCE_MAX] if isinstance(title, str) else None, SOURCE_MAX, "title")
+    if not title:
+        raise Invalid("Say where this weight was found.")
+    caution = data.get("caution") if isinstance(data.get("caution"), list) else []
+    return {"title": title, "url": _link(data.get("url")),
+            "quote": _text(quote[:SOURCE_MAX] if isinstance(quote, str) else None,
+                           SOURCE_MAX, "quote"),
+            "caution": [_text(c[:60], 60, "caution") for c in caution[:4]
+                        if isinstance(c, str) and c.strip()]}
+
+
 def _measure(data, stored: dict, imported: bool) -> dict | None:
     """One volume measure, or None when its weight was left blank.
 
     An estimate must never turn into a weighed figure on its own. So one that is stored
-    (`stored`: figures -> its source_ref) stays one while its figures are the same, and
+    (`stored`: figures -> its origin) stays one while its figures are the same, and
     one in an import stays one, even when the food it was copied from is missing or no
     longer listed. Only `source: "person"` or a new weight makes it the person's own."""
     if not isinstance(data, dict):
@@ -166,35 +204,45 @@ def _measure(data, stored: dict, imported: bool) -> dict | None:
     ref = data.get("similarTo")
     if not (isinstance(ref, str) and re.fullmatch(r"[a-z]{1,16}:[\w.-]{1,100}", ref)):
         ref = ""
-    if imported:
-        estimate = bool(ref) or data.get("source") == "similar"
-    elif figures in stored and data.get("source") != "person":
-        estimate, ref = True, stored[figures]
+    said, similar = data.get("source"), {"source": "similar", "source_ref": ref, "found": None}
+    if figures in stored and said != "person" and not data.get("found"):
+        origin = stored[figures]
+    elif said == "found" and (data.get("found") or not imported):
+        origin = {"source": "found", "source_ref": "", "found": found_in(data.get("found"))}
+    # "About the same as flour" is only true while it IS flour's figure.
+    elif (ref or said != "person" if imported else
+          ref and weight == _similar_weight(ref, amount, unit, weight_unit)):
+        origin = similar
     else:
-        # "About the same as flour" is only true while it IS flour's figure.
-        estimate = bool(ref) and weight == _similar_weight(ref, amount, unit, weight_unit)
+        origin = {"source": "person", "source_ref": "", "found": None}
     return {"kind": "volume", "amount": amount, "unit": unit, "weight": weight,
-            "weight_unit": weight_unit, "source": "similar" if estimate else "person",
-            "source_ref": ref if estimate else ""}
+            "weight_unit": weight_unit, **origin}
 
 
 def clean(data, food=None, imported=False) -> dict:
     """A request body as {name, description, measures}. Raises Invalid. `food` is the
     one being edited. An import was an estimate where it came from, so it stays one."""
-    stored = {(m.amount, m.unit, m.weight, m.weight_unit): m.source_ref
-              for m in (food.measures if food else []) if m.source == "similar"}
+    stored = {(m.amount, m.unit, m.weight, m.weight_unit):
+              {"source": m.source, "source_ref": m.source_ref, "found": m.found}
+              for m in (food.measures if food else []) if m.source != "person"}
     if not isinstance(data, dict):
         raise Invalid("Give the food a name.")
+    # Not sent is not the same as none: an edit leaves alone what it does not name.
+    if food is not None:
+        data = {"name": food.name, "description": food.description, **data}
     name = _text(data.get("name"), NAME_MAX, "name")
     if not name:
         raise Invalid("Give the food a name.")
     measures = data.get("measures") or []
+    from . import item_weights          # local: it imports this module
     if not isinstance(measures, list) or len(measures) > 1:
         raise Invalid("Only one measure can be saved.")
     return {"name": name,
             "description": _text(data.get("description"), DESCRIPTION_MAX,
                                  "description", lines=True),
-            "measures": [m for m in (_measure(m, stored, imported) for m in measures) if m]}
+            "measures": [m for m in (_measure(m, stored, imported) for m in measures) if m]
+            if food is None or "measures" in data else None,
+            "items": item_weights.clean(data.get("items") or [], imported)}
 
 
 def is_described_by(food: OwnFood, data) -> bool:
@@ -204,10 +252,14 @@ def is_described_by(food: OwnFood, data) -> bool:
         values = clean(data)
     except Invalid:
         return False
+    from . import item_weights
+    if not item_weights.are_as(food.group_id, food.food_key, values["items"]):
+        return False
     return (values["name"], values["description"], values["measures"]) == (
         food.name, food.description,
         [{column: getattr(m, column) for column in ("kind", "amount", "unit", "weight",
-                                                    "weight_unit", "source", "source_ref")}
+                                                    "weight_unit", "source", "source_ref",
+                                                    "found")}
          for m in food.measures])
 
 
@@ -220,13 +272,20 @@ def _named(gid, key, but=None):
 
 @contextmanager
 def _one_of_a_name(gid, name, but=None):
-    """Turn losing a race for a name (the unique constraint) into Duplicate, with the
-    whole transaction rolled back. Not a savepoint: on SQLite one that opens the
+    """Turn losing a race for a name (the unique constraint) into Duplicate, and one with
+    a delete into Gone, with the whole transaction rolled back. Not a savepoint: on SQLite one that opens the
     transaction COMMITS when it is released, and the food would outlive its match."""
     try:
         yield
+    except (Invalid, StaleDataError) as e:
+        db.session.rollback()
+        if isinstance(e, Invalid):
+            raise
+        raise Gone from None
     except IntegrityError:
         db.session.rollback()
+        if but is not None and get(gid, but) is None:
+            raise Gone from None
         other = _named(gid, name_key(name), but)
         if other is None:       # the other constraint: two devices adding one measure
             raise Invalid("This food was just changed on another device. "
@@ -242,16 +301,20 @@ def _fill(food: OwnFood, values: dict) -> None:
         raise Duplicate(other)
     food.name, food.name_key = values["name"], name_key(values["name"])
     food.description = values["description"]
-    old = {m.kind: m for m in food.measures}
-    rows = []
-    for m in values["measures"]:
-        row = old.get(m["kind"]) or OwnFoodMeasure()
-        for column, value in m.items():
-            setattr(row, column, value)
-        rows.append(row)
-    food.measures = rows
+    if values["measures"] is not None:
+        # The cup measure only; a row of any other kind is not this form's to drop.
+        old = {m.kind: m for m in food.measures}
+        rows = [m for m in food.measures if m.kind != "volume"]
+        for m in values["measures"]:
+            row = old.get(m["kind"]) or OwnFoodMeasure()
+            for column, value in m.items():
+                setattr(row, column, value)
+            rows.append(row)
+        food.measures = rows
     db.session.add(food)
     db.session.flush()
+    from . import item_weights
+    item_weights.apply(food.group_id, food.food_key, values["items"])
 
 
 def add(gid, values: dict) -> OwnFood:
@@ -296,8 +359,19 @@ def delete(food: OwnFood) -> None:
     """Its products go back to having no food, and so back into the queue."""
     _users(food).update({"food_key": "", "food_key_dataset_version": "",
                          "food_match_dismissed_at": None}, synchronize_session=False)
-    db.session.delete(food)
-    db.session.commit()
+    _forget(food)
+
+
+def _forget(food: OwnFood) -> None:
+    """Raises Gone when somebody edited or deleted it meanwhile."""
+    from . import item_weights
+    try:
+        item_weights.delete_all(food.group_id, food.food_key)
+        db.session.delete(food)
+        db.session.commit()
+    except (StaleDataError, IntegrityError):
+        db.session.rollback()
+        raise Gone from None
 
 
 def delete_if_untouched(gid, key) -> None:
@@ -305,8 +379,10 @@ def delete_if_untouched(gid, key) -> None:
     food = get(gid, key)
     if (food is not None and food.updated_at == food.created_at
             and _users(food).first() is None):
-        db.session.delete(food)
-        db.session.commit()
+        try:
+            _forget(food)
+        except Gone:
+            pass                          # edited after all, or deleted already
 
 
 # ---- weight ----
@@ -334,6 +410,7 @@ def _similar_weight(key, amount: str, unit: str, weight_unit: str) -> Decimal | 
 def measure_options() -> dict:
     """Everything the form offers: the choices, their sizes, and the quick fills.
     The sizes and figures go to the form so that it holds none of its own."""
+    from . import item_weights
     similar = []
     for label, key in SIMILAR:
         weights = {f"{amount} {unit}": {
@@ -347,6 +424,8 @@ def measure_options() -> dict:
         "weights": [{"label": label, "unit": u, "grams": float(unit_factor(u))}
                     for label, u in WEIGHTS],
         "similar": similar,
+        "items": [item for item, _ in item_weights.COMMON],
+        "packs": list(item_weights.PACKS),
         "plausible": list(PLAUSIBLE),
         "limits": {"name": NAME_MAX, "description": DESCRIPTION_MAX},
     }
@@ -385,13 +464,12 @@ def _number(value):
 
 
 def is_estimate(food: OwnFood | None) -> bool:
-    """Whether `grams_per_ml` was copied from a similar food, not measured."""
-    return food is not None and any(m.source == "similar" for m in food.measures)
+    """Whether `grams_per_ml` was copied from a similar food or looked up, not measured."""
+    return food is not None and any(m.source != "person" for m in food.measures)
 
 
 def for_other_apps(food: OwnFood) -> dict:
-    """What a key only Edibl can look up means. `estimated`: the density was copied from
-    a similar food, not measured."""
+    """What a key only Edibl can look up means. `estimated`: see is_estimate."""
     density = grams_per_ml(food)
     return {"name": food.name, "gramsPerMl": float(density) if density else None,
             "estimated": is_estimate(food)}
@@ -408,6 +486,8 @@ def measure_out(m: OwnFoodMeasure) -> dict:
            "weight": _number(m.weight), "weightUnit": m.weight_unit, "source": m.source}
     if m.source == "similar":
         out["similarTo"] = m.source_ref
+    if m.found:
+        out["found"] = m.found
     return out
 
 
@@ -417,5 +497,10 @@ def brief(food: OwnFood) -> dict:
             "description": food.description}
 
 
-def out(food: OwnFood) -> dict:
-    return {**brief(food), "measures": [measure_out(m) for m in food.measures]}
+def out(food: OwnFood, items=None) -> dict:
+    """`items`: its item weights, when the caller has read them for many foods at once."""
+    from . import item_weights
+    if items is None:
+        items = item_weights.of(food.group_id, food.food_key)
+    return {**brief(food), "measures": [measure_out(m) for m in food.measures],
+            "items": [item_weights.out(r) for r in items]}

@@ -155,6 +155,7 @@ def test_switching_away_and_back_keeps_url_and_key_together(
     conn = (view["connections"] if area == "chat" else view)["openai"]
     assert (conn["baseUrl"], conn["ownKey"], conn["keyWithheld"]) == (GW, True, False)
     _list(auth_client, provider="openai", baseUrl=conn["baseUrl"], area=area)
+    assert wire.leaked(K) == ["gw.example"]
     _save(auth_client, area, provider="openai")
     _drive(app, auth_client, gid, area)
     assert {h for h in wire.leaked(K)} == {"gw.example"}
@@ -667,8 +668,11 @@ def test_the_first_change_after_an_upgrade_settles_what_the_old_rows_meant(
     """Also without a start in between (a restored backup): one provider was used
     until now, so the task's key is OpenAI's, and stays that."""
     _env(app)
-    _store(app, gid, llm_provider="openai", enrich_provider="openai", enrich_api_key=K)
+    _store(app, gid, llm_provider="openai", enrich_provider="openai", enrich_api_key=K,
+           openai_api_key="CHAT-KEY")
     first(auth_client)
+    assert ("CHAT-KEY" in str(_rows(app, gid))) is bool(
+        auth_client.get(CHAT).get_json()["provider"])      # a reset forgets it
     _put(auth_client, CHAT, {"provider": "ollama"})
     _run_job(app, gid)
     assert wire.leaked(K) == ["api.openai.com"]
@@ -713,7 +717,8 @@ class _Page:
 
     def __init__(self, app, client, gid, rng, old):
         self.app, self.client, self.gid, self.rng, self.old = app, client, gid, rng, old
-        self.home, self.left, self.log, self.n = {}, {}, [], 0
+        self.home, self.log, self.n = {}, [], 0
+        self.focus = rng.choice(("chat",) + AREAS)
         self.env_provider = self.env_url = ""
 
     def set_env(self, provider):
@@ -746,7 +751,8 @@ class _Page:
                                   "enrich_base_url": "", "enrich_api_key": key},
                 "ha": {"llm_provider": "homeassistant", "llm_base_url": url, slot: key},
                 }[shape]
-        self.log.append(("old install", shape, rows, self.home[key]))
+        self.log.append(("old install", shape, rows, self.home[key],
+                         "enrich" if shape == "area switched" else "chat", a))
         _store(self.app, self.gid, **rows)
         self.must_work = key if shape == "single" else None
 
@@ -780,12 +786,12 @@ class _Page:
         if f["provider"] != "homeassistant":
             assert self.client.post("/api/v1/assistant/models", json=body).status_code == 200
 
-    def type(self, area):
+    def type(self, area, key):
         f = self.form[area]
         if f["provider"] in VENDORS:
-            if self.rng.random() < 0.5:
+            if self.rng.random() < 0.7:
                 f["baseUrl"] = self.rng.choice(["", f"https://u{self.next()}.example/v1"])
-            if self.rng.random() < 0.6:
+            if key and self.rng.random() < 0.8:
                 f["apiKey"] = f"KEY-{self.next()}"
 
     def body(self, area, confirm=False):
@@ -837,20 +843,34 @@ class _Page:
         self.load()
 
     def step(self):
-        op = self.rng.choice(["edit"] * 5 + ["switch"] * 5 + ["reset", "import", "env", "confirm"])
-        area = self.rng.choice(("chat", "chat") + AREAS)
+        # Mostly one area, so that a history has a chance to come back to a key.
+        area = self.focus if self.rng.random() < 0.8 else self.rng.choice(("chat",) + AREAS)
+        op = self.rng.choice(["edit"] * 3 + ["url"] * 2 + ["away and back"] * 3 + [
+            "switch", "reset", "import", "env", "confirm"])
+        choices = VENDORS + ("homeassistant",) + (("",) if area != "chat" else ())
+        now = self.form[area]["provider"]
+        if len(self.log) == 1 and self.log[0][0] == "old install":
+            op, area = "old key's vendor", self.log[0][4]
         self.log.append((op, area))
-        if op in ("edit", "switch"):
-            back = self.rng.random() < 0.5 and self.left.get(area)
-            self.left[area] = self.form[area]["provider"]
-            choices = VENDORS + ("homeassistant",) + (("",) if area != "chat" else ())
-            self.pick(area, back or self.rng.choice(choices))
+        # The job card saves both areas together; an import or API client, one.
+        areas = AREAS if area != "chat" and self.rng.random() < 0.5 else (area,)
+        if op == "old key's vendor":
+            self.pick(area, self.log[0][5])
+            self.save(areas)
+        elif op in ("edit", "url"):
             if op == "edit":
-                self.type(area)
-                self.list(area)
-            # The job card saves both areas together; an import or API client, one.
-            both = area != "chat" and self.rng.random() < 0.5
-            self.save(AREAS if both else (area,))
+                self.pick(area, self.rng.choice(choices))
+            self.type(area, key=op == "edit")
+            self.list(area)
+            self.save(areas)
+        elif op == "switch":
+            self.pick(area, self.rng.choice(choices))
+            self.save(areas)
+        elif op == "away and back":
+            self.pick(area, self.rng.choice([c for c in choices if c != now]))
+            self.save(areas)
+            self.pick(area, now)
+            self.save(areas)
         elif op == "reset":
             assert self.client.delete(CHAT).status_code == 200
             self.load()
@@ -863,10 +883,9 @@ class _Page:
         elif not self.old and self.conn(area).get("keyUnconfirmed"):
             # The owner takes responsibility: whichever older key it is, it is now
             # for the host shown.
-            old = [k for k in self.home if k in str(_rows(self.app, self.gid))]
             self.save((area,), confirm=True)
             sent = self.sent_by(area)
-            if sent in old:
+            if sent:
                 self.home[sent] = self.confirmed
 
     def sent_by(self, area):

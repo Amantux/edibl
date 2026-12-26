@@ -10,6 +10,7 @@ import { itemNow, sameFound, withItem } from '../utils/lookup'
 import FoodLookup from './FoodLookup.vue'
 import FoundFrom from './FoundFrom.vue'
 import ItemWeights from './ItemWeights.vue'
+import SuggestDescription from './SuggestDescription.vue'
 
 const props = defineProps({
   initial: { type: Object, default: () => ({}) },    // { name, description, measures }
@@ -106,7 +107,7 @@ function goTo(row) {
 function has(row) {
   if (row.kind === 'description') {
     const now = description.value.trim()
-    return { used: now === row.says, says: now ? 'what you wrote' : '' }
+    return { used: now === row.says, says: now }
   }
   if (row.kind === 'item') return itemNow(items.value, row, choices.value.items)
   const n = asWeight(weight.value)
@@ -196,8 +197,9 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
     <label class="field"><span>Description (optional)</span>
       <textarea ref="describe" v-model="description" rows="3" maxlength="500" :aria-describedby="`${id}-help`"></textarea></label>
     <p :id="`${id}-help`" class="own-help">What is it, and what is it used for? For example: Korean fermented chilli paste, spicy and a little sweet.</p>
+    <SuggestDescription :name="name" :brand="subject?.brand || ''" :now="description" @use="(text) => { description = text }" />
 
-    <FoodLookup v-if="choices && subject" :subject="subject" :choices="choices" :takes="['description', 'measure', 'item']" :adding="!food"
+    <FoodLookup v-if="choices && subject" :subject="subject" :choices="choices" :takes="['description', 'measure', 'item']" :called="name" :adding="!food"
                 :elsewhere="{ pack: subject.productId ? 'a pack weight. To use it, open this item in Stock and choose “Pack weight”.' : '' }"
                 :now="has" @use="take" @go="goTo" />
     <div v-if="choices && !weighing" ref="cupPart" tabindex="-1" class="own-closed">

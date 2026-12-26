@@ -895,6 +895,17 @@ def contains_allergen(name: str, allergens: frozenset) -> bool:
     return any(v.state is AllergenState.CONTAINS for v in screening.verdicts)
 
 
+def allergens_named(text: str) -> tuple[frozenset, frozenset] | None:
+    """The allergens a text shows as (contained, possibly contained), or None when that
+    cannot be judged. An empty answer is never a clearance."""
+    if _dataset() is None:
+        return None
+    states = _off_allergen_states(text)
+    from foodcore.allergens import AllergenState
+    return (frozenset(a for a, s in states if s is AllergenState.CONTAINS),
+            frozenset(a for a, s in states if s is AllergenState.MAY_CONTAIN))
+
+
 @lru_cache(maxsize=256)
 def _off_allergen_states(term: str) -> tuple[tuple[str, object], ...]:
     """An OFF allergen term as ((foodcore key, state), …). Empty = not keyable.

@@ -5,7 +5,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { api } from '../api'
 import { useFoodLookup } from '../composables/useFoodLookup'
-import { ending, groups, notes } from '../utils/lookup'
+import { ending, groups, notes, repeats } from '../utils/lookup'
 import FoundFrom from './FoundFrom.vue'
 
 const props = defineProps({
@@ -14,6 +14,7 @@ const props = defineProps({
   takes: { type: Array, required: true },            // 'description' | 'measure' | 'item' | 'pack': what this form holds
   elsewhere: { type: Object, default: () => ({}) },  // kind -> where a weight of that kind goes
   now: { type: Function, required: true },           // (row) => { used, says }: what the form has
+  called: { type: String, default: '' },             // the food's name in the form
   adding: { type: Boolean, default: false },
 })
 const emit = defineEmits(['use', 'go'])            // `go`: to where a taken number is
@@ -52,7 +53,8 @@ const doing = computed(() => ({
   photo: 'Reading the photo. This can take up to 90 seconds.' })[state.busy] || '')
 
 const all = computed(() => (state.result ? groups(state.result, props.choices) : []))
-const here = computed(() => all.value.filter((g) => props.takes.includes(g.kind)))
+const here = computed(() => all.value.filter((g) => props.takes.includes(g.kind)
+  && !(g.kind === 'description' && repeats(g.rows[0].says, props.called))))
 const others = computed(() => [...new Set(all.value.map((g) => g.kind))]
   .filter((k) => !props.takes.includes(k) && props.elsewhere[k]).map((k) => props.elsewhere[k]))
 const weights = computed(() => here.value.filter((g) => g.kind !== 'description').reduce((n, g) => n + g.rows.length, 0))
@@ -74,7 +76,7 @@ function pickPhoto(e) {
   <div class="fl">
     <template v-if="!open">
       <button ref="opener" type="button" class="secondary fl-open" @click="show">{{ state.result || state.busy ? 'Show what was found' : 'Look it up' }}</button>
-      <p v-if="!state.result && !state.busy" class="fl-help">Checks the packet and the list of foods. This is free.{{ sendsBarcode ? ' It sends the barcode to Open Food Facts.' : '' }}</p>
+      <p v-if="!state.result && !state.busy" class="fl-help">Checks the packet and the list of foods for weights{{ takes.includes('description') ? ' and the kind of food' : '' }}. This is free.{{ sendsBarcode ? ' It sends the barcode to Open Food Facts.' : '' }}</p>
     </template>
     <section v-else ref="panel" class="fl-panel" tabindex="-1" :aria-labelledby="`${id}-t`">
       <div class="fl-head"><h4 :id="`${id}-t`">Look it up</h4>
@@ -103,7 +105,7 @@ function pickPhoto(e) {
               <p v-if="now(r).used" class="fl-taken"><strong>In the form, not saved yet.</strong>
                 <button :id="`${id}-go-${r.id}`" type="button" class="linkbtn" :aria-label="`Go to it: ${r.says}`" @click="emit('go', r)">Go to it</button></p>
               <button v-else type="button" class="secondary fl-use" :aria-label="`${r.kind === 'description' ? 'Use as description:' : 'Use'} ${r.says}, from ${r.found.title}`"
-                      @click="take(r)">{{ now(r).says ? `Use instead of ${now(r).says}` : r.kind === 'description' ? 'Use as description' : 'Use' }}</button>
+                      @click="take(r)">{{ r.kind === 'description' && now(r).says ? 'Replace the description' : now(r).says ? `Use instead of ${now(r).says}` : r.kind === 'description' ? 'Use as description' : 'Use' }}</button>
             </li>
           </ul>
         </div>

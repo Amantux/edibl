@@ -184,6 +184,11 @@ def _read(text: str) -> tuple[frozenset, str]:
     return frozenset(said), text
 
 
+def makes_a_claim(text: str) -> bool:
+    """Whether a text says what a food is free of, or what it stands in for."""
+    return bool(_read(_plain(text))[0])
+
+
 def _only_listed(text: str) -> list[str]:
     """The end of "white bread gluten and dairy": words joined by "and"."""
     words = text.split()

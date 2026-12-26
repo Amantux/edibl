@@ -14,9 +14,13 @@ import { downscale } from '../utils/photo'
 const LONGEST_MS = 100_000        // the server gives up at about 90 s
 const kept = new Map()
 
+// Renamed, or given another barcode: what was found was about something else.
+const keyOf = (subject) => JSON.stringify([subject.productId, subject.foodKey, subject.name, subject.brand, subject.barcode])
+/** What was asked about it before, or undefined. */
+export const lookedUp = (subject) => kept.get(keyOf(subject))?.state
+
 export function useFoodLookup(subject) {
-  // Renamed, or given another barcode: what was found was about something else.
-  const key = JSON.stringify([subject.productId, subject.foodKey, subject.name, subject.brand, subject.barcode])
+  const key = keyOf(subject)
   if (!kept.has(key)) {
     kept.set(key, { state: reactive({ busy: '', since: 0, result: null, problem: '', stopped: false, asked: subject.name || '' }), stop: null })
   }
@@ -38,7 +42,7 @@ export function useFoodLookup(subject) {
       } else throw new Error('stopped before it was sent')
     } catch (e) {
       state.stopped = why === 'stopped'
-      state.problem = why === 'stopped' ? `${kind === 'photo' ? 'Reading' : 'Search'} stopped.${paid}`
+      state.problem = why === 'stopped' ? `${{ photo: 'Reading', describe: 'Writing' }[kind] || 'Search'} stopped.${paid}`
         : e.unreadable || (e.status && e.status < 500 && e.message) ? e.message
           : `No answer came back.${paid} Check your connection before you try again.`
     } finally {
@@ -53,6 +57,7 @@ export function useFoodLookup(subject) {
       const name = state.asked.trim()
       return { web: true, ...(name && name !== subject.name ? { name } : {}) }
     }),
+    describe: () => run('describe', () => ({ brand: subject.brand || '', describe: true })),
     photo: (file) => run('photo', async () => ({
       image: await downscale(file, 1600, 0.85).catch(() => {
         throw Object.assign(new Error('That photo can’t be read. Try a JPEG or PNG.'), { unreadable: true })

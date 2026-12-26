@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import assistant, food_reference
+from . import assistant, food_description, food_reference
 from .ai_usage import today_tokens
 from .food_evidence import (DISAGREEMENT, Subject, facts, focus, label, millilitres, normalise,
                             pack_field, plain, quoted, supported)
@@ -68,11 +68,12 @@ REASONS = {
     "not_found": ("empty", "Open Food Facts has nothing usable for this barcode."),
     "no_standard_food": ("empty", "No exact match for this name."),
     "reference_unavailable": ("skipped", "The food reference data is not available."),
-    "no_name": ("skipped", "A name is needed to search the web."),
+    "no_name": ("skipped", "A name is needed."),
     "no_provider": ("skipped", "No AI provider is set up. Add one in Settings, AI."),
     "search_unsupported": ("skipped", "This AI provider or server has no web search "
                                       "Edibl can use."),
     "photo_unsupported": ("skipped", "This AI provider cannot read photos."),
+    "no_description": ("empty", "No description could be suggested. Please write one yourself."),
     "budget_reached": ("skipped", "Today's AI token budget is used up."),
     "no_results": ("empty", "Nothing usable was found."),
     "search_incomplete": ("partial", "The search stopped early, so results may be missing."),
@@ -458,15 +459,30 @@ def _web(out, food, cfg, budget) -> tuple[dict, list[str]]:
                   else "no_results"), names
 
 
+# --- a description, from the model's own knowledge -------------------------------------------
+
+
+def _describe(food, cfg, budget) -> tuple[dict, dict | None]:
+    """Sends the name and brand. The words are the model's own, so they have no source."""
+    try:
+        said = _json(counted(
+            assistant._complete, cfg, budget, food_description.SYSTEM,
+            json.dumps({k: food[k] for k in ("name", "brand")}, ensure_ascii=False), PURPOSE))
+    except Exception as exc:  # noqa: BLE001 - reported as a reason code
+        return _failed("description", exc), None
+    text = food_description.accept(food["name"], said)
+    return (_state(), {"text": text}) if text else (_state("no_description"), None)
+
+
 # --- the lookup ----------------------------------------------------------------------------
 
 
-def lookup(gid, fields, *, product=None, image=None, web=False) -> dict:
+def lookup(gid, fields, *, product=None, image=None, web=False, describe=False) -> dict:
     """A proposal for ``fields`` (name, brand, barcode). Saves nothing.
 
     ``product`` is a product of THIS household (the caller checks), used only for the
     food a person chose for it and the label text saved with it. ``image`` is what
-    ``clean_image`` returned. The response shape is documented in
+    ``clean_image`` returned. ``describe`` asks the AI provider to write a description. The response shape is documented in
     docs/food-lookup.md.
     """
     out, budget = _Proposal(plain(fields.get("name"), 120)), Budget(SECONDS)
@@ -476,7 +492,7 @@ def lookup(gid, fields, *, product=None, image=None, web=False) -> dict:
             for k in ("name", "barcode")):
         product = None
     status = {}
-    if image is not None and not web:       # sends the photo and nothing else
+    if (image is not None or describe) and not web:     # sends that and nothing else
         status["packet"], hit = _state("not_asked"), None
     else:
         status["packet"], hit = _packet(out, fields, product.nutrition if product else None)
@@ -505,12 +521,16 @@ def lookup(gid, fields, *, product=None, image=None, web=False) -> dict:
         status["web"] = _state(skip)
     else:
         status["web"], suggested = _web(out, food, cfg, budget)
+    skip = ("not_asked" if not describe else "no_name" if not out.name else blocked()
+            or (None if food_description.ready() else "reference_unavailable"))
+    status["description"], written = (_state(skip), None) if skip else _describe(food, cfg, budget)
     out.warn(usual)
     used = {i for r in [*out.measures, *out.weights, *out.other_names,
                         *filter(None, [out.description])] for i in r["sources"]}
     return {
         "query": food,
         "description": out.description,
+        "writtenDescription": written,
         "measures": out.measures,
         "weights": out.weights,
         "otherNames": out.other_names,

@@ -8,6 +8,11 @@ CI** on every release push, so Home Assistant always sees an update.
 **"Look it up" also offers a description** for a food you add yourself. It is a few plain words
 from the packet's category on Open Food Facts, and it goes into the form only when you choose it.
 
+**"Suggest a description" writes a fuller one**, if you have set up an AI provider: what the food
+is and what it is used for. It runs only when you press it and costs a little each time. It sends
+the name and brand, nothing else. Nobody has checked the text, so it says so, and Edibl drops any
+text it recognises as being about allergies, diets or health.
+
 **OpenAI shuts down `gpt-4o-mini` on 14 January 2027, so Edibl now uses `gpt-6-luna`.**
 OpenAI also shuts down `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` that day.
 

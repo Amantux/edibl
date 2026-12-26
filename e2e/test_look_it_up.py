@@ -155,7 +155,7 @@ def test_it_says_when_the_barcode_goes_to_open_food_facts(app_url, phone, lookup
     phone.route("**/api/v1/own-foods/measures", options)
     sheet = _sheet(phone, app_url, name)
     sheet.get_by_role("button", name="Add a pack weight").click()
-    sheet.get_by_text("Checks the packet and the list of foods. This is free.").wait_for()
+    sheet.get_by_text("Checks the packet and the list of foods for weights. This is free.").wait_for()
     assert sheet.get_by_text("It sends the barcode to Open Food Facts.").count() == said
 
 
@@ -240,6 +240,7 @@ def test_a_description_is_offered_with_its_source_and_never_filled_in(app_url, p
     packet = {"id": "s1", "kind": "packet", "title": "Open Food Facts",
               "url": "https://world.openfoodfacts.org/product/5000000000001"}
     told = {**_answer(), "sources": [packet], "description": {"text": "Peanut butters", "sources": ["s1"]}}
+    told["status"] = {**told["status"], "packet": OK}
     phone.route("**/api/v1/products/lookup", lambda r: r.fulfill(json=told))
     phone.goto(f"{app_url}/#/match-foods")
     phone.get_by_role("heading", name="Zz lookup jar").wait_for()
@@ -253,12 +254,78 @@ def test_a_description_is_offered_with_its_source_and_never_filled_in(app_url, p
     phone.get_by_text("A description found. No weight found for this form yet.").wait_for()
     assert phone.get_by_role("link", name="Open Food Facts").get_attribute("href") == packet["url"]
     assert box.input_value() == ""                              # only when it is asked for
+    phone.get_by_label("Name").fill("Zz peanut butter")         # it would only repeat the name
+    use.wait_for(state="detached")
+    phone.get_by_label("Name").fill("Zz toast topping")
     use.click()
     assert box.input_value() == "Peanut butters"
     phone.get_by_role("button", name="Go to it: Peanut butters").click()
     assert box.evaluate("(e) => e === document.activeElement")
     box.fill("Smooth, for toast")                               # and it can be changed
-    assert use.inner_text() == "Use instead of what you wrote"
+    assert use.inner_text() == "Replace the description"
     phone.get_by_role("button", name="Add and match").click()
     phone.get_by_role("heading", name="Zz lookup jar").wait_for(state="detached")
     assert _identity(app_url, pid)["food"]["description"] == "Smooth, for toast"
+
+
+WRITTEN = "A smooth paste of ground sesame seeds. Used in sauces and dips."
+
+
+def test_a_description_is_written_only_when_asked_and_never_filled_in(app_url, phone, only):  # noqa: F811
+    pid = _api(app_url, "POST", "/stock", {"name": "Zz written jar", "brand": "Zzbrand", "quantity": 1,
+                                           "unit": "jar"})["product"]["id"]
+    sent, said = [], {"text": WRITTEN}
+
+    def answer(route):
+        sent.append(route.request.post_data_json)
+        none = {"status": "empty", "reason": "no_description", "message": "No description could be suggested."}
+        body = _answer()
+        route.fulfill(json={**body, "writtenDescription": said["text"] and dict(said),
+                            "status": {**body["status"], "description": OK if said["text"] else none}})
+    ai = {"enabled": False}
+    phone.route("**/api/v1/products/lookup", answer)
+    phone.route("**/api/v1/assistant/config", lambda r: r.fulfill(json=ai))
+
+    def form():
+        phone.goto(f"{app_url}/#/match-foods")
+        phone.reload()
+        phone.get_by_role("heading", name="Zz written jar").wait_for()
+        phone.wait_for_timeout(500)
+        phone.get_by_role("button", name="Add a food").click()
+        phone.get_by_label("Name").fill("Zz tahini")
+        phone.wait_for_timeout(300)
+    form()
+    suggest = phone.get_by_role("button", name="Suggest a description")
+    assert suggest.count() == 0                                 # no AI provider
+    ai["enabled"] = True
+    form()
+    box = phone.get_by_role("textbox", name="Description")
+    phone.get_by_text("costs a little each time. It sends the name and brand, nothing else.").wait_for()
+    assert sent == []
+    said["text"] = None
+    suggest.click()
+    phone.get_by_text("No description could be suggested.").wait_for()
+    assert sent == [{"name": "Zz tahini", "brand": "Zzbrand", "describe": True}]
+    said["text"] = WRITTEN
+    suggest.click()
+    phone.get_by_text(WRITTEN).wait_for()
+    phone.get_by_text("Written by your AI provider, not checked:").wait_for()
+    assert box.input_value() == ""
+    box.fill("Mine")
+    assert phone.get_by_role("button", name="Use as description").count() == 0
+    replace = phone.get_by_role("button", name="Replace the description")
+    replace.click()
+    assert box.input_value() == WRITTEN
+    phone.get_by_role("button", name="Put mine back").click()
+    assert box.input_value() == "Mine"
+    replace.click()
+    phone.get_by_label("Name").fill("Zz other")                 # the words stay marked as the AI's
+    marked = phone.get_by_text("The description above was written by your AI provider, not checked.")
+    marked.wait_for()
+    box.fill("A paste I made")
+    marked.wait_for(state="detached")
+    assert phone.get_by_text(WRITTEN).count() == 0              # it was about another name
+    phone.get_by_role("button", name="Add and match").click()
+    phone.get_by_role("heading", name="Zz written jar").wait_for(state="detached")
+    assert _identity(app_url, pid)["food"]["description"] == "A paste I made"
+    assert len(sent) == 2                                       # never again by itself

@@ -35,6 +35,10 @@ def _remembered(url, name, code):
     _api(url, "DELETE", f"/products/{pid}")
 
 
+def _lists_are_here(page):
+    page.wait_for_function("() => document.querySelectorAll('.modal option').length > 2")
+
+
 def _type_barcode(page, url, code):
     page.goto(f"{url}/#/stock?add=1")
     page.get_by_role("button", name="More options").click()
@@ -229,6 +233,16 @@ def test_slow_lists_do_not_replace_what_is_typed(app_url, phone):
     assert not [p for p in _api(app_url, "GET", "/products") if p["name"] == "milk"]
 
 
+def _button_fits(page):
+    """Whether the row stays inside the form, and where the button is."""
+    return page.evaluate("""() => {
+        const field = document.querySelector('.modal .field').getBoundingClientRect()
+        const [cancel, , add] = [...document.querySelectorAll('.modal .actions button')]
+            .map((b) => b.getBoundingClientRect())
+        return [cancel.left >= field.left, Math.round(add.top), Math.round(add.left)]
+    }""")
+
+
 def _lots(url, name):
     return [(s["quantity"], s["unit"]) for s in _api(url, "GET", "/stock")["items"]
             if s["product"]["name"] == name]
@@ -241,9 +255,11 @@ def test_adding_before_the_lists_are_here_waits_for_the_unit(app_url, phone):
     phone.goto(f"{app_url}/#/stock?add=1")
     name = phone.get_by_label("What is it?")
     name.fill("Tinny peas")
+    before = _button_fits(phone)
     name.press("Enter")
     name.press("Enter")
     phone.get_by_role("button", name="Adding…").wait_for()                 # it says so
+    assert before[0] and _button_fits(phone) == before
     assert len(_lots(app_url, "Tinny peas")) == 1
     name.wait_for(state="detached")
     assert _lots(app_url, "Tinny peas") == [(1, "tin")] * 2                 # one more, in tins
@@ -261,7 +277,7 @@ def test_adding_before_the_lists_are_here_waits_for_the_unit(app_url, phone):
 def test_a_unit_that_was_chosen_is_kept(app_url, phone):
     _api(app_url, "POST", "/stock", {"name": "Tinny figs", "quantity": 1, "unit": "tin"})
     phone.goto(f"{app_url}/#/stock?add=1")
-    phone.get_by_label("Condition").wait_for()
+    _lists_are_here(phone)
     phone.get_by_label("What is it?").fill("Tinny figs")
     phone.get_by_label("What is it?").press("Tab")
     unit = phone.get_by_label("Unit", exact=True)
@@ -273,14 +289,18 @@ def test_a_unit_that_was_chosen_is_kept(app_url, phone):
 
 
 def test_the_buttons_stay_where_they_are(app_url, phone):
+    phone.add_init_script(SLOW_LISTS)
     phone.goto(f"{app_url}/#/stock?add=1")
-    phone.get_by_label("Condition").wait_for()
+    phone.get_by_label("What is it?").wait_for()
+    early = _button_fits(phone)
+    _lists_are_here(phone)
     phone.wait_for_timeout(500)
+    assert _button_fits(phone) == early
     add, name = phone.get_by_role("button", name="Add", exact=True).last, phone.get_by_label("What is it?")
     before = add.bounding_box()
     name.fill("Frozen vegetable lasagne with extra cheese")
     name.press("Tab")
-    phone.get_by_text("Auto-filled: ").wait_for()
+    phone.get_by_text("Filled in: ").wait_for()
     assert add.bounding_box() == before
     # Nor when a barcode is answered.
     phone.get_by_role("button", name="More options").click()
@@ -295,7 +315,7 @@ def test_the_buttons_stay_where_they_are(app_url, phone):
 def test_the_add_buttons_open_an_empty_form(app_url, phone):
     phone.goto(f"{app_url}/#/stock")
     phone.get_by_role("button", name="Add stock").click()
-    phone.get_by_label("Condition").wait_for()                  # the lists are here
+    _lists_are_here(phone)                  # the lists are here
     phone.wait_for_timeout(300)
     assert phone.get_by_label("What is it?").input_value() == ""
 
@@ -303,7 +323,7 @@ def test_the_add_buttons_open_an_empty_form(app_url, phone):
 def test_enter_adds_a_known_item_as_it_is_counted(app_url, phone):
     _api(app_url, "POST", "/stock", {"name": "Zoomy beans", "quantity": 1, "unit": "tin"})
     phone.goto(f"{app_url}/#/stock?add=1")
-    phone.get_by_label("Condition").wait_for()
+    _lists_are_here(phone)
     phone.get_by_label("What is it?").fill("Zoomy beans")
     phone.get_by_label("What is it?").press("Enter")
     phone.get_by_label("What is it?").wait_for(state="detached")
@@ -344,7 +364,7 @@ def test_slow_lists_do_not_take_the_cursor_or_the_answer_away(app_url, phone):
         phone.get_by_label("Barcode").press("Enter")
         line = phone.get_by_text("Barcode not recognized")
         line.wait_for()
-    phone.get_by_label("Condition").wait_for()
+    _lists_are_here(phone)
     phone.wait_for_timeout(300)
     assert phone.evaluate("document.activeElement.placeholder") == "scan or type"
     box, sheet = line.bounding_box(), phone.locator(".modal").last.bounding_box()

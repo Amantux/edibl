@@ -36,7 +36,7 @@ defineProps({
 // reasoning — something this view does not understand must not be hidden.
 const ORDER = { contains: 0, may_contain: 1, unknown: 2 }
 
-const SHOP_PACK = 'One pack has a shop’s own barcode, which can’t be read. Next time, add a pack like that as its own product.'
+const SHOP_PACK = 'One pack’s barcode was made by a shop, so Edibl can’t look up its label. Next time, add a pack like that as its own product.'
 
 const WORD = {
   contains: 'Contains',

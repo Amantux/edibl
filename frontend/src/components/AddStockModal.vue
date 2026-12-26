@@ -114,7 +114,7 @@ const classifying = ref(false)
 const classifyHint = ref('')
 const locationHint = ref('')   // "Suggested: Freezer" — cleared when the user overrides
 const suggestedLocId = ref('')  // the area WE auto-filled, so a re-classify can replace it
-const autoFilled = computed(() => [classifyHint.value, locationHint.value].filter(Boolean).join(' · '))
+const autoFilled = computed(() => [locationHint.value, classifyHint.value].filter(Boolean).join(' · '))
 let classifyToken = 0
 async function classifyAndFill() {
   const name = (form.value.productName || '').trim()
@@ -143,7 +143,7 @@ async function classifyAndFill() {
       form.value.locationId = ''; suggestedLocId.value = ''; locationHint.value = ''
     }
     classifyHint.value = c.category
-      ? `${c.category}${c.storageMethod ? ' · ' + c.storageMethod.replace('_', ' ') : ''}` : ''
+      ? `category ${c.category}${c.storageMethod ? ' · stored ' + c.storageMethod.replace('_', ' ') : ''}` : ''
   } catch (e) { /* silent */ } finally { if (token === classifyToken) classifying.value = false }
 }
 // On the way down, and not a held key: the Enter that opened this form ends up in here.
@@ -357,18 +357,18 @@ watch(() => props.modelValue, async (v) => {
           @input="onNameInput" @change="onNameChange" @keydown.enter="onNameEnter" /></label>
       <!-- One line, there from the start: a line that comes later moves the buttons. -->
       <p class="muted hint">
-        <span v-if="classifying">✨ classifying…</span>
-        <span v-else-if="autoFilled">✨ Auto-filled: {{ autoFilled }}</span></p>
+        <span v-if="classifying">✨ Filling in details…</span>
+        <span v-else-if="autoFilled">✨ Filled in: {{ autoFilled }}</span></p>
       <div class="row">
         <label class="field" style="width:110px"><span>Quantity</span>
           <input type="number" min="0" v-model.number="form.quantity" @keyup.enter="add" /></label>
         <label class="field" style="width:120px"><span>Unit</span>
-          <input v-model="form.unit" list="dl-add-units" @input="guessedUnit = ''" /></label>
+          <input v-model="form.unit" list="dl-add-units" /></label>
         <label class="field" style="flex:1"><span>Location</span>
           <select v-model="form.locationId" @change="locationHint = ''; suggestedLocId = ''"><option value="">Unassigned</option>
             <option v-for="l in locations" :key="l.id" :value="l.id">{{ l.name }}</option></select></label>
       </div>
-      <label class="field" v-if="conditionScale.length"><span>Condition (optional)</span>
+      <label class="field" v-if="conditionScale.length || !loaded"><span>Condition (optional)</span>
         <select v-model="form.freshness">
           <option value="">Not tracked</option>
           <option v-for="f in conditionScale" :key="f.key" :value="f.key">{{ f.level }} · {{ f.label }}</option>
@@ -407,10 +407,10 @@ watch(() => props.modelValue, async (v) => {
       </template>
 
       <p class="muted" style="font-size:.8rem;margin-top:4px">Leave expiry blank — Edibl estimates it and learns from your history.</p>
-      <div class="row" style="justify-content:flex-end;margin-top:6px;gap:8px">
+      <div class="row actions" style="justify-content:flex-end;margin-top:6px;gap:8px">
         <button class="secondary" @click="close">Cancel</button>
-        <button class="secondary" :disabled="!form.productName.trim()" :aria-busy="adding === 'another'" @click="addAnother">{{ adding === 'another' ? 'Adding…' : 'Add & another' }}</button>
-        <button :disabled="!form.productName.trim()" :aria-busy="adding === 'add'" @click="add">{{ adding === 'add' ? 'Adding…' : 'Add' }}</button></div>
+        <button class="secondary" :disabled="!form.productName.trim()" :class="{ wait: adding }" :aria-busy="adding === 'another'" @click="addAnother">{{ adding === 'another' ? 'Adding…' : 'Add & another' }}</button>
+        <button :disabled="!form.productName.trim()" :class="{ wait: adding }" class="addbtn" :aria-busy="adding === 'add'" @click="add">{{ adding === 'add' ? 'Adding…' : 'Add' }}</button></div>
 
       <datalist id="dl-add-names"><option v-for="n in nameOptions" :key="n" :value="n" /></datalist>
       <datalist id="dl-add-cats"><option v-for="c in suggest.categories" :key="c" :value="c" /></datalist>
@@ -423,6 +423,9 @@ watch(() => props.modelValue, async (v) => {
 
 <style scoped>
 .morebtn { padding-left: 0; }
+.actions button { padding-inline: 10px; }
+.addbtn { min-width: 92px; }            /* "Adding…" fits, so nothing moves */
+.wait { opacity: .6; }
 .hint { height: 1.5em; margin: 0 0 12px; font-size: .75rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scanbox { margin-top: 10px; }
 .scanbox video { width: 100%; border-radius: var(--radius-sm); background: #000; max-height: 240px; }

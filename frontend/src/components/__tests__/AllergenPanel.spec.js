@@ -211,7 +211,7 @@ describe('AllergenPanel — reason display', () => {
   })
 
   it('says that a pack with a shop’s own barcode cannot be read, screened or not', async () => {
-    const says = 'One pack has a shop’s own barcode, which can’t be read.'
+    const says = 'One pack’s barcode was made by a shop, so Edibl can’t look up its label.'
     expect(await render({ block: null, shopPack: true })).toContain(says)
     expect(await render({ block: block({}, { labelsRead: 1, unreadPacks: 1 }), shopPack: true })).toContain(says)
     expect(await render({ block: block({}, { labelsRead: 1, unreadPacks: 1 }) })).not.toContain(says)

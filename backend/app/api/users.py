@@ -2,9 +2,11 @@ import logging
 
 from flask import Blueprint, request, jsonify, current_app
 
+from .. import setup_code
 from ..extensions import db, limiter
 from ..models import User, Group
-from ..auth import (login_required, current_user, hash_password, verify_password,
+from ..auth import (DEFAULT_EMAIL, claim_synthetic_household, household_unclaimed,
+                    login_required, current_user, hash_password, verify_password,
                     create_token, is_known_backdoor_login)
 from ..logsafe import mask_email, scrub
 
@@ -36,41 +38,95 @@ def _user_out(u):
     return {"id": u.id, "name": u.name, "email": u.email, "groupId": u.group_id}
 
 
+def _not_json():
+    """Refuse a body not declared as JSON. A page on another site can post
+    text/plain here without the browser asking first; JSON needs a preflight."""
+    if request.is_json:
+        return None
+    return jsonify({"error": "send this request as application/json"}), 415
+
+
+@bp.get("/users/register/status")
+def register_status():
+    """Public, for the sign-in page: does registering need the setup code? Nothing
+    else, and never the code."""
+    return jsonify({"setupCodeRequired": bool(
+        current_app.config["ALLOW_REGISTRATION"] and household_unclaimed())})
+
+
 @bp.post("/users/register")
 @limiter.limit("5 per minute")
 def register():
+    if err := _not_json():
+        return err
+    if current_app.config["DISABLE_AUTH"]:
+        return jsonify({"error": "sign-in is turned off on this Edibl, so there are "
+                                 "no accounts to create"}), 403
     if not current_app.config["ALLOW_REGISTRATION"]:
         return jsonify({"error": "registration disabled"}), 403
-    data = request.get_json(force=True) or {}
+    data = request.get_json() or {}
     email = (data.get("email") or "").strip().lower()
     if not email:
         return jsonify({"error": "email required"}), 422
     # `ha:<id>` is reserved for auto-provisioned Home Assistant identities — a
-    # registrant must not squat one (it would collide and DoS that HA user).
-    if email.startswith("ha:"):
+    # registrant must not squat one (it would collide and DoS that HA user). Nor
+    # the synthetic user's address: their household would then look unclaimed.
+    if email.startswith("ha:") or email == DEFAULT_EMAIL:
         return jsonify({"error": "invalid email"}), 422
     ok, err = _password_ok(data.get("password") or "")
     if not ok:
         return err
     if db.session.query(User).filter_by(email=email).first():
         return jsonify({"error": "email already registered"}), 409
-    group = Group(name=data.get("groupName") or "Household")
-    db.session.add(group)
-    db.session.flush()
-    from ..services.bootstrap import seed_default_locations
-    seed_default_locations(group.id)  # new household starts with Kitchen/Fridge/Freezer
-    # A registrant creates and therefore owns their new household.
-    user = User(name=data.get("name") or "", email=email, is_owner=True,
-                password_hash=hash_password(data["password"]), group_id=group.id)
-    db.session.add(user)
-    db.session.commit()
+    taken = None
+    if household_unclaimed():
+        if not setup_code.matches(data.get("setupCode")):
+            _LOGGER.warning("registration without the right setup code from %s",
+                            scrub(request.remote_addr))
+            return jsonify({"error": "The setup code is missing or not correct. Find it "
+                                     "in the container log or in the .setup_code file "
+                                     "in the data directory."}), 403
+        try:
+            taken = setup_code.take()
+        except OSError as exc:
+            _LOGGER.error("the setup code could not be used: %s", type(exc).__name__)
+            return jsonify({"error": "Edibl cannot write to its data directory, so it "
+                                     "cannot create the first account. Make the "
+                                     "directory writable, then try again."}), 503
+        if taken is None:
+            return jsonify({"error": "Another account is being created with this setup "
+                                     "code. Try again in a moment."}), 409
+    try:
+        # Without the code there is no claim, whatever changed since the check.
+        group = claim_synthetic_household() if taken else None
+        if group is None:
+            group = Group(name=data.get("groupName") or "Household")
+            db.session.add(group)
+            db.session.flush()
+            from ..services.bootstrap import seed_default_locations
+            seed_default_locations(group.id)  # starts with Kitchen/Fridge/Freezer
+        elif data.get("groupName"):
+            group.name = data["groupName"]
+        # A registrant owns the household they created or claimed.
+        user = User(name=data.get("name") or "", email=email, is_owner=True,
+                    password_hash=hash_password(data["password"]), group_id=group.id)
+        db.session.add(user)
+        db.session.commit()
+    except BaseException:
+        if taken:
+            setup_code.release(taken)
+        raise
+    if taken:
+        setup_code.discard(taken)
     return jsonify(_user_out(user)), 201
 
 
 @bp.post("/users/login")
 @limiter.limit("10 per minute")
 def login():
-    data = request.get_json(force=True) or {}
+    if err := _not_json():
+        return err
+    data = request.get_json() or {}
     email = (data.get("email") or data.get("username") or "").strip().lower()
     password = data.get("password") or ""
     user = db.session.query(User).filter_by(email=email).first()

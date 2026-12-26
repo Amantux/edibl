@@ -313,3 +313,12 @@ def test_a_code_too_long_for_the_column_is_left_alone(auth_client, scan):
     match(auth_client, pid)
     gone(auth_client, pid)
     assert scan(code=long)["remembered"] is None
+
+
+def test_an_import_brings_back_what_a_barcode_was(auth_client, kept):
+    r = auth_client.post(f"{API}/import", json={"products": [
+        {"name": "Imported beans", "barcode": CODE}]})
+    assert r.status_code in (200, 201), r.get_json()
+    pid = auth_client.get(f"{API}/products/barcode/{CODE}").get_json()["product"]["id"]
+    now = identity(auth_client, pid)
+    assert (now["foodKey"], now["remembered"]) == (HONEY, {"food": True, "pack": "remembered"})

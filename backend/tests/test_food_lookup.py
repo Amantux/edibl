@@ -1044,7 +1044,8 @@ def test_an_ordinary_scan_has_none_of_these_limits(app, auth_client, wire, use, 
     with app.app_context():
         found = barcode._from_off(code)
     assert set(found) == {"name", "brand", "category", "barcode", "source", "nutrition",
-                          "allergens"}
+                          "allergens", "packSize"}
+    assert found["packSize"] == "300 g"
     assert ask(auth_client, barcode=code)["status"]["packet"]["reason"] == "not_found"
 
 

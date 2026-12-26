@@ -4,6 +4,7 @@ The two rules worth breaking a build over: one household never sees or changes
 another's products, and nothing is ever saved that a person did not choose.
 """
 import json
+import re
 from datetime import timedelta
 
 import pytest
@@ -221,19 +222,32 @@ def test_looking_at_one_product_saves_nothing_however_clear_the_match(
 CLAIMS = [
     ("Oat Milk", "", ""), ("Oatly Oat Drink Barista Edition 1L", "Oatly", ""),
     ("Cashew Milk", "", ""), ("Hemp Milk", "", ""), ("Pea Milk", "", ""),
+    ("Pistachio Milk", "", ""), ("Walnut Milk", "", ""), ("Flax Milk", "", ""),
+    ("Quinoa Milk", "", ""), ("Chickpea Milk", "", ""), ("Potato Milk", "", ""),
+    ("Oat Based Drink", "", ""), ("Oat Single Cream", "", ""),
     ("Soya Milk", "", "soymilk"), ("Alpro Soya Drink Unsweetened", "Alpro", "soymilk"),
     ("Almond Milk", "", "almond milk"), ("Rice Milk", "", "rice milk"),
     ("Coconut Milk", "", "coconut milk"), ("Coconut Yoghurt", "", ""),
-    ("Oat Single Cream", "", ""), ("Vegan Butter", "", ""), ("Plant Butter", "", ""),
+    ("Vegan Butter", "", ""), ("Plant Butter", "", ""),
     ("Vegan Mature Cheddar 200g", "", ""), ("Plant-Based Burger", "", ""),
-    ("Dairy Free Cheese", "", ""), ("Lactose Free Milk", "", ""),
-    ("Gluten Free Plain Flour", "", ""), ("Gluten Free Pasta 500g", "", "gluten-free"),
-    ("Gluten-Free White Bread", "", "gluten"), ("GF Oats", "", ""),
+    ("Soya Mince", "", ""), ("Seitan Steak", "", ""), ("Tofu Bacon", "", ""),
+    ("No Chicken Nuggets", "", ""), ("Meat Free Sausages", "", "meatless"),
+    ("Dairy Free Cheese", "", ""), ("Dairyfree Milk", "", ""), ("DF Cheese", "", ""),
+    ("D.F. Cheese", "", ""), ("Lactose Free Milk", "", ""), ("Lactofree Milk", "", ""),
+    ("Lacto Milk", "", ""),
+    ("Gluten Free Plain Flour", "", ""), ("Glutenfree Flour", "", ""),
+    ("G.F. Flour", "", ""), ("G F Flour", "", ""), ("GF Oats", "", ""),
+    ("Gluten Free Pasta 500g", "", "gluten-free"), ("Gluten-Free White Bread", "", "gluten"),
+    ("Wheatfree Bread", "", ""), ("Pain sans gluten", "", ""), ("Pan sin gluten", "", ""),
+    ("Senza Glutine Pasta", "", "gluten-free"), ("Glutenfrei Pasta", "", "gluten-free"),
+    ("Laktosefri Milk", "", ""), ("Glutenvrij Bread", "", ""),
     ("Free From White Bread", "", ""), ("Tesco Free From White Bread", "Tesco Free From", ""),
     ("Dairy & Gluten Free Pancakes", "", ""), ("Nut Free Pesto", "", ""),
-    ("Egg Free Mayonnaise", "", ""), ("No Egg Mayonnaise", "", ""),
+    ("Nutfree Pesto", "", ""), ("Egg Free Mayonnaise", "", ""),
+    ("Eggless Mayonnaise", "", ""), ("No Egg Mayonnaise", "", ""),
     ("Cheese Alternative", "", ""), ("Dairy Alternative Spread", "", ""),
-    ("Oat Milk Chocolate", "", ""), ("Meat Free Sausages", "", "meatless"),
+    ("Oat Milk Chocolate", "", ""), ("Plantbased Milk", "", ""), ("Shea Butter", "", ""),
+    ("0% Gluten Bread", "", "gluten-free"),
 ]
 
 
@@ -244,6 +258,72 @@ def test_a_suggestion_never_contradicts_the_name(name, brand, says):
     assert bool(names) is bool(says), names
     assert all(says in n for n in names), names
     assert got["withheld"] is not bool(says)
+
+
+@pytest.mark.parametrize("name, first", [
+    ("Whole Nut Milk Chocolate", "Candies, milk chocolate, with almonds"),
+    ("Fruit and Nut Milk Chocolate", "Candies, milk chocolate, with almonds"),
+    ("Vegetarian Cheddar", "Cheese, cheddar"),
+])
+def test_a_word_that_only_looks_like_a_claim_keeps_its_suggestions(name, first):
+    got = food_queue.suggestions_for(name, "", "", "")
+    assert got["suggestions"][0]["name"].startswith(first), got
+
+
+@pytest.mark.parametrize("name, on", [
+    ("Zorblax Milk", "Milk"), ("Semi Skimmed Milk 2L", "Milk"),
+])
+def test_an_unknown_word_is_admitted_and_the_match_is_not_called_clear(name, on):
+    got = food_queue.suggestions_for(name, "", "", "")
+    assert got["suggestions"] and got["matchedOn"] == on and got["strong"] is False
+
+
+@pytest.mark.parametrize("name", ["Mature Cheddar 350g", "Large Free Range Eggs",
+                                  "Organic Honey", "Finest Butter 2 x 250g"])
+def test_a_harmless_word_is_dropped_in_silence(name):
+    got = food_queue.suggestions_for(name, "", "", "")
+    assert got["suggestions"] and got["matchedOn"] == ""
+
+
+def test_an_unknown_word_beside_a_clear_family_is_not_a_clear_match():
+    got = food_queue.suggestions_for("Zorblax", "", "", "Honey")
+    assert (got["strong"], got["matchedOn"]) == (False, "Honey")
+
+
+HEADS = ("milk cream butter cheese yogurt flour bread pasta mince burger sausages bacon "
+         "nuggets mayonnaise chocolate").split()
+FOODS = """oat soya almond coconut rice cashew hemp pea hazelnut macadamia pistachio walnut
+ flax quinoa chickpea potato peanut sesame sunflower spelt buckwheat millet barley rye corn
+ lentil bean tofu tempeh seitan jackfruit mushroom beetroot carrot parsnip pumpkin squash
+ spinach kale cauliflower broccoli cabbage onion garlic leek celery tomato pepper cucumber
+ avocado olive apple pear banana mango papaya pineapple orange lemon lime grapefruit
+ strawberry raspberry blueberry blackberry cranberry cherry plum peach apricot fig date
+ raisin prune grape melon watermelon kiwi pomegranate chicken turkey duck beef pork lamb
+ veal ham goat sheep buffalo salmon tuna cod shrimp crab lobster egg honey maple ginger
+ cinnamon turmeric""".split()
+CLAIM_FORMS = {
+    "Dairy Free": "dairy|vegan", "Dairyfree": "dairy|vegan", "DF": "dairy|vegan",
+    "Gluten Free": "gluten", "Glutenfrei": "gluten", "G.F.": "gluten",
+    "Sans Gluten": "gluten", "No Egg": "egg", "Nutfree": "nut", "Vegan": "vegan"}
+PLANT_MADE = r"|(soy|almond|coconut|rice) ?(milk|cream|yogurt)"
+
+
+@pytest.mark.parametrize("head", HEADS)
+def test_no_food_word_or_claim_is_ever_dropped_in_silence(head):
+    """Judged on the names alone, knowing nothing of how food_claims decides."""
+    assert len(FOODS) >= 100
+    wrong = []
+    for word in FOODS:
+        got = food_queue.suggestions_for(f"{word} {head}", "", "", "")
+        stem = {"soya": "soy", "strawberry": "strawberr", "cherry": "cherr"}.get(word, word)
+        dropped = [f["name"] for f in got["suggestions"] if stem not in f["name"].lower()]
+        if dropped and (got["strong"] or not got["matchedOn"]):
+            wrong.append((word, dropped[0]))
+    for claim, says in CLAIM_FORMS.items():
+        got = food_queue.suggestions_for(f"{claim} {head}", "", "", "")
+        wrong += [(claim, f["name"]) for f in got["suggestions"]
+                  if not re.search(says + PLANT_MADE, f["name"].lower())]
+    assert wrong == []
 
 
 @pytest.mark.parametrize("family, concept", [("Vegan spread", ""), ("", "Oat milk")])
@@ -265,10 +345,12 @@ def test_ordinary_names_are_not_taken_for_claims(name, first):
 
 def test_a_food_that_says_it_and_contains_it_anyway_is_dropped():
     from app.services import food_claims
-    asked = food_claims.claims("Dairy Free Coconut Cream")
-    assert food_claims.fits(asked, "Nuts, coconut cream, canned, sweetened")
-    assert not food_claims.fits(
-        asked, "Puddings, coconut cream, dry mix, prepared with whole milk")
+    asked = food_claims.Asked("Dairy Free Coconut Cream", "Dairy Free Coconut Cream")
+
+    def judge(food):
+        return food_claims.unmatched(asked, "cream", food)
+    assert judge("Nuts, coconut cream, canned, sweetened") == frozenset()
+    assert judge("Puddings, coconut cream, dry mix, prepared with whole milk") is None
 
 
 def test_searching_by_hand_still_finds_everything(auth_client):
@@ -279,6 +361,26 @@ def test_searching_by_hand_still_finds_everything(auth_client):
 @pytest.mark.parametrize("name", ["usda:169640", "USDA:169640", "169640", ":169640"])
 def test_a_product_named_like_a_key_is_not_matched_by_it(name):
     assert food_queue.suggestions_for(name, "", "", "")["suggestions"] == []
+
+
+@pytest.mark.parametrize("name", ["usda:169640", "169640", " 169640 ", "usda : 169640"])
+def test_nor_does_asking_for_its_own_name_save_one(auth_client, app, make, name):
+    pid = make(name)
+    for body in ({}, {"resolveFrom": name}):
+        r = auth_client.put(f"{API}/products/{pid}/food-identity", json=body)
+        assert r.status_code == 409, r.get_json()
+    assert _stored(app, pid) == ("", "", False)
+
+
+@pytest.mark.parametrize("body", ["{", "[" * 50_000, '{"a":' * 50_000, "[]", "5", "nope"])
+@pytest.mark.parametrize("method, path", [("put", ""), ("post", "/dismiss"), ("post", "/undo")])
+def test_a_malformed_body_is_refused_and_changes_nothing(
+        auth_client, app, make, method, path, body):
+    pid = make("Honey", food_key="usda:168384")
+    r = getattr(auth_client, method)(f"{API}/products/{pid}/food-identity{path}",
+                                     data=body, content_type="application/json")
+    assert r.status_code == 400
+    assert _stored(app, pid) == ("usda:168384", "", False)
 
 
 def test_an_unknown_food_has_no_suggestions_but_is_still_asked_about(auth_client, make):

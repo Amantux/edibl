@@ -326,6 +326,13 @@ def _dataset():
         return _dataset_cache.setdefault(key, ds)
 
 
+def _as_name(text) -> str:
+    """Words for the resolver, which also takes a food's key ("usda:169640", "169640").
+    A name never means one, so what only looks like a key is no name at all."""
+    name = (text or "").replace(":", " ").strip().lower()
+    return "" if name.replace(" ", "").isdigit() else name
+
+
 def _resolve_food(text: str):
     """A free-text food name as a foodcore ``FoodRecord``, or None.
 
@@ -338,7 +345,7 @@ def _resolve_food(text: str):
     This is a lookup in foodcore's dataset. It is NOT Edibl's name→product
     matching (``services.matching``) and must not be used as such.
     """
-    name = (text or "").strip().lower()
+    name = _as_name(text)
     if not name:
         return None
     ds = _dataset()
@@ -491,7 +498,7 @@ def candidates(text: str, limit: int = 5) -> list[dict]:
     settles a USDA ambiguity — "raw" vs "cooked" is the whole reason "rice"
     refuses.
     """
-    name = (text or "").strip().lower()
+    name = _as_name(text)
     if not name:
         return []
     ds = _dataset()
@@ -634,12 +641,8 @@ def suggest(text: str) -> tuple[bool, list[dict]]:
     for ham, which is noise in a suggestion nobody typed. The flag only labels the
     list; a person still has to choose. One dataset scan at most.
 
-    The resolver also takes a food's key ("usda:169640", "169640"). These words came
-    from a product's name, so they never mean one.
     """
-    name = " ".join((text or "").lower().replace(":", " ").split())[:_LOOKUP_TEXT_MAX]
-    if name.isdigit():
-        return False, []
+    name = " ".join(_as_name(text).split())[:_LOOKUP_TEXT_MAX]
     ds = _dataset() if name else None
     if ds is None:
         return False, []
@@ -839,6 +842,25 @@ def _off_tag_term(tag: str) -> str:
     if len(term) >= 3 and term[2] == ":" and term[:2].isalpha():
         term = term[3:]
     return term.replace("-", " ").strip()
+
+
+@lru_cache(maxsize=2)
+def _name_words(ds, words_of) -> frozenset:
+    names = {}
+    for text in (",", "e"):        # between them, every name in the dataset
+        names.update((row.key, row.name) for row in ds.search_foods(text, limit=1_000_000))
+    return words_of(names.values())
+
+
+def name_words(words_of) -> frozenset:
+    """The words `words_of` finds in all the foods' names. Read once per dataset."""
+    ds = _dataset()
+    if ds is None:
+        return frozenset()
+    try:
+        return _name_words(ds, words_of)
+    except Exception as exc:  # noqa: BLE001 - reported as one typed outage
+        raise _unreadable(exc) from None
 
 
 @lru_cache(maxsize=2048)

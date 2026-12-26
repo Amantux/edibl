@@ -122,13 +122,15 @@ watch(current, async (c) => {
         The food chosen before is no longer in the list. Choose another.</p>
 
       <!-- Keyed, so a search typed for one product never carries into the next. -->
-      <FoodPicker :key="current.product.id" :suggestions="current.suggestions" :strong="current.strong" :withheld="current.withheld"
+      <FoodPicker :key="current.product.id" :suggestions="current.suggestions" :strong="current.strong" :withheld="current.withheld" :matched-on="current.matchedOn" skippable
                   :disabled="locked" :offline="!online" :saving="saving" @choose="choose" />
 
       <p v-if="problem" class="mf-problem" role="alert">{{ problem }}</p>
+      <!-- With no safe suggestion the food may well be there to search for, so the
+           choice that stops Edibl asking must not be the obvious one. -->
       <div class="mf-acts">
         <button class="secondary" :disabled="locked" @click="q.dismiss">{{ busy === 'dismiss' ? 'Saving…' : noneLabel }}</button>
-        <button class="secondary" :disabled="!!busy || !armed" @click="q.skip">Skip for now</button>
+        <button :class="{ secondary: !current.withheld }" :disabled="!!busy || !armed" @click="q.skip">Skip for now</button>
       </div>
       <p class="muted mf-hint">“{{ noneLabel }}” means Edibl stops asking. If you skip, it asks again next time.</p>
     </div>

@@ -83,11 +83,11 @@ def test_match_foods_one_at_a_time_with_undo(app_url, phone, only):
 
 
 def test_a_products_food_can_be_changed_and_cleared_in_stock(app_url, phone, only):
-    pid = _add(app_url, "E2E Spread", family="Butter")
+    pid = _add(app_url, "E2E Lurpak", family="Butter")
     phone.goto(f"{app_url}/#/stock")
-    phone.get_by_placeholder("Search stock", exact=False).fill("E2E Spread")
+    phone.get_by_placeholder("Search stock", exact=False).fill("E2E Lurpak")
     phone.locator("tr.grp").first.click()
-    phone.locator("tr.lot", has_text="E2E Spread").get_by_role("button", name="⋯").click()
+    phone.locator("tr.lot", has_text="E2E Lurpak").get_by_role("button", name="⋯").click()
 
     sheet = phone.get_by_role("dialog", name="Item actions")
     sheet.get_by_text("Food: not chosen").wait_for()

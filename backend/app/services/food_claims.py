@@ -1,97 +1,296 @@
-"""What a product's own name rules out: "Oat Milk" is not milk, "Vegan Butter" is not
-butter. A food may be suggested only if its name says the same (ADR-0006).
+"""Whether a reference food may be suggested for a product, judged by the two names.
 
-Suggestions look up part of a name when the whole finds nothing, and the part left out
-can be the one that matters most to whoever eats it. So this errs towards suggesting
-nothing: searching by hand still finds everything, and a person decides.
+A suggestion often matches only part of a product's name, and the part left out can be
+the one that matters most to whoever eats it: "Oat Milk" is not milk, "Pan sin gluten"
+is not bread. So a word may be dropped only if it is KNOWN to be harmless (ADR-0006):
 
-Words only, no list of brands: a brand that sells only plant-based food counts when the
-product's name or its family says so.
+1. pack words, numbers and marketing: dropped in silence (`_HARMLESS`);
+2. a word that is a food, or part of a food's name, in the reference list: the food is
+   withheld unless its name has the word too;
+3. a claim ("dairy free", "sans gluten", "vegan"): withheld unless the food's name makes
+   the same claim, and foodcore's allergen screening does not contradict it;
+4. anything else is unknown: the food is suggested, never as a clear match, and the
+   screen says which words it was matched on.
+
+A list of dangerous words always has gaps. Here a gap in a list costs a suggestion, not
+a wrong one, and searching by hand still finds everything. There is no list of brands.
 """
 import re
+import unicodedata
+from functools import lru_cache
 
 from . import food_reference
 
-_FREE = {"gluten": "gluten", "wheat": "wheat", "dairy": "dairy", "milk": "dairy",
-         "lactose": "lactose", "nut": "nuts", "peanut": "peanuts", "egg": "egg",
-         "soy": "soy", "soya": "soy"}
-_THING = rf"(?:{'|'.join(_FREE)})s?"
-# "gluten free", "dairy and nut free", "non-dairy", "no egg", "free from milk"
-_X_FREE = re.compile(rf"\b((?:{_THING} (?:and |or )?)+)free\b")
-_NO_X = re.compile(rf"\b(?:no|non|not|without|zero) ({_THING})\b")
-_FREE_FROM = re.compile(r"\bfree from\b(.*)")
+# Rule 1. Never a word that could change what the food is made of.
+_HARMLESS = frozenset("""
+ a an and at by for from in into of on or our per s style the to with de di la le du des
+ our your my new one
+ pack packet pk multipack bag box tin can jar tub carton bottle tray pot sachet tube block
+ bunch loaf bulk size family single double twin triple mini small medium large extra big
+ jumbo giant value essential essentials basic basics everyday
+ g kg ml cl l lb lbs oz pint litre liter pcs ct
+ best finest classic original traditional authentic genuine real pure natural simply quality
+ premium luxury special selection choice favourite favorite deluxe gourmet artisan handmade
+ homemade homestyle farmhouse farm country kitchen heritage signature taste tasty delicious
+ perfect ultimate superior super great good british english scottish welsh irish italian
+ french spanish american european local imported organic bio eco fairtrade sustainable
+ responsibly sourced outdoor bred reared grown cage range barn assured grade class
+ fresh freshly chilled frozen ripe ready prepared washed trimmed
+ chopped sliced diced grated shredded cut thick thin fine finely coarse
+ mature mild strong tangy medium matured aged vintage plain all purpose ordinary regular standard
+ greek total
+""".split())
 
-_PLANTS = "oat|soya|soy|almond|coconut|rice|cashew|hemp|pea|hazelnut|macadamia|nut"
-_BETWEEN = ("barista|edition|unsweetened|sweetened|original|organic|creamy|plain|vanilla|"
-            "chocolate|whole|light|ice|single|double|whipping|cooking|sour|greek|style")
-# "Oat Drink" is what oat milk has to be called in Europe.
-_PLANT_DAIRY = re.compile(rf"\b({_PLANTS})s? ?(?:(?:{_BETWEEN}) ){{0,3}}"
-                          r"(milk|drink|cream|butter|cheese|yogh?urt)s?\b")
-_VEGAN = re.compile(r"\b(?:vegan|plant)\b")
-_MEATLESS = re.compile(r"\b(?:vegetarian|veggie|meatless|(?:meat free))\b")
-_INSTEAD = re.compile(r"\b(?:alternative|substitute|replacer|imitation|mock)s?\b")
+# Rule 2, for foods the reference list does not have.
+_ALSO_FOODS = frozenset("seitan quorn tempeh jackfruit mycoprotein lupin hemp spelt "
+                        "ostrich venison cashew sunflower shea".split())
+_SAME = {"soya": "soy", "soja": "soy", "yoghurt": "yogurt", "tinned": "canned",
+         "oatmeal": "oat", "soybean": "soy", "chilli": "chili"}
+# A word that stands for several foods, and what counts as one.
+_KINDS = {"nut": frozenset("nut almond hazelnut walnut cashew pecan pistachio macadamia "
+                           "peanut".split())}
+# Describes the food, or is too general to be one. Dropped, it is mentioned (rule 4).
+_VAGUE = frozenset("""
+ fruit whole fillet filet semi skimmed skim low lower reduced light lite lean less more salted unsalted
+ sweetened unsweetened smoked roasted dried cooked raw hot spicy boneless skinless
+ with without no not non zero added
+""".split())
 
-# What a food must not be known to contain. Not lactose: lactose-free milk is milk.
+# Rule 3. "Free of what" in the words packets use; what is not here still counts, as itself.
+_WHAT = {"dairy": "dairy", "milk": "dairy", "lait": "dairy", "latte": "dairy",
+         "leche": "dairy", "milch": "dairy", "melk": "dairy", "gluten": "gluten",
+         "glutine": "gluten", "lactose": "lactose", "lactosa": "lactose",
+         "lattosio": "lactose", "laktose": "lactose", "lacto": "lactose",
+         "soy": "soy", "meat": "meat"}
+_MEATS = frozenset("meat chicken beef pork ham bacon turkey lamb duck fish tuna salmon prawn "
+                   "sausage".split())
+_FREE = r"(?:free|frei|fri|vrij)"
+_NO = "no|non|not|without|zero|0"
+_NO_ABROAD = "sans?|sin|senza|ohne|zonder|uden|utan"
+# "Free" of something nobody eats, or of a cage.
+_NOT_A_CLAIM = re.compile(r"\bfree range\b|\b(?:cage|gmo|cruelty|hormone|antibiotic|additive|"
+                          r"preservative|pesticide|bpa|plastic|guilt|hassle) free\b"
+                          r"|\bno \d+\b")
+_FREE_FROM = re.compile(r"\bfree from\b(?: (.*))?")
+_X_FREE = re.compile(rf"\b((?:\w+ (?:and|or|n) )*\w+) {_FREE}\b")
+_JOINED = re.compile(rf"\b(\w{{2,}}?){_FREE}\b")
+_NO_X = re.compile(rf"\b(?:{_NO}|{_NO_ABROAD}) (?:added )?(\w+)(?: (?:and|or) (\w+))?\b")
+_LEFT_OVER = re.compile(rf"\b(?:{_FREE}|{_NO_ABROAD})\b")
+_LESS = re.compile(r"\b(\w+?)s?less\b")
+
+# A plant before a dairy word that ends the name is a drink or spread made of the plant.
+# Rule 2 already asks for the plant; this also turns away "Potatoes, mashed, with milk".
+_PLANTS = ("oat|soy|almond|coconut|rice|cashew|hemp|pea|hazelnut|macadamia|nut|pistachio|"
+           "walnut|flax|quinoa|chickpea|potato|peanut|sesame|sunflower|spelt|buckwheat|"
+           "millet|barley|tigernut|pecan|lupin|banana|pumpkin")
+_DAIRY = "milk|drink|cream|butter|cheese|yogurt"
+_PLANT_DAIRY = re.compile(rf"\b({_PLANTS}) ?({_DAIRY})\b")
+_AROUND = frozenset("based barista edition unsweetened sweetened creamy whole light "
+                    "whipping cooking sour".split())
+_FLAVOURS = frozenset({"chocolate", "vanilla"})
+_VEGAN = re.compile(r"\b(?:vegan\w*|plantbased|plant)\b(?: based\b)?")
+_MEATLESS = re.compile(rf"\b(?:vegetarian|veggie)\b|\b({'|'.join(_MEATS)}) (?:style|flavou?r)\b")
+_INSTEAD = re.compile(r"\b(?:alternative|substitute|replacer|imitation|mock|faux|analogue)\b")
+
+# What foodcore must not find in the food. Not lactose: lactose-free milk is milk.
 _CONTAINS = {"gluten": {"gluten", "wheat"}, "wheat": {"wheat"}, "dairy": {"milk"},
-             "nuts": {"tree_nuts"}, "peanuts": {"peanuts"}, "egg": {"egg"},
+             "nut": {"tree_nuts"}, "peanut": {"peanuts"}, "egg": {"egg"},
              "soy": {"soybeans"},
              "vegan": {"milk", "egg", "fish", "crustacean_shellfish", "molluscs"}}
+_DAIRY_FOODS = frozenset({"cheese", "milk", "yogurt", "butter", "cream"})
+
+
+def _stem(word: str) -> str:
+    """One spelling per word, so singular and plural meet. Not always a real word."""
+    if len(word) > 4 and word.endswith(("ies", "ie")):
+        return word.removesuffix("s").removesuffix("ie") + "y"
+    if len(word) > 4 and word.endswith(("oes", "ches", "shes", "sses", "xes")):
+        return word[:-2]
+    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+    return word
 
 
 def _plain(text) -> str:
-    return " ".join(re.findall(r"[^\W_]+", (text or "").lower()))
+    """Lower-case words without accents or punctuation; "G.F." and "g f" become "gf"."""
+    text = unicodedata.normalize("NFKD", (text or "").lower())
+    text = "".join(c for c in text if not unicodedata.combining(c)).replace("'", "")
+    words = [_stem(w) for w in re.findall(r"[^\W_]+", text)]
+    text = " ".join(_SAME.get(w, w) for w in words)
+    text = re.sub(r"\bsoymilk\b", "soy milk", text)
+    return re.sub(r"\b([dg]) f\b", r"\1f", text)
 
 
-def _things(text) -> set[str]:
-    return {_FREE[w.removesuffix("s")] for w in re.findall(rf"\b{_THING}\b", text)}
+def _what(word: str) -> str:
+    return _WHAT.get(word, word)
 
 
-def claims(text) -> frozenset:
-    """What a name says about itself, as a set of plain words: "dairy", "vegan"..."""
-    text = _plain(text)
+@lru_cache(maxsize=8192)
+def _read(text: str) -> tuple[frozenset, str]:
+    """(claims, the rest) of a plain name. A claim is "free:<what>", "vegan", ..."""
     said = set()
-    for m in [*_X_FREE.finditer(text), *_NO_X.finditer(text)]:
-        said |= _things(m[1])
-    for m in _FREE_FROM.finditer(text):
+    text = _NOT_A_CLAIM.sub(" ", text)
+
+    def take(pattern, claim):
+        nonlocal text
+
+        def one(m):
+            found = claim(m)
+            if not found:
+                return m[0]
+            said.update(found)
+            return " "
+        text = " ".join(pattern.sub(one, text).split())
+
+    def free(words):
+        return {f"free:{_what(w)}" for w in words if w and w not in ("and", "or", "n")}
+
+    def named(m):
         # "Free From White Bread" does not say from what, so no food can say the same.
-        said |= _things(m[1]) or {"unnamed"}
+        known = [w for w in (m[1] or "").split() if w in _WHAT or w in _CONTAINS]
+        return free(known) or {"unnamed"}
+
+    def negated(m):
+        words = [w for w in m.groups() if w]
+        if m[0].split()[0] in _NO.split("|"):       # "no bake" is not a claim
+            words = [w for w in words if _what(w) in _CONTAINS or w in _WHAT
+                     or w in food_words()]
+        return free(words)
+
     if re.search(r"\bgf\b", text):
-        said.add("gluten")
-    for m in _PLANT_DAIRY.finditer(text):
-        food = {"drink": "milk", "yoghurt": "yogurt"}.get(m[2], m[2])
-        said.add(f"{'soy' if m[1] == 'soya' else m[1]} {food}")
-    if _VEGAN.search(text):
-        said.add("vegan")
-    if _MEATLESS.search(text):
-        said.add("meatless")
-    if _INSTEAD.search(text):
-        said.add("dairy" if re.search(r"\bdairy (?:free )?(?:alternative|substitute)", text)
-                 else "instead")
-    return frozenset(said)
+        said.add("free:gluten")
+    if re.search(r"\bdf\b", text):
+        said.add("free:dairy")
+    text = re.sub(r"\b[dg]f\b", " ", text)
+    take(re.compile(r"\bdairy (?:alternative|substitute)\b"), lambda m: {"free:dairy"})
+    take(_FREE_FROM, named)
+    take(_X_FREE, lambda m: free(_only_listed(m[1])))
+    take(_JOINED, lambda m: free([_stem(m[1])]))
+    take(_LESS, lambda m: free([m[1]]) if m[1] in _MEATS or _what(m[1]) in _CONTAINS else None)
+    take(_NO_X, negated)
+    take(re.compile(r"\blacto(?!se\b|bac)\w*\b"), lambda m: {"free:lactose"})
+    take(_LEFT_OVER, lambda m: {"unnamed"})
+    take(_VEGAN, lambda m: {"vegan"})
+    take(_MEATLESS, lambda m: {"free:meat"})
+    take(_INSTEAD, lambda m: {"instead"})
+    return frozenset(said), text
 
 
-def _says(claim: str, food: frozenset) -> bool:
+def _only_listed(text: str) -> list[str]:
+    """The end of "white bread gluten and dairy": words joined by "and"."""
+    words = text.split()
+    out = [words[-1]]
+    while len(words) >= 3 and words[-2] in ("and", "or", "n"):
+        words = words[:-2]
+        out.append(words[-1])
+    return out
+
+
+def _ends_in_plant_dairy(text: str) -> set[str]:
+    """Only where the dairy word ends the name: "almond milk chocolate" is chocolate."""
+    words = [w for w in text.split()
+             if w not in _HARMLESS and w not in _AROUND and not w.isdigit()]
+    words = [w for w in words[:-1] if w not in _FLAVOURS] + words[-1:]
+    return _plant_dairy(" ".join(words[-2:]))
+
+
+def _plant_dairy(text: str) -> set[str]:
+    return {f"{plant} {'milk' if dairy == 'drink' else dairy}"
+            for plant, dairy in _PLANT_DAIRY.findall(text)}
+
+
+class Asked:
+    """What a product's names say it is: `claims`, and the `words` of its own name that
+    a food must account for."""
+
+    def __init__(self, name: str, without_brand: str, *also: str):
+        # The brand can be the part that says "Free From", so claims are read with it.
+        # `also`, its family and concept, count for what they claim and not word by
+        # word: "Dairy" as a family says nothing about what the name left out.
+        self.claims = frozenset()
+        for text in (name, *also):
+            claims, rest = _read(_plain(text))
+            self.claims |= claims | _ends_in_plant_dairy(rest)
+        _, rest = _read(_plain(without_brand))
+        self.words = frozenset(w for w in rest.split() if not w.isdigit())
+
+
+def names_only_a_claim(asked: Asked, text: str) -> bool:
+    """Whether these words are just what the product is free from. "Pain sans gluten"
+    must not be looked up as "gluten"."""
+    words = [w for w in _plain(text).split() if w not in _HARMLESS]
+    return all(f"free:{_what(w)}" in asked.claims for w in words)
+
+
+def food_words() -> frozenset:
+    """Every word in the names of the reference foods, brands in capitals apart."""
+    return food_reference.name_words(_vocabulary) | _ALSO_FOODS
+
+
+def _vocabulary(names) -> frozenset:
+    return frozenset(w for name in names
+                     for w in _plain(re.sub(r"\b[A-Z][A-Z'&-]+\b", " ", name)).split()
+                     if not w.isdigit())
+
+
+def _says(claim: str, food: frozenset, plants: set) -> bool:
     """Whether a food's own claims cover one of the product's."""
-    if claim in food:
+    if claim in food or claim in plants:
         return True
-    plant_dairy = any(" " in c for c in food)
-    if claim in ("dairy", "vegan", "instead"):
-        return "vegan" in food or plant_dairy
-    if claim == "lactose":
-        return bool({"dairy", "vegan"} & food) or plant_dairy
-    return claim == "meatless" and "vegan" in food
+    if claim in ("free:dairy", "free:lactose", "vegan", "instead"):
+        return ("vegan" in food or bool(plants)
+                or (claim == "free:lactose" and "free:dairy" in food))
+    if claim.removeprefix("free:") in _MEATS:
+        return bool({"free:meat", "vegan"} & food)
+    if claim == "free:fat":
+        return "free:milkfat" in food
+    return False
 
 
-def fits(asked: frozenset, name: str) -> bool:
-    """Whether a food of this name can be the product that claims `asked`."""
-    if not asked:
-        return True
-    food = claims(name)
-    if not all(_says(claim, food) for claim in asked):
-        return False
-    # Saying it is not enough: "Puddings, coconut cream, ... prepared with whole milk".
-    # The plant's own milk is taken out first, or soy yogurt would count as dairy.
-    allergens = set().union(*(_CONTAINS.get("dairy" if " " in c else c, set())
-                              for c in asked))
-    rest = _PLANT_DAIRY.sub(" ", _plain(name))
-    return not allergens or not food_reference.contains_allergen(rest, frozenset(allergens))
+def unmatched(asked: Asked, matched_on: str, food_name: str) -> frozenset | None:
+    """None when the food may not be suggested. Otherwise the words of the product's
+    name that nothing is known about and that neither the look-up nor the food has.
+
+    `matched_on` is what was looked up. foodcore only returns foods with every word of
+    it, or the one it has reviewed as its ordinary meaning.
+    """
+    name = _plain(food_name)
+    food, _ = _read(name)
+    # Peanut butter is no dairy, but it is not what "Vegan Butter" means either.
+    plants = {p for p in _plant_dairy(name)
+              if not p.endswith("butter") or p.split()[0] in asked.words}
+    have = set(name.split())
+    if "nonfat" in have or "skim" in have:
+        food |= {"free:fat"}
+    if not all(_says(claim, food, plants) or _is_dairy_anyway(claim, name)
+               for claim in asked.claims):
+        return None
+    if _contradicts(asked.claims, name):
+        return None
+    have |= set(_plain(matched_on).split())
+    if plants:
+        have.add("drink")
+    unknown = set()
+    for word in asked.words - have - _HARMLESS:
+        if _KINDS.get(word, frozenset()) & have:
+            continue
+        if word in food_words() and word not in _VAGUE:
+            return None
+        unknown.add(word)
+    return frozenset(unknown)
+
+
+def _is_dairy_anyway(claim: str, name: str) -> bool:
+    """"Vegetarian Cheddar" is cheese: the word is about the rennet, not about meat."""
+    return claim == "free:meat" and name.split()[:1] and name.split()[0] in _DAIRY_FOODS
+
+
+def _contradicts(claims, name: str) -> bool:
+    """A food can say it and contain it: "coconut cream, ... prepared with whole milk".
+    The plant's own milk is taken out first, or soy yogurt would count as dairy."""
+    allergens = set()
+    for claim in claims:
+        what = "dairy" if " " in claim else claim.removeprefix("free:")
+        allergens |= _CONTAINS.get(what, set())
+    return bool(allergens) and food_reference.contains_allergen(
+        _PLANT_DAIRY.sub(" ", name), frozenset(allergens))

@@ -138,11 +138,14 @@ container never serves a request. A branch must be bootable on its own.
   undoing a confirmed stale food leaves it stale rather than quietly confirming it. Undo is
   refused (409) once the product has changed again. One gap remains: if somebody clears a food
   and then chooses the same one again, the values are identical and an older undo still applies.
-- **A suggestion never contradicts the product's name.** "Oat Milk" is not offered cow's milk,
-  nor "Gluten Free Flour" wheat flour: a food is suggested only if its own name makes the same
-  free-from, plant-based or substitute claim (`services/food_claims.py`), and foodcore's
-  allergen screening is a second check. When that leaves nothing, the screen says why. It
-  errs towards nothing, because search still finds everything. There is no list of brands.
+- **A suggestion never contradicts the product's name.** A look-up often uses only part of the
+  name, and it may leave out only words known to be harmless (`services/food_claims.py`): pack
+  words, numbers, the brand, quality and marketing words. A word left out that is a food in the
+  dataset, or a claim ("dairy free", "sans gluten", "vegan"), withholds the food unless the
+  food's name says it too; foodcore's allergen screening is a second check on claims. Any other
+  word is unknown: the food is still suggested, never as a clear match, and the screen says which
+  words it was matched on. A gap in a word list therefore costs a suggestion or shows that note.
+  It is wrong only if a word is wrongly listed as harmless.
 - **"Could not look" is never "no such food".** If the dataset is missing or cannot be read, the
   screens say matching is unavailable instead of reporting good matches as gone.
 - **Cost of the queue** (`GET /products/food-queue`): one SQL query for the household, one

@@ -10,6 +10,8 @@ const props = defineProps({
   suggestions: { type: Array, default: () => [] },   // [{ foodKey, name }]
   strong: { type: Boolean, default: false },          // the first is the one clear match
   withheld: { type: Boolean, default: false },        // none, because of what the name says
+  matchedOn: { type: String, default: '' },           // part of the name was not understood
+  skippable: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
   offline: { type: Boolean, default: false },
   saving: { type: String, default: '' },              // foodKey being saved
@@ -36,13 +38,15 @@ const foods = computed(() => ({ idle: props.suggestions, ready: results.value })
       <template v-else-if="status === 'error'">
         Search didn’t work. <button type="button" class="linkbtn" @click="retry">Try again</button></template>
       <template v-else-if="status === 'idle' && !suggestions.length && withheld">
-        Nothing in the list says the same as this name (like “gluten free” or “oat milk”), so Edibl doesn’t guess. You can still search.</template>
+        Edibl has no safe suggestion for this name. Search{{ skippable ? ', or skip for now.' : ' for it instead.' }}</template>
       <template v-else-if="status === 'idle' && !suggestions.length">
         No suggestions for this one. Search for the kind of food, not the brand.</template>
     </div>
 
     <p v-if="foods.length" :id="labelId" class="f-label">
       {{ status === 'idle' ? 'Suggestions' : 'Results' }}: tap one to save it</p>
+    <p v-if="status === 'idle' && foods.length && matchedOn" class="p-status">
+      Matched on “{{ matchedOn }}” only. Check that it’s the same food.</p>
     <ul v-if="foods.length" class="foods" :aria-labelledby="labelId">
       <li v-for="(f, i) in foods" :key="f.foodKey">
         <button type="button" class="food" :disabled="disabled" :title="f.name"

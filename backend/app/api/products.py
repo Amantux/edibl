@@ -265,7 +265,7 @@ def food_identity(product_id):
     }
     suggest = bool(request.args.get("suggest"))
     if suggest:
-        out.update(suggestions=[], strong=False, withheld=False)
+        out.update(food_queue.NO_SUGGESTIONS)
     try:
         # All read before any is reported: half an answer would claim to be current
         # with no food to show.
@@ -284,6 +284,25 @@ def food_identity(product_id):
 EXPECTED_MAX = 512     # a real one is under 300 characters
 
 
+def _parsed(text) -> object:
+    """JSON a client sent, or a 400. Read here and not by `get_json(silent=True)`: that
+    turns a truncated body into "no body", which would skip the `expected` check, and
+    lets a deeply nested one through as a server error."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        abort(400)
+
+
+def _body() -> dict:
+    """This request's JSON object; {} when it has no body at all."""
+    text = request.get_data()
+    data = _parsed(text) if text.strip() else {}
+    if not isinstance(data, dict):
+        abort(400)
+    return data
+
+
 def _expected():
     """The state the person was looking at, if the client sent one (optional).
 
@@ -294,13 +313,9 @@ def _expected():
         text = request.args.get("expected", "null")
         if len(text) > EXPECTED_MAX:
             abort(400)
-        try:
-            expected = json.loads(text)
-        except (ValueError, RecursionError):
-            abort(400)
+        expected = _parsed(text)
     else:
-        data = request.get_json(silent=True)
-        expected = data.get("expected") if isinstance(data, dict) else None
+        expected = _body().get("expected")
     if expected is not None and not food_identity_writes.valid_state(expected):
         abort(400)
     return expected
@@ -335,7 +350,7 @@ def set_food_identity(product_id):
                                            identity_for_key, is_available,
                                            resolve_identity)
     p = _get(product_id)
-    data = request.get_json(silent=True) or {}
+    data = _body()
     key = str(data.get("foodKey") or "").strip()
 
     not_loaded = {"error": "The list of foods isn\u2019t loaded, so nothing was saved."}
@@ -407,7 +422,7 @@ def undo_food_identity(product_id):
     choice, possibly somebody else's.
     """
     p = _get(product_id)
-    done = food_identity_writes.undo(p, request.get_json(silent=True))
+    done = food_identity_writes.undo(p, _body())
     if done is None:
         return jsonify({"error": "That is not something that can be undone."}), 400
     if not done:

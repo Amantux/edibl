@@ -50,13 +50,14 @@ def _lookups(name, brand, concept, family):
 
     The dataset has to contain EVERY word it is given, so one it does not use
     ("Mature Cheddar", "Tinned Tomatoes") finds nothing. English puts the food last,
-    so the end of the name is tried too. What was left out may have mattered, which
-    is why that is never reported as one clear answer.
+    so the end of the name is tried too. food_claims decides whether what was left out
+    allows the food at all.
     """
-    # USDA writes it as one word.
+    # The dataset's own spellings.
     text = re.sub(r"\bsoya?[ -](?:milk|drink)\b", "soymilk", without_brand(name, brand),
                   flags=re.IGNORECASE)
-    words = _PACK_SIZE.sub(" ", text).split()
+    text = re.sub(r"\btinned\b", "canned", text, flags=re.IGNORECASE)
+    words = text.split()
     yield " ".join(words), True
     if len(words) > 2:
         yield " ".join(words[-2:]), False
@@ -66,26 +67,38 @@ def _lookups(name, brand, concept, family):
         yield words[-1], False
 
 
+NO_SUGGESTIONS = {"suggestions": [], "strong": False, "withheld": False, "matchedOn": ""}
+
+
 def suggestions_for(name, brand, concept, family) -> dict:
     """Up to five foods for a product, from the first of its names that finds any.
 
-    None that contradicts what the product says it is (food_claims). `withheld` tells
-    the screen that this is why there are none.
+    None that contradicts the name (food_claims). `withheld`: there are none for that
+    reason. `matchedOn`: the words they were found by, when some of the rest of the name
+    is unknown, so that the screen can say so.
     """
-    # The whole name: the brand may be the part that says "Free From".
-    asked = food_claims.claims(name) | food_claims.claims(family) | food_claims.claims(concept)
+    name = _PACK_SIZE.sub(" ", name or "")
+    asked = food_claims.Asked(name, without_brand(name, brand), family, concept)
+    withheld = bool(asked.claims)
     tried = []
     for text, whole in _lookups(name, brand, concept, family):
         text = (text or "").strip()
-        if not text or text.lower() in tried:
+        if (not text or text.lower() in tried
+                or food_claims.names_only_a_claim(asked, text)):
             continue
         tried.append(text.lower())
         strong, found = food_reference.suggest(text)
-        foods = [f for f in found if food_claims.fits(asked, f["name"])]
+        judged = [(f, food_claims.unmatched(asked, text, f["name"])) for f in found]
+        foods = [(f, unknown) for f, unknown in judged if unknown is not None]
+        withheld = withheld or len(foods) < len(found)
         if foods:
-            return {"suggestions": foods[:food_reference.SUGGESTIONS_MAX],
-                    "strong": strong and whole and foods[0] == found[0], "withheld": False}
-    return {"suggestions": [], "strong": False, "withheld": bool(asked)}
+            foods = foods[:food_reference.SUGGESTIONS_MAX]
+            unknown = any(words for _, words in foods)
+            return {"suggestions": [f for f, _ in foods],
+                    "strong": (strong and whole and not unknown
+                               and foods[0][0] == found[0]),
+                    "withheld": False, "matchedOn": text if unknown else ""}
+    return {**NO_SUGGESTIONS, "withheld": withheld}
 
 
 def _in_scope(gid):

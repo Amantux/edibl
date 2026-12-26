@@ -30,6 +30,9 @@ Two things of one name are kept as two products when the brand or group says the
 "Milk" by Oatly is no longer filed under your ordinary "Milk". Stock that was filed together
 before stays together, so check products like that once.
 
+**Edibl can only judge what you wrote down.** A plant drink saved as just "Milk", with no
+brand or group, still counts as milk, so give products like that their full name or brand.
+
 **AI keys now stay with the server they were saved for.** Edibl keeps one server and
 key per provider, for chat and for each background task. Switching provider and back
 no longer mixes them up, and a key you save from now on is sent only to the server

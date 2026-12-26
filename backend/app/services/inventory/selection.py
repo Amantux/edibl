@@ -64,8 +64,12 @@ def _converter_for(lot):
     from ..food_reference import key_is_current
     if not key_is_current(key, getattr(product, "food_key_dataset_version", "") or ""):
         return convert
+    # A food the household added: by its own measure, which the relationship only
+    # finds in the product's own household. None refuses, as for an unknown key.
+    from .. import own_foods
+    density = own_foods.grams_per_ml(product.own_food) if own_foods.is_own(key) else None
     return lambda value, from_unit, to_unit: convert_for_food_key(
-        value, from_unit, to_unit, key)
+        value, from_unit, to_unit, key, density)
 
 
 def plan_consumption(lots, amount, demand_unit=None, policy=PREFER_OPEN_FEFO):

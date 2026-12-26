@@ -1,0 +1,346 @@
+"""Foods a household describes itself, for what the reference dataset does not have.
+
+Their key is "own:<uuid>", stored in `Product.food_key` like any other, so every
+reader of that column has to know the prefix. The rules:
+
+* A key belongs to one household, and every lookup here takes the group id. A key
+  guessed from another household names nothing, exactly like one that never existed.
+* FoodCore knows nothing about these foods. They convert between volume and weight
+  only by a measure a person gave them, and refuse without one (`grams_per_ml`).
+* Nothing is inferred from the description, least of all allergens.
+
+A weight copied from a similar food ("about the same as flour") is an estimate, and
+foodcore's own estimates are refused (ADR-0002: a float cannot say it is one). This
+one converts, because a person picked that comparison for this food on purpose; it is
+stored as `source="similar"` and shown with "about" wherever it appears.
+"""
+import re
+from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
+
+from sqlalchemy.exc import IntegrityError
+
+from ..extensions import db
+from ..models import OWN_FOOD_PREFIX, OwnFood, OwnFoodMeasure, Product
+from . import food_reference
+from .quantity import convert_for_food_key, unit_factor
+
+NAME_MAX = 120
+DESCRIPTION_MAX = 500
+PER_HOUSEHOLD = 500
+WEIGHT_MAX = Decimal(100_000)
+
+# (label, amount, unit). A part of a cup is an amount, not a unit of its own, and
+# stays a fraction: a third has no exact decimal.
+VOLUMES = (
+    ("teaspoon", "1", "tsp"), ("tablespoon", "1", "tbsp"), ("¼ cup", "1/4", "cup"),
+    ("⅓ cup", "1/3", "cup"), ("½ cup", "1/2", "cup"), ("cup", "1", "cup"),
+    ("ml", "1", "ml"), ("fl oz", "1", "fl oz"),
+)
+WEIGHTS = (("grams", "g"), ("ounces", "oz"))
+
+# "About the same as". Dataset keys, never figures: the weights are FoodCore's. An
+# item it stops giving a figure for drops out of the list. Brown sugar is missing for
+# that reason: USDA only has it packed or loose, which differ by half.
+SIMILAR = (
+    ("Flour", "usda:168894"), ("Sugar", "usda:169655"),
+    ("Powdered sugar", "usda:169656"), ("Cocoa", "usda:169593"),
+    ("Oats", "usda:173904"), ("Butter", "usda:173410"), ("Oil", "usda:172370"),
+    ("Honey", "usda:169640"), ("Milk", "usda:171265"), ("Water", "usda:173647"),
+)
+# Grams per ml. Puffed cereal is about 0.06 and golden syrup 1.4; outside this a
+# weight is much more likely a slip than a food. The form warns; it does not refuse.
+PLAUSIBLE = (0.05, 2.0)
+
+
+class Invalid(Exception):
+    """What a person typed cannot be stored. The message is written for them."""
+
+
+class Duplicate(Exception):
+    """This household already has a food of that name."""
+
+    def __init__(self, food):
+        super().__init__("duplicate")
+        self.food = food
+
+
+def is_own(key) -> bool:
+    return isinstance(key, str) and key.startswith(OWN_FOOD_PREFIX)
+
+
+def get(gid, key) -> OwnFood | None:
+    if not is_own(key):
+        return None
+    return db.session.query(OwnFood).filter_by(group_id=gid, food_key=key).first()
+
+
+def all_for(gid) -> list[OwnFood]:
+    return (db.session.query(OwnFood).filter_by(group_id=gid)
+            .order_by(OwnFood.name_key).all())
+
+
+# ---- what a person typed ----
+
+def name_key(name: str) -> str:
+    """Two spellings that differ only in case or spaces are one food."""
+    return "".join(name.casefold().split())
+
+
+def _text(value, limit: int, what: str, lines: bool = False) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise Invalid(f"The {what} has to be text.")
+    keep = "\n" if lines else ""
+    value = "".join(c if c.isprintable() or c in keep else " " for c in value)
+    value = value.strip() if lines else " ".join(value.split())
+    if len(value) > limit:
+        raise Invalid(f"The {what} can be at most {limit} characters.")
+    return value
+
+
+def _amount(text) -> Fraction:
+    """"1", "0.5" or "1/3" as an exact number."""
+    text = str(text).strip()
+    if not re.fullmatch(r"\d{1,5}(\.\d{1,4})?|\d{1,3}/[1-9]\d{0,2}", text):
+        raise Invalid("Choose a measure, like 1 cup.")
+    amount = Fraction(text)
+    if amount <= 0:
+        raise Invalid("The measure has to be more than zero.")
+    return amount
+
+
+def _weight(value) -> Decimal:
+    try:
+        weight = Decimal(str(value).strip())
+    except InvalidOperation:
+        weight = None
+    if (weight is None or isinstance(value, bool) or not weight.is_finite()
+            or not 0 < weight <= WEIGHT_MAX or not round(weight, 3)):
+        raise Invalid("The weight has to be a number above zero, or left blank.")
+    return round(weight, 3)
+
+
+def _measure(data) -> dict | None:
+    """One volume measure, or None when its weight was left blank."""
+    if not isinstance(data, dict):
+        raise Invalid("Choose a measure, like 1 cup.")
+    if data.get("weight") in (None, ""):
+        return None
+    if data.get("kind", "volume") != "volume":
+        raise Invalid("Only a volume can be weighed.")
+    unit, weight_unit = data.get("unit"), data.get("weightUnit")
+    if unit not in [u for _, _, u in VOLUMES]:
+        raise Invalid("Choose a measure, like 1 cup.")
+    if weight_unit not in [u for _, u in WEIGHTS]:
+        raise Invalid("Give the weight in grams or ounces.")
+    amount = str(data.get("amount")).strip()
+    _amount(amount)
+    weight = _weight(data["weight"])
+    # "About the same as flour" is only true while it IS flour's figure.
+    similar = data.get("similarTo")
+    if similar and weight != _similar_weight(similar, amount, unit, weight_unit):
+        similar = None
+    return {"kind": "volume", "amount": amount, "unit": unit, "weight": weight,
+            "weight_unit": weight_unit, "source": "similar" if similar else "person",
+            "source_ref": similar or ""}
+
+
+def clean(data) -> dict:
+    """A request body as {name, description, measures}. Raises Invalid."""
+    if not isinstance(data, dict):
+        raise Invalid("Give the food a name.")
+    name = _text(data.get("name"), NAME_MAX, "name")
+    if not name:
+        raise Invalid("Give the food a name.")
+    measures = data.get("measures") or []
+    if not isinstance(measures, list) or len(measures) > 1:
+        raise Invalid("Only one measure can be saved.")
+    return {"name": name,
+            "description": _text(data.get("description"), DESCRIPTION_MAX,
+                                 "description", lines=True),
+            "measures": [m for m in map(_measure, measures) if m]}
+
+
+# ---- writes ----
+
+def _named(gid, key, but=None):
+    return db.session.query(OwnFood).filter(
+        OwnFood.group_id == gid, OwnFood.name_key == key, OwnFood.food_key != but).first()
+
+
+@contextmanager
+def _one_of_a_name(gid, name):
+    """Turn losing a race for a name (the unique constraint) into Duplicate, with the
+    whole transaction rolled back. Not a savepoint: on SQLite one that opens the
+    transaction COMMITS when it is released, and the food would outlive its match."""
+    try:
+        yield
+    except IntegrityError:
+        db.session.rollback()
+        other = _named(gid, name_key(name))
+        if other is None:
+            raise
+        raise Duplicate(other) from None
+
+
+def _fill(food: OwnFood, values: dict) -> None:
+    """Put `values` on a new or stored food and flush, without committing. Raises
+    Duplicate, with nothing written."""
+    other = _named(food.group_id, name_key(values["name"]), but=food.food_key)
+    if other is not None:
+        raise Duplicate(other)
+    food.name, food.name_key = values["name"], name_key(values["name"])
+    food.description = values["description"]
+    old = {m.kind: m for m in food.measures}
+    rows = []
+    for m in values["measures"]:
+        row = old.get(m["kind"]) or OwnFoodMeasure()
+        for column, value in m.items():
+            setattr(row, column, value)
+        rows.append(row)
+    food.measures = rows
+    db.session.add(food)
+    db.session.flush()
+
+
+def add(gid, values: dict) -> OwnFood:
+    """A new food, NOT committed: the caller's match or import commits it."""
+    if db.session.query(OwnFood).filter_by(group_id=gid).count() >= PER_HOUSEHOLD:
+        raise Invalid(f"You can add at most {PER_HOUSEHOLD} foods of your own.")
+    food = OwnFood(food_key=OwnFood.new_key(), group_id=gid)
+    _fill(food, values)
+    return food
+
+
+def add_for(product, values: dict) -> OwnFood:
+    """`add`, for one product: another device adding the same name at the same moment
+    is a Duplicate too. (An import lets that fail as a whole, so it can be repeated.)"""
+    with _one_of_a_name(product.group_id, values["name"]):
+        return add(product.group_id, values)
+
+
+def edit(food: OwnFood, values: dict) -> None:
+    """Conversions from now on use the new measure. Stock and history hold plain
+    amounts worked out when they were recorded, so nothing there changes."""
+    with _one_of_a_name(food.group_id, values["name"]):
+        _fill(food, values)
+        db.session.commit()
+
+
+def _users(food):
+    return db.session.query(Product).filter(Product.group_id == food.group_id,
+                                            Product.food_key == food.food_key)
+
+
+def used_by(food: OwnFood) -> list[str]:
+    return [p.name for p in _users(food).order_by(Product.name).all()]
+
+
+def delete(food: OwnFood) -> None:
+    """Its products go back to having no food, and so back into the queue."""
+    _users(food).update({"food_key": "", "food_key_dataset_version": "",
+                         "food_match_dismissed_at": None}, synchronize_session=False)
+    db.session.delete(food)
+    db.session.commit()
+
+
+def delete_if_unused(gid, key) -> None:
+    food = get(gid, key)
+    if food is not None and _users(food).first() is None:
+        db.session.delete(food)
+        db.session.commit()
+
+
+# ---- weight ----
+
+def grams_per_ml(food: OwnFood | None) -> Fraction | None:
+    """The density a person's own measure implies, exactly, or None."""
+    m = next((m for m in food.measures if m.kind == "volume"), None) if food else None
+    if m is None:
+        return None
+    return (Fraction(m.weight) * unit_factor(m.weight_unit)
+            / (_amount(m.amount) * unit_factor(m.unit)))
+
+
+def _similar_weight(key, amount: str, unit: str, weight_unit: str) -> Decimal | None:
+    """FoodCore's weight for a listed food, rounded as the form shows it."""
+    if key not in [k for _, k in SIMILAR]:
+        return None
+    grams = convert_for_food_key(float(_amount(amount)), unit, "g", key)
+    if not grams:
+        return None
+    weight = Decimal(grams / float(unit_factor(weight_unit)))
+    return round(weight, 0 if weight >= 100 else 1 if weight >= 10 else 2)
+
+
+def measure_options() -> dict:
+    """Everything the form offers: the choices, their sizes, and the quick fills.
+    The sizes and figures go to the form so that it holds none of its own."""
+    similar = []
+    for label, key in SIMILAR:
+        weights = {f"{amount} {unit}": {
+            w: _number(_similar_weight(key, amount, unit, w)) for _, w in WEIGHTS}
+            for _, amount, unit in VOLUMES}
+        if all(v for by_unit in weights.values() for v in by_unit.values()):
+            similar.append({"foodKey": key, "label": label, "weights": weights})
+    return {
+        "volumes": [{"label": label, "amount": a, "unit": u,
+                     "ml": float(_amount(a) * unit_factor(u))} for label, a, u in VOLUMES],
+        "weights": [{"label": label, "unit": u, "grams": float(unit_factor(u))}
+                    for label, u in WEIGHTS],
+        "similar": similar,
+        "plausible": list(PLAUSIBLE),
+        "limits": {"name": NAME_MAX, "description": DESCRIPTION_MAX},
+    }
+
+
+# ---- finding one ----
+
+def _tokens(text) -> set[str]:
+    return set(food_reference.words(text or ""))
+
+
+def search(gid, text: str, limit: int) -> list[dict]:
+    """The household's foods whose name has every word typed, or its beginning."""
+    asked = _tokens(text[:NAME_MAX])
+    if not asked:
+        return []
+    return [brief(f) for f in all_for(gid)
+            if all(any(w.startswith(a) for w in _tokens(f.name)) for a in asked)][:limit]
+
+
+def suggest(foods, texts) -> tuple[list[dict], bool]:
+    """(foods whose whole name occurs in one of a product's names, is the first one
+    exactly its name?). "Gochujang" is suggested for "Hot gochujang 500g"."""
+    names = [_tokens(t) for t in texts]
+    found = [(own == names[0], f) for f in foods
+             if (own := _tokens(f.name)) and any(own <= name for name in names)]
+    found.sort(key=lambda hit: (not hit[0], -len(hit[1].name)))
+    return [brief(f) for _, f in found], bool(found) and found[0][0]
+
+
+# ---- out ----
+
+def _number(value):
+    return None if value is None else float(value)
+
+
+def measure_out(m: OwnFoodMeasure) -> dict:
+    out = {"kind": m.kind, "amount": m.amount, "unit": m.unit,
+           "weight": _number(m.weight), "weightUnit": m.weight_unit, "source": m.source}
+    if m.source == "similar":
+        out["similarTo"] = m.source_ref
+    return out
+
+
+def brief(food: OwnFood) -> dict:
+    """A row in the picker."""
+    return {"foodKey": food.food_key, "name": food.name, "own": True,
+            "description": food.description}
+
+
+def out(food: OwnFood) -> dict:
+    return {**brief(food), "measures": [measure_out(m) for m in food.measures]}

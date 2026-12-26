@@ -462,6 +462,7 @@ def _register_blueprints(app):
     from .api.jobs import bp as jobs_bp
     from .api.locations import bp as locations_bp
     from .api.misc import bp as misc_bp
+    from .api.own_foods import bp as own_foods_bp
     from .api.products import bp as products_bp
     from .api.shopping import bp as shopping_bp
     from .api.stock import bp as stock_bp
@@ -472,7 +473,8 @@ def _register_blueprints(app):
 
     for bp in (users_bp, tokens_bp, locations_bp, products_bp, stock_bp,
                shopping_bp, dashboard_bp, integrations_bp, assistant_bp,
-               data_bp, misc_bp, ha_bp, units_bp, jobs_bp, suggestions_bp):
+               data_bp, misc_bp, ha_bp, units_bp, jobs_bp, suggestions_bp,
+               own_foods_bp):
         app.register_blueprint(bp, url_prefix="/api/v1")
 
 

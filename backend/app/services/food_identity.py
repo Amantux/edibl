@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from ..extensions import db
 from ..models import Product, utcnow
+from . import own_foods
 
 
 def _iso(at: datetime | None) -> str | None:
@@ -58,6 +59,12 @@ def valid_state(value) -> bool:
     return _parse(value) is not None
 
 
+def holds(p, expected: dict) -> bool:
+    """Whether the product is still as `expected`. For wording only: the write that
+    follows checks again, in the UPDATE itself."""
+    return _parse(state(p)) == _parse(expected)
+
+
 def _replace(p, expected: dict | None, values: dict) -> bool:
     """Write `values`, only if the row still holds `expected`. True if it did.
 
@@ -70,7 +77,8 @@ def _replace(p, expected: dict | None, values: dict) -> bool:
         column = getattr(Product, column)
         q = q.filter(column.is_(None) if value is None else column == value)
     done = q.update(values, synchronize_session=False) == 1
-    db.session.commit()
+    # A refused write takes the food just added for it along (own_foods.add).
+    db.session.commit() if done else db.session.rollback()
     db.session.refresh(p)
     return done
 
@@ -111,10 +119,19 @@ def undo(p, token) -> bool | None:
     The old key is restored with the version it was chosen in, not today's, so
     undoing a "still right" on a stale food leaves it stale, as it was. It is not
     re-checked against the dataset: an unknown key is inert, and it was there.
+
+    `added` says the write also created the food it chose, so undoing it removes that
+    food again unless another product has come to use it.
     """
     if not isinstance(token, dict):
         return None
     restore, replacing = _parse(token.get("restore")), _parse(token.get("replacing"))
     if restore is None or replacing is None:
         return None
-    return _replace(p, replacing, restore)
+    if own_foods.is_own(restore["food_key"]) and not own_foods.get(
+            p.group_id, restore["food_key"]):
+        return False                    # deleted since, so it cannot come back
+    done = _replace(p, replacing, restore)
+    if done and token.get("added") is True:
+        own_foods.delete_if_unused(p.group_id, replacing["food_key"])
+    return done

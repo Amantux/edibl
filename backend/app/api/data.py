@@ -13,7 +13,9 @@ from flask import Blueprint, request, jsonify, Response
 from sqlalchemy.orm import selectinload
 
 from ..extensions import db
-from ..models import Product, Location, StockLot, ShoppingItem, utcnow
+from ..models import (Location, OwnFood, Product, ShoppingItem, StockLot, utcnow)
+from ..services import own_foods
+from ..services.stock_loading import product_load_opts
 from ..auth import (login_required, owner_required, instance_admin_required,
                     current_group)
 from ..schemas.serializers import (product_out, location_out, stock_out,
@@ -42,9 +44,12 @@ def export():
         "exportedAt": iso(utcnow()),
         "group": current_group().name,
         "locations": [location_out(loc, with_counts=False) for loc in q(Location).all()],
-        "products": [product_out(p) for p in q(Product).all()],
+        "ownFoods": [own_foods.out(f) for f in q(OwnFood)
+                     .options(selectinload(OwnFood.measures)).all()],
+        "products": [product_out(p) for p in
+                     q(Product).options(*product_load_opts()).all()],
         "stock": [stock_out(s) for s in q(StockLot).filter_by(finished=False)
-                  .options(selectinload(StockLot.product),
+                  .options(selectinload(StockLot.product).options(*product_load_opts()),
                            selectinload(StockLot.location)).all()],
         "shopping": [shopping_out(i) for i in q(ShoppingItem).all()],
     })
@@ -115,7 +120,7 @@ def data_import():
     Never deletes — safe to run against a populated instance."""
     gid = current_group().id
     data = request.get_json(force=True) or {}
-    counts = {"locations": 0, "products": 0, "stock": 0, "shopping": 0}
+    counts = {"locations": 0, "ownFoods": 0, "products": 0, "stock": 0, "shopping": 0}
 
     loc_by_name = {loc.name: loc for loc in
                    db.session.query(Location).filter_by(group_id=gid).all()}
@@ -129,6 +134,19 @@ def data_import():
         db.session.flush()
         loc_by_name[name] = loc
         counts["locations"] += 1
+
+    # Keys are new here (a key belongs to one household), so remember which food each
+    # exported one became. The file is input like any other: checked the same way.
+    own_key = {}
+    for entry in data.get("ownFoods") or []:
+        try:
+            food = own_foods.add(gid, own_foods.clean(entry))
+            counts["ownFoods"] += 1
+        except own_foods.Duplicate as e:
+            food = e.food
+        except own_foods.Invalid:
+            continue
+        own_key[str(entry.get("foodKey"))] = food.food_key
 
     prod_by_name = {p.name: p for p in
                     db.session.query(Product).filter_by(group_id=gid).all()}
@@ -144,6 +162,8 @@ def data_import():
                         barcode=src.get("barcode") or "",
                         default_unit=src.get("defaultUnit") or "count",
                         shelf_life_days=src.get("shelfLifeDays"),
+                        food_key=own_key.get(
+                            str((src.get("foodIdentity") or {}).get("foodKey")), ""),
                         notes=src.get("notes") or "", group_id=gid)
             db.session.add(p)
             db.session.flush()

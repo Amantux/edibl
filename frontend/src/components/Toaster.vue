@@ -30,7 +30,7 @@ import { toasts, dismiss } from '../ui'
 }
 .toast-item.success { border-left-color: var(--success); }
 .toast-item.error { border-left-color: var(--danger); }
-.tmsg { flex: 1; }
+.tmsg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .taction {
   background: transparent; color: var(--accent); border: 1px solid var(--accent);
   border-radius: 6px; padding: 2px 10px; font-size: .8rem; cursor: pointer; flex: none;
@@ -43,5 +43,5 @@ import { toasts, dismiss } from '../ui'
 .tclose:hover { background: var(--surface-2); color: var(--text); }
 @keyframes toastIn { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .toast-item { animation: none; } }
-@media (max-width: 560px) { .toaster { left: 12px; right: 12px; transform: none; max-width: none; } }
+@media (max-width: 560px) { .toaster { left: 12px; right: 12px; transform: none; width: auto; max-width: none; } }
 </style>

@@ -20,6 +20,10 @@ it has not been screened, so please read its label. Nutrition and serving size t
 another shop's item stay for now, even if you change the barcode. A label that is saved while
 Edibl looks up the same product is also kept now.
 
+**The add buttons on the Stock page open the form again.** Typing "add butter" there and
+pressing Enter now always shows the form first, and no longer adds butter by itself. Two
+quick taps on Add no longer add the item twice.
+
 **Give the weight of one item or one pack.** Tell Edibl what one clove or one tin weighs,
 and it can use that when a recipe asks for grams and you count pieces, or the other way round.
 

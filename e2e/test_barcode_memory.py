@@ -274,6 +274,31 @@ def test_adding_before_the_lists_are_here_waits_for_the_unit(app_url, phone):
     assert len(_lots(app_url, "Tinny corn")) == 1
 
 
+def test_the_answer_of_a_cancelled_add_leaves_the_next_form_alone(app_url, phone):
+    phone.add_init_script("""const real = window.fetch
+        window.fetch = async (url, o) => {
+          const answer = await real(url, o)
+          if (/stock$/.test(url) && /Slow plums/.test(o?.body || '')) await new Promise((r) => setTimeout(r, 2500))
+          return answer
+        }""")
+    phone.goto(f"{app_url}/#/stock?add=1")
+    _lists_are_here(phone)
+    name = phone.get_by_label("What is it?")
+    name.fill("Slow plums")
+    name.press("Enter")
+    phone.get_by_role("button", name="Adding…").wait_for()
+    phone.get_by_role("button", name="Cancel", exact=True).click()
+    phone.get_by_role("button", name="Add stock").click()
+    name.fill("Quick pears")
+    phone.get_by_text("Slow plums was already added.").wait_for()        # it was too late to cancel
+    phone.wait_for_timeout(300)
+    assert name.input_value() == "Quick pears"
+    assert phone.get_by_role("button", name="Adding…").count() == 0
+    name.press("Enter")
+    name.wait_for(state="detached")
+    assert len(_lots(app_url, "Quick pears")) == len(_lots(app_url, "Slow plums")) == 1
+
+
 def test_a_unit_that_was_chosen_is_kept(app_url, phone):
     _api(app_url, "POST", "/stock", {"name": "Tinny figs", "quantity": 1, "unit": "tin"})
     phone.goto(f"{app_url}/#/stock?add=1")

@@ -166,11 +166,16 @@ async function submitAdd(keepOpen) {
     for (const k of ['packSize', 'allergens', 'nutrition']) if (label.value[k]) body[k] = label.value[k]
   }
   let said
+  const mine = form.value
   try {
     said = await api.post('/stock', body)
   } catch (e) { ui.error(e.message || 'Could not add the item.'); return }
-  classifyHint.value = locationHint.value = ''
   emit('added')
+  if (!props.modelValue || form.value !== mine) {       // cancelled too late; another form may be open
+    ui.info(`${body.productName.trim()} was already added.`)
+    return
+  }
+  classifyHint.value = locationHint.value = ''
   const line = rememberedLine(said?.remembered, body.productName.trim(), props.canCheck && !keepOpen)
   if (line) ui.dismiss(notice)          // one at a time, the newest
   if (keepOpen) {
@@ -201,7 +206,7 @@ async function once(keepOpen) {
     if (!props.modelValue || form.value !== asked) return       // cancelled meanwhile
     applyProductDefaults()
     await submitAdd(keepOpen)
-  } finally { adding.value = '' }
+  } finally { if (form.value === asked) adding.value = '' }
 }
 const add = () => once(false)
 const addAnother = () => once(true)
@@ -337,6 +342,7 @@ watch(() => props.modelValue, async (v) => {
   if (!v) return
   showMore.value = false
   form.value = blankForm()
+  adding.value = ''
   guessedUnit = 'count'
   scanned.value = { code: '', says: '' }
   classifyHint.value = locationHint.value = suggestedLocId.value = ''

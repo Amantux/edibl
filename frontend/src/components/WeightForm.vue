@@ -109,8 +109,8 @@ async function submit() {
       <ItemWeights v-if="choices" ref="itemPart" v-model="rows" start :choices="choices" :listed="food.listedItems" />
     </template>
     <template v-else>
-      <p v-if="second" class="wf-second">This changes the weight of every {{ subject.name }}, also the ones you already have. If this pack is another size, add it as its own product instead: scan it again and put the size in the name.</p>
-      <p class="wf-help">It’s on the label. This is for this product only: another brand’s tin can differ.</p>
+      <p v-if="second" class="wf-second">This changes the weight of every {{ subject.name }}, also the ones you already have. If this pack is another size, add it as its own product instead: scan it again, put the size in the name, and then remove this one.</p>
+      <p class="wf-help">It’s on the label.{{ second ? '' : ' This is for this product only: another brand’s tin can differ.' }}</p>
       <template v-if="choices">
         <p :id="`${id}-in`" class="wf-label">What do you buy it in?</p>
         <div class="chips" role="group" :aria-labelledby="`${id}-in`">

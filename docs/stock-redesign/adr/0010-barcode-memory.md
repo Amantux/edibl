@@ -35,6 +35,15 @@ size, another shop), which was never stored anywhere although the screen promise
 - **Another size with its own barcode and product** (same brand and name without the size) is offered
   the food chosen before, first in the list. It is a suggestion, never applied.
 
+## API
+- `GET /products/barcode/<code>`: `remembered: {food, noneFit, pack}` for a deleted product. Without a
+  lookup its name and brand come as a `suggestion` with `source: "remembered"`.
+- `POST /stock` takes `packSize` (the label's text) and answers with `remembered`: the same, and
+  `packIs`: `remembered`, `otherSize` (not used) or `otherBarcode` (in use, please check). Else null.
+- `GET /products/<id>/food-identity`: `remembered: {food: bool, pack: "", "remembered" or
+  "otherBarcode"}`. `POST /products/<id>/pack-weight/confirm` says that the weight fits.
+- `POST` and `PUT /products` with a barcode that another product here has: 409 with that `product`.
+
 ## Consequences
 - **−** A product that was ever in stock cannot be deleted today, because its history points at it
   (#159). Until that is fixed, "deleted and bought again" only happens to products that were never

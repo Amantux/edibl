@@ -10,7 +10,7 @@ from ..auth import (current_group, instance_admin_required, login_required,
                     owner_required)
 from ..extensions import db, limiter
 from ..services import ai_usage, assistant
-from ..services.ai_connections import AREAS, NoProvider
+from ..services.ai_connections import AREAS, NotSaved
 from ..services.settings import (
     get_ai_budget,
     get_ai_prices,
@@ -30,7 +30,6 @@ from ..services.url_guard import llm_url_ok as _llm_url_ok
 
 bp = Blueprint("assistant", __name__)
 
-_NO_PROVIDER_ERROR = "Choose a provider before saving a server or API key for it."
 _HA_BASE_URL_ERROR = ("The Home Assistant provider always uses the built-in "
                       "Supervisor address; leave Base URL blank.")
 
@@ -96,9 +95,9 @@ def put_job_settings_endpoint():
     try:
         set_job_settings(current_group().id, enrich=data.get("enrich"),
                          organize=data.get("organize"))
-    except NoProvider:
+    except NotSaved as exc:
         db.session.rollback()
-        return jsonify({"error": _NO_PROVIDER_ERROR}), 422
+        return jsonify({"error": exc.message}), 422
     return jsonify(get_job_settings(current_group().id))
 
 
@@ -194,9 +193,9 @@ def put_settings():
                                      ">= 0 (blank or 0 keeps forever)"}), 422
     try:
         return jsonify(assistant.save_settings(current_group().id, **kwargs))
-    except NoProvider:
+    except NotSaved as exc:
         db.session.rollback()
-        return jsonify({"error": _NO_PROVIDER_ERROR}), 422
+        return jsonify({"error": exc.message}), 422
 
 
 @bp.delete("/assistant/settings")

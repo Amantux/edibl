@@ -4,7 +4,7 @@ import { api } from '../api'
 import { useJobRunner } from '../composables/useJobRunner'
 import { dataChanged, useLiveRefresh } from '../live'
 import { ui } from '../ui'
-import { importBodies, keyNote, probeBody, saveBody, showConnection } from '../utils/aiConnection'
+import { importBodies, keyNote, olderUrl, probeBody, saveBody, showConnection } from '../utils/aiConnection'
 import { verdictMessage } from '../utils/testVerdict'
 import AiKeyNote from '../components/AiKeyNote.vue'
 import InsecureLanNotice from '../components/InsecureLanNotice.vue'
@@ -701,8 +701,9 @@ async function eraseUsage() {
         <label v-if="showKey" class="field">
           <span>API key {{ needsKey ? '' : '(optional)' }} {{ s.hasKeys?.[form.provider] ? '— saved, leave blank to keep' : '' }}</span>
           <input v-model="form.apiKey" type="password" :placeholder="s.hasKeys?.[form.provider] ? '•••••••••• saved' : (needsKey ? 'sk-…' : 'only if your Ollama needs one')" /></label>
-        <AiKeyNote :note="chatKeyNote" :older-url="form.baseUrl ? '' : conn?.olderUrl" :busy="saving"
-          @confirm="save({ confirmKey: true })" @use-url="form.baseUrl = conn.olderUrl" />
+        <AiKeyNote :note="chatKeyNote" :older-url="olderUrl(form, conn)" :busy="saving"
+          @confirm="save({ confirmKey: true })" @use-url="form.baseUrl = conn.olderUrl"
+          @skip-url="form.olderUrlDone = true" />
 
         <label class="field"><span>Model
             <button v-if="canList" class="ghost sm" type="button" style="float:right;padding:0 6px"
@@ -849,9 +850,10 @@ async function eraseUsage() {
                 @click="clearJobKey(area.k)">Clear</button>
       </div>
       <AiKeyNote :note="keyNote(jobAi[area.k], jobConn(area.k), providerLabels[jobAi[area.k].provider])"
-        :older-url="jobAi[area.k].baseUrl ? '' : jobConn(area.k)?.olderUrl" :busy="jobAiSaving"
+        :older-url="olderUrl(jobAi[area.k], jobConn(area.k))" :busy="jobAiSaving"
         style="margin-top:6px" @confirm="saveJobAi(area.k)"
-        @use-url="jobAi[area.k].baseUrl = jobConn(area.k).olderUrl" />
+        @use-url="jobAi[area.k].baseUrl = jobConn(area.k).olderUrl"
+        @skip-url="jobAi[area.k].olderUrlDone = true" />
     </div>
     <button :disabled="jobAiSaving" @click="saveJobAi()">{{ jobAiSaving ? 'Saving…' : 'Save' }}</button>
   </div>

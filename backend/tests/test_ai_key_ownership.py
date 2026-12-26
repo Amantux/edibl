@@ -11,7 +11,9 @@ Each test asserts on what actually left the process.
 import random
 import re
 import socket
-from collections import Counter
+import threading
+import time
+from collections import Counter, defaultdict
 from urllib.parse import urlsplit
 
 import httpx
@@ -19,7 +21,7 @@ import pytest
 
 from app.extensions import db
 from app.models import Setting
-from app.services import assistant
+from app.services import ai_connections, assistant, settings
 
 K, SUPERVISOR = "KEY-SAVED-FOR-OPENAI", "SUPERVISOR-TOKEN-VALUE"
 JOB = "/api/v1/assistant/job-settings"
@@ -540,6 +542,8 @@ UNKNOWN = {
         llm_provider="openai", openai_api_key="sk-ant-" + K, llm_base_url=GW)),
     "chat, two used": ("chat", "openai", dict(
         llm_provider="anthropic", llm_api_key=K, enrich_provider="openai")),
+    "chat, another add-on provider": ("chat", "openai", dict(
+        llm_provider="openai", llm_api_key=K)),
     "chat, its own key beside it": ("chat", "openai", dict(
         llm_provider="anthropic", anthropic_api_key="ANT", llm_api_key=K)),
     # Saved with a URL that is no longer there.
@@ -559,7 +563,7 @@ def test_an_unknown_pairing_is_withheld_until_confirmed(app, auth_client, gid, w
                                                         restart):
     """Switching is the first thing done after the upgrade, before or after a start."""
     area, owner, rows = UNKNOWN[case]
-    _env(app)
+    _env(app, provider="ollama" if "add-on" in case else "")
     _store(app, gid, **rows)
     if restart:
         _restart(app)
@@ -630,17 +634,138 @@ def test_clearing_a_tasks_key_forgets_the_older_one(app, auth_client, gid):
     assert K not in str(_rows(app, gid))
 
 
-def test_entering_the_key_again_forgets_the_older_one(app, auth_client, gid):
+def _older(app, gid):
+    """What is still waiting: (any key OLD, the remembered address)."""
+    rows = str(_rows(app, gid))
+    return "OLD-KEY" in rows, GW in rows
+
+
+def test_a_key_for_one_provider_leaves_anothers_older_key_and_address(app, auth_client, gid,
+                                                                      wire):
     _env(app)
-    _store(app, gid, llm_provider="homeassistant", llm_api_key="OLD", anthropic_api_key="ANT",
-           llm_base_url=GW)
-    # Replacing a key that was there is not entering the lost one again.
-    _put(auth_client, CHAT, {"provider": "anthropic", "apiKey": "ANT-2"})
-    assert "OLD" in str(_rows(app, gid))
-    view = _put(auth_client, CHAT, {"provider": "openai", "apiKey": K})
-    assert "OLD" not in str(_rows(app, gid))
-    assert not view["connections"]["ollama"]["keyUnconfirmed"]
-    assert not view["connections"]["openai"]["olderUrl"]
+    _store(app, gid, llm_provider="homeassistant", llm_api_key="OLD-KEY", llm_base_url=GW)
+    view = _put(auth_client, CHAT, {"provider": "openai", "apiKey": K})["connections"]
+    assert _older(app, gid) == (True, True)
+    assert view["anthropic"]["keyUnconfirmed"] and view["anthropic"]["olderUrl"] == GW
+    assert not (view["openai"]["keyUnconfirmed"] or view["openai"]["olderUrl"])
+    # Also when the new key is for the remembered address: the older one may be too.
+    _put(auth_client, CHAT, {"provider": "ollama", "baseUrl": GW, "apiKey": "K2"})
+    assert _older(app, gid) == (True, True)
+    _put(auth_client, CHAT, {"provider": "anthropic", "baseUrl": GW, "confirmKey": True})
+    _run_chat(app, gid)
+    assert wire.leaked("OLD-KEY") == ["gw.example"]
+    assert not auth_client.get(CHAT).get_json()["connections"]["openai"]["olderUrl"]
+
+
+@pytest.mark.parametrize("area, forget", [
+    ("chat", lambda c: _put(c, CHAT, {"provider": "openai", "apiKey": "OLD-KEY"})),
+    ("chat", lambda c: c.delete(CHAT)),
+    ("enrich", lambda c: _put(c, JOB, {"enrich": {"provider": "openai", "clearApiKey": True}}))],
+    ids=["entered again", "reset", "cleared"])
+def test_an_older_key_and_address_can_be_settled(app, auth_client, gid, area, forget):
+    _env(app)
+    prefix = "llm" if area == "chat" else area
+    _store(app, gid, **{f"{prefix}_provider": "homeassistant", f"{prefix}_api_key": "OLD-KEY",
+                        f"{prefix}_base_url": GW})
+    assert auth_client.get(JOB).status_code == 200
+    forget(auth_client)
+    assert GW not in str(_rows(app, gid))
+    view = auth_client.get(CHAT if area == "chat" else JOB).get_json()["connections"]
+    assert not (view if area == "chat" else view[area])["anthropic"]["keyUnconfirmed"]
+
+
+def test_clearing_an_own_key_leaves_the_older_one(app, auth_client, gid):
+    _env(app)
+    _store(app, gid, enrich_provider="homeassistant", enrich_api_key="OLD-KEY",
+           enrich_base_url=GW)
+    _save(auth_client, "enrich", provider="openai", apiKey=K)
+    _save(auth_client, "enrich", provider="openai", clearApiKey=True)
+    assert _older(app, gid) == (True, True) and K not in str(_rows(app, gid))
+
+
+@pytest.mark.parametrize("area", ("chat", "enrich"))
+def test_a_key_of_only_spaces_changes_nothing(app, auth_client, gid, area):
+    _env(app)
+    prefix = "llm" if area == "chat" else area
+    _store(app, gid, **{f"{prefix}_provider": "homeassistant", f"{prefix}_api_key": "OLD-KEY",
+                        f"{prefix}_base_url": GW})
+    _save(auth_client, area, provider="openai", baseUrl="https://b.example", apiKey=K)
+    before = _rows(app, gid)
+    _save(auth_client, area, provider="openai", apiKey="  ")
+    assert _rows(app, gid) == before
+
+
+def test_a_task_sees_the_address_remembered_with_chats_older_key(app, auth_client, gid):
+    _env(app)
+    _store(app, gid, llm_provider="homeassistant", llm_base_url=GW, openai_api_key=K)
+    view = _save(auth_client, "enrich", provider="openai")["openai"]
+    assert view["keyUnconfirmed"] and view["olderUrl"] == GW
+
+
+# --- pages and scripts that do not know the saved server ---------------------------------
+
+
+@pytest.mark.parametrize("area", ("chat", "enrich"))
+@pytest.mark.parametrize("env", ["", GW])
+def test_a_key_without_its_server_is_refused_unless_it_is_the_vendors(
+        app, auth_client, gid, wire, area, env):
+    """A page opened before the server was changed: the key typed there was for the
+    server it showed."""
+    _env(app, provider="openai", url=env)
+    _save(auth_client, area, provider="openai", apiKey=K, baseUrl="" if env else GW)
+    before = _rows(app, gid)
+    for edit in ({"apiKey": "TYPED"}, {"confirmKey": True}):
+        body = {"provider": "openai", **edit}
+        r = (auth_client.put(CHAT, json=body) if area == "chat"
+             else auth_client.put(JOB, json={area: body}))
+        assert r.status_code == 422 and "base URL" in r.get_json()["error"]
+        assert _rows(app, gid) == before
+    _save(auth_client, area, provider="anthropic", apiKey="ANT")       # the vendor's own
+    _save(auth_client, area, provider="openai", baseUrl="https://a.example", apiKey="TYPED")
+    _drive(app, auth_client, gid, area)
+    assert set(wire.leaked("TYPED")) == {"a.example"}
+
+
+# --- two saves at once --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_overlapping_saves_keep_both_edits(app, auth_client, gid, monkeypatch, first):
+    """One tab saves the URL, another the key. Without a lock the slower one wrote
+    back the connection it had read; with nothing saved yet, one of them crashed."""
+    _env(app)
+    if not first:
+        _put(auth_client, CHAT, {"provider": "openai", "model": "m", "baseUrl": GW})
+    real, inside, bodies = ai_connections._edited, threading.Event(), {}
+
+    def slow(conn, provider, base_url, api_key):
+        out = real(conn, provider, base_url, api_key)
+        if api_key and not inside.is_set():
+            inside.set()
+            time.sleep(1)       # read, not yet written
+        return out
+
+    def save(name, **kwargs):
+        with app.app_context():
+            settings.get_llm_overrides(gid)         # a request reads before it saves
+            try:
+                settings.set_llm(gid, provider="openai", **kwargs)
+                bodies[name] = "ok"
+            except Exception as exc:  # noqa: BLE001 — reported by the assert
+                bodies[name] = repr(exc)
+    monkeypatch.setattr(ai_connections, "_edited", slow)
+    a = threading.Thread(target=save, args=("key",), kwargs={"base_url": GW, "api_key": K})
+    b = threading.Thread(target=save, args=("url",),
+                         kwargs={"base_url": "https://gw.example/v2"})
+    a.start()
+    assert inside.wait(20)
+    b.start()
+    a.join(20)
+    b.join(20)
+    assert bodies == {"key": "ok", "url": "ok"}
+    with app.app_context():
+        r = ai_connections.resolve(settings.get_llm_overrides(gid), "chat", "openai")
+    assert (r["base_url"], r["api_key"]) == ("https://gw.example/v2", K)
 
 
 def test_the_upgrade_is_per_household_and_reads_the_provider_in_effect_then(
@@ -696,6 +821,27 @@ def test_rows_an_older_version_wrote_after_a_downgrade_win(app, auth_client, gid
     assert wire.leaked(K) == ["later.example"]
 
 
+def test_a_downgrade_that_saves_blanks_loses_nothing(app, auth_client, gid, wire):
+    """The older version writes a blank base URL with every save."""
+    _env(app)
+    _store(app, gid, llm_provider="homeassistant", llm_api_key="OLD-KEY", llm_base_url=GW)
+    _put(auth_client, CHAT, {"provider": "openai", "baseUrl": "https://b.example", "apiKey": K})
+    _save(auth_client, "enrich", provider="openai", baseUrl="https://c.example", apiKey="JOB")
+    before = _rows(app, gid)
+    _store(app, gid, llm_base_url="", llm_api_key="", openai_api_key="", enrich_base_url="",
+           enrich_api_key="", organize_base_url="")
+    _restart(app)
+    assert _rows(app, gid) == before
+    # Something saved for another provider does not cost the rest.
+    _store(app, gid, anthropic_api_key="ANT", enrich_base_url="https://d.example")
+    _restart(app)
+    assert auth_client.get(CHAT).get_json()["connections"]["anthropic"]["keyUnconfirmed"]
+    _run_chat(app, gid)
+    _run_job(app, gid)
+    assert wire.leaked(K) == ["b.example"] and wire[-1][0] == "d.example"
+    assert wire.leaked("JOB") == [] and _older(app, gid) == (True, True)
+
+
 def test_an_unreadable_connection_is_no_connection(app, auth_client, gid, wire):
     _env(app)
     _store(app, gid, ai_connection_chat_openai="{oops", ai_connection_chat_ollama="[]",
@@ -710,21 +856,24 @@ def test_an_unreadable_connection_is_no_connection(app, auth_client, gid, wire):
 class _Page:
     """The Settings page, as utils/aiConnection.js and Data.vue drive the API: a form
     per area, filled from the answer. ``old`` is a tab left open from before the
-    update: it posts every field, blank for one it hides.
+    update: it posts every field, blank for one it hides. There are two tabs, and a
+    tab learns only of its own saves. Some keys come from a script that names no URL;
+    it means the vendor's own server.
 
-    ``home`` is the property: for each key, the host the form showed when the owner
+    ``home`` is the property: for each key, the hosts the form showed when the owner
     saved it. It is kept from what the page shows, not from the code under test."""
 
     def __init__(self, app, client, gid, rng, old):
         self.app, self.client, self.gid, self.rng, self.old = app, client, gid, rng, old
-        self.home, self.log, self.n = {}, [], 0
+        self.home, self.log, self.n = defaultdict(set), [], 0
+        self.tabs = [{}, {}]
         self.focus = rng.choice(("chat",) + AREAS)
         self.env_provider = self.env_url = ""
 
     def set_env(self, provider):
         self.env_provider = provider
         self.env_url = (f"https://env{self.next()}.example"
-                        if provider in VENDORS and self.rng.random() < 0.4 else "")
+                        if provider in VENDORS and self.rng.random() < 0.8 else "")
         _env(self.app, provider=provider, url=self.env_url)
 
     def next(self):
@@ -744,7 +893,7 @@ class _Page:
             url = self.rng.choice(["", url])
         key = f"KEY-{self.next()}"
         self.set_env("")
-        self.home[key] = urlsplit(url or URLS[a]).hostname
+        self.home[key] = {urlsplit(url or URLS[a]).hostname}
         slot = self.rng.choice(["llm_api_key", f"{a}_api_key"])
         rows = {"single": {"llm_provider": a, "llm_base_url": url, slot: key},
                 "chat switched": {"llm_provider": b, "llm_base_url": "", f"{a}_api_key": key},
@@ -756,6 +905,27 @@ class _Page:
                          "enrich" if shape == "area switched" else "chat", a))
         _store(self.app, self.gid, **rows)
         self.must_work = key if shape == "single" else None
+
+    def switch_tab(self):
+        self.tabs[0] = {"chat": self.chat, "jobs": self.jobs, "form": self.form}
+        self.tabs.reverse()
+        if self.tabs[0]:
+            self.__dict__.update(self.tabs[0])
+        else:
+            self.load()
+
+    def script(self):
+        area, p, key = self.rng.choice(("chat",) + AREAS), self.rng.choice(VENDORS), (
+            f"KEY-{self.next()}")
+        body = {"provider": p, "apiKey": key}
+        self.home[key] = {HOSTS[p]}
+        r = self.client.put(CHAT if area == "chat" else JOB,
+                            json=body if area == "chat" else {area: body})
+        self.log.append(("script", area, body, r.status_code))
+        assert r.status_code in (200, 422)
+        self.refused += r.status_code == 422
+
+    refused = 0
 
     def load(self):
         self.chat = self.client.get(CHAT).get_json()
@@ -809,12 +979,14 @@ class _Page:
                 body["apiKey"] = f["apiKey"]
             if confirm:
                 body["confirmKey"] = True
+            if "apiKey" in body or confirm:
+                body["baseUrl"] = f["baseUrl"]
             if body or f["provider"] != view["provider"]:
                 body["provider"] = f["provider"]
         if f["provider"] in VENDORS:
             shown = urlsplit(f["baseUrl"] or self.default(f["provider"])).hostname
             if "apiKey" in f:
-                self.home[f["apiKey"]] = shown
+                self.home[f["apiKey"]].add(shown)
             elif confirm:
                 self.confirmed = shown
         return body
@@ -836,7 +1008,8 @@ class _Page:
             chat["baseUrl"] = self.rng.choice(["", f"https://imp{self.next()}.example"])
             if self.rng.random() < 0.5:
                 chat["apiKey"] = f"KEY-{self.next()}"
-                self.home[chat["apiKey"]] = urlsplit(chat["baseUrl"] or self.default(p)).hostname
+                self.home[chat["apiKey"]].add(
+                    urlsplit(chat["baseUrl"] or self.default(p)).hostname)
         jobs = {a: {"provider": self.rng.choice(VENDORS + ("",)), "model": ""} for a in AREAS}
         self.log.append(("import", chat, jobs))
         _put(self.client, CHAT, chat)
@@ -844,10 +1017,12 @@ class _Page:
         self.load()
 
     def step(self):
+        if self.rng.random() < 0.4:
+            self.switch_tab()
         # Mostly one area, so that a history has a chance to come back to a key.
         area = self.focus if self.rng.random() < 0.8 else self.rng.choice(("chat",) + AREAS)
         op = self.rng.choice(["edit"] * 3 + ["url"] * 2 + ["away and back"] * 3 + [
-            "switch", "reset", "import", "env", "confirm"])
+            "switch", "reset", "import", "env", "env", "confirm", "script"])
         choices = VENDORS + ("homeassistant",) + (("",) if area != "chat" else ())
         now = self.form[area]["provider"]
         if len(self.log) == 1 and self.log[0][0] == "old install":
@@ -877,17 +1052,23 @@ class _Page:
             self.load()
         elif op == "import":
             self.import_()
+        elif op == "script":
+            self.script()
         elif op == "env":
             self.set_env(self.rng.choice(VENDORS + ("homeassistant", "")))
             _restart(self.app)
             self.load()
         elif not self.old and self.conn(area).get("keyUnconfirmed"):
             # The owner takes responsibility: whichever older key it is, it is now
-            # for the host shown.
+            # for the host shown, unless another tab has settled it since.
+            provider, stale = self.form[area]["provider"], self.conn(area)
+            self.load()
+            self.form = {**self.form, area: {"provider": provider, "baseUrl": stale["baseUrl"]}}
+            waiting = self.conn(area)["keyUnconfirmed"]
             self.save((area,), confirm=True)
             sent = self.sent_by(area)
-            if sent:
-                self.home[sent] = self.confirmed
+            if sent and waiting:
+                self.home[sent].add(self.confirmed)
 
     def sent_by(self, area):
         with self.app.app_context():
@@ -904,7 +1085,7 @@ def test_no_settings_history_sends_a_key_anywhere_but_its_server(app, auth_clien
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
         raise socket.gaierror("test")
     monkeypatch.setattr(socket, "getaddrinfo", no_dns)
-    delivered = Counter()
+    delivered, refused = Counter(), 0
     for seed in range(15):
         with app.app_context():
             db.session.query(Setting).filter_by(group_id=gid).delete()
@@ -932,8 +1113,8 @@ def test_no_settings_history_sends_a_key_anywhere_but_its_server(app, auth_clien
                 sent = hdrs.get("x-api-key") or hdrs.get("authorization", "").split(" ")[-1]
                 if not sent:
                     continue
-                want = "supervisor" if sent == SUPERVISOR else page.home[sent]
-                assert host == want, f"seed {seed}: {sent} -> {host}, not {want}\n" + "\n".join(
+                want = {"supervisor"} if sent == SUPERVISOR else page.home[sent]
+                assert host in want, f"seed {seed}: {sent} -> {host}, not {want}\n" + "\n".join(
                     map(str, page.log))
                 delivered["default" if host in HOSTS.values()
                           else re.match("[a-z]+", host)[0]] += 1
@@ -941,5 +1122,7 @@ def test_no_settings_history_sends_a_key_anywhere_but_its_server(app, auth_clien
             shown = auth_client.get(CHAT).get_json()
             if shown["provider"] in VENDORS:
                 assert bool(page.sent_by("chat")) == shown["hasKeys"][shown["provider"]], page.log
+        refused += page.refused
+    assert refused
     # Not vacuous: keys were really delivered to each kind of place.
     assert all(delivered[k] for k in ("default", "u", "old", "env", "imp")), delivered

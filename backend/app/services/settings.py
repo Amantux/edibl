@@ -144,8 +144,8 @@ def set_job_settings(gid, enrich=None, organize=None):
     The server and key belong to the area's connection for its provider. A blank
     apiKey leaves the stored one alone, because the form never receives it back and
     treating blank as a clear would wipe it on every unrelated save. Clearing is
-    explicit. Raises NoProvider, saving nothing, for a server or key without a
-    provider.
+    explicit. Raises NotSaved, saving nothing, when a key's provider or server is
+    not clear.
     """
     ai_connections.migrate(gid)
     for area, blk in (("enrich", enrich), ("organize", organize)):

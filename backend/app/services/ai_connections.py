@@ -19,6 +19,7 @@ import json
 from urllib.parse import urlsplit
 
 from flask import current_app
+from sqlalchemy import text
 
 from ..extensions import db
 from ..models import Setting
@@ -35,8 +36,23 @@ OLDER = "older"
 _BLANK = {"url": "", "key": "", "key_url": ""}
 
 
-class NoProvider(ValueError):
+class NotSaved(ValueError):
+    """A connection edit that is refused; ``message`` is for the user."""
+
+    message = ""
+
+
+class NoProvider(NotSaved):
     """A key or URL was sent for an area that has no provider of its own."""
+
+    message = "Choose a provider before saving a server or API key for it."
+
+
+class ServerNotNamed(NotSaved):
+    """A key was sent without its server, and the saved one is not the default."""
+
+    message = ("Send the base URL together with the API key: this provider uses a "
+               "custom server. If you are on the Settings page, reload it.")
 
 
 # --- rows -----------------------------------------------------------------------
@@ -44,6 +60,16 @@ class NoProvider(ValueError):
 
 def all_rows(gid):
     return {s.key: s.value for s in db.session.query(Setting).filter_by(group_id=gid)}
+
+
+def _lock(gid):
+    """One settings save at a time per household, until the commit: a connection is
+    read, edited and written back whole. A no-op UPDATE of the household takes the
+    row lock on Postgres and the write lock on SQLite, which has no FOR UPDATE; it
+    also covers a first save, which has no settings row to lock. What this session
+    read before it is read again."""
+    db.session.execute(text('UPDATE "groups" SET id = id WHERE id = :gid'), {"gid": gid})
+    db.session.query(Setting).filter_by(group_id=gid).populate_existing().all()
 
 
 def _row_key(area, provider):
@@ -170,6 +196,9 @@ def _unconfirmed(d, area, provider):
 def view(d, area, provider):
     """What Settings shows for a connection. Never a key."""
     own, r = _get(d, area, provider), resolve(d, area, provider)
+    found = _unconfirmed(d, area, provider)
+    older = _get(d, area, OLDER)["url"] or (
+        _get(d, "chat", OLDER)["url"] if found and found[0] == "chat" else "")
     return {"baseUrl": own["url"],
             "defaultUrl": default_url(provider),
             "ownKey": bool(own["key"] and own["key_url"]),
@@ -177,7 +206,7 @@ def view(d, area, provider):
                           or (server_name(r["base_url"]) if r["api_key"] else "")),
             "keyWithheld": bool(r["key_server"]),
             "keyUnconfirmed": r["key_unconfirmed"],
-            "olderUrl": _get(d, area, OLDER)["url"]}
+            "olderUrl": "" if own["key_url"] or r["api_key"] else older}
 
 
 # --- edits ------------------------------------------------------------------------
@@ -188,7 +217,13 @@ def save(gid, area, provider, base_url=None, api_key="", clear_key=False, confir
 
     ``confirm_key`` is the owner saying that an older key is for this provider and
     this URL. It never re-binds a key whose server is known: that key has to be
-    entered again."""
+    entered again.
+
+    An older key of unknown provider, and the address remembered with it, stay until
+    confirmed, cleared, reset, or entered again. Raises ServerNotNamed for a key or
+    confirmation without a base URL when the server is not the vendor's own: the page
+    or script it came from may have had another one in mind."""
+    api_key = (api_key or "").strip()
     if provider == "homeassistant":     # always HA_CORE_URL and the Supervisor token
         return
     if provider not in VENDORS:
@@ -197,9 +232,13 @@ def save(gid, area, provider, base_url=None, api_key="", clear_key=False, confir
         return
     d = upgraded(all_rows(gid))
     before, older = _get(d, area, provider), _get(d, area, OLDER)
+    if ((api_key or confirm_key) and base_url is None
+            and not _same_server(before["url"] or default_url(provider), VENDOR_URLS[provider])):
+        raise ServerNotNamed
     if clear_key:
+        if not before["key"]:
+            older["key"] = ""
         before.update(key="", key_url="")
-        older["key"] = ""
     conn = _edited(before, provider, base_url, api_key)
     found = _unconfirmed(d, area, provider) if confirm_key and not conn["key_url"] else None
     if found:
@@ -207,9 +246,14 @@ def save(gid, area, provider, base_url=None, api_key="", clear_key=False, confir
         conn["key"], conn["key_url"] = old["key"], conn["url"] or default_url(provider)
         if (source_area, source) == (area, OLDER):
             older["key"] = ""
-    if api_key and not before["key"]:
-        older["key"] = ""               # the owner has entered the lost key again
-    if base_url or api_key or found:
+    same = api_key and api_key == older["key"]
+    if same:
+        older["key"] = ""
+    _put(d, area, provider, conn)
+    # The remembered address may belong to any key still waiting in this area.
+    waiting = older["key"] or any(c["key"] and not c["key_url"]
+                                  for c in (_get(d, area, p) for p in VENDORS))
+    if not waiting and (clear_key or found or same or _same_server(base_url or "", older["url"])):
         older["url"] = ""
     changed = {}
     _put(changed, area, provider, conn)
@@ -250,14 +294,19 @@ def upgraded(d):
 
     Everything else waits for the owner: not sent, shown in Settings.
     """
-    old = {k: (d[k] or "").strip() for k in _LEGACY_ROWS if k in d}
-    if not old:
+    if not any(k in d for k in _LEGACY_ROWS):
         return d
-    d = {k: v for k, v in d.items() if k not in old}
+    # A blank row says nothing; an earlier version writes one with every save.
+    old = {k: d[k].strip() for k in _LEGACY_ROWS if (d.get(k) or "").strip()}
+    saved = {k: v for k, v in d.items() if k not in _LEGACY_ROWS}
+    if not old:
+        return saved
+    d = {k: v for k, v in saved.items() if not k.startswith("ai_connection_")}
     chat = chat_provider(d)
     named = {p: old[f"{p}_api_key"] for p in VENDORS if old.get(f"{p}_api_key")}
     used = {chat, current_app.config.get("LLM_PROVIDER"), *named,
-            *(d.get(f"{a}_provider") for a in JOB_AREAS)} - {"", None}
+            *(d.get(f"{a}_provider") for a in JOB_AREAS),
+            *(p for p in VENDORS for a in AREAS if any(_get(saved, a, p).values()))} - {"", None}
     chat_url = old.get("llm_base_url", "")
 
     def bind(area, provider, url, key):
@@ -302,14 +351,28 @@ def upgraded(d):
             else:
                 _put(d, a, provider, {**_BLANK, "url": old.get(f"{a}_base_url", "")})
         _put(d, a, OLDER, older)
+    for a in AREAS:     # saved before a downgrade
+        for p in VENDORS + (OLDER,):
+            _put(d, a, p, _merged(_get(saved, a, p), _get(d, a, p)))
     return {k: v for k, v in d.items() if v is not None}
+
+
+def _merged(saved, new):
+    """A connection from before a downgrade, with what was entered since."""
+    if new["key_url"]:
+        return new
+    keep = not new["key"] or new["key"] == saved["key"]
+    key = saved if keep else new
+    return {"url": new["url"] or saved["url"], "key": key["key"], "key_url": key["key_url"]}
 
 
 def migrate(gid):
     """Store what ``upgraded`` says, dropping the legacy rows (no commit).
 
     Runs at startup, and before anything that changes a provider: what an old row
-    means depends on the provider in effect when it was last used."""
+    means depends on the provider in effect when it was last used. Holds the
+    household's lock for the edit that follows."""
+    _lock(gid)
     before = all_rows(gid)
     after = upgraded(before)
     if after is not before:
@@ -319,6 +382,7 @@ def migrate(gid):
 
 def migrate_all():
     """Startup pass over every household; idempotent."""
-    for (gid,) in db.session.query(Setting.group_id).distinct().all():
+    rows = db.session.query(Setting.group_id).filter(Setting.key.in_(_LEGACY_ROWS))
+    for (gid,) in rows.distinct().all():
         migrate(gid)
-    db.session.commit()
+        db.session.commit()

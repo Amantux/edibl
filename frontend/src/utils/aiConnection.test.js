@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { importBodies, keyNote, probeBody, saveBody, showConnection } from './aiConnection'
+import { importBodies, keyNote, olderUrl, probeBody, saveBody, showConnection } from './aiConnection'
 
 const GW = 'https://gw.example/v1'
 const conn = (o = {}) => ({ baseUrl: '', defaultUrl: 'https://api.openai.com/v1', ownKey: false,
@@ -42,9 +42,15 @@ describe('saveBody', () => {
   })
 
   it('sends a URL or key with the provider it was typed for', () => {
-    expect(saveBody(form({ apiKey: 'k' }), saved, connections.openai)).toEqual({ provider: 'openai', apiKey: 'k' })
+    expect(saveBody(form({ apiKey: 'k' }), saved, connections.openai)).toEqual({ provider: 'openai', baseUrl: GW, apiKey: 'k' })
     expect(saveBody(form({ baseUrl: '' }), saved, connections.openai)).toEqual({ provider: 'openai', baseUrl: '' })
     expect(saveBody(form({ clearApiKey: true }), saved, connections.openai)).toEqual({ provider: 'openai', clearApiKey: true })
+  })
+
+  it('ignores a key of only spaces', () => {
+    expect(saveBody(form({ apiKey: '  ' }), saved, connections.openai)).toEqual({})
+    expect(probeBody(form({ apiKey: ' ' }))).not.toHaveProperty('apiKey')
+    expect(probeBody(form({ apiKey: ' k ' })).apiKey).toBe('k')
   })
 
   it('sends model and agent id only when changed', () => {
@@ -60,7 +66,7 @@ describe('saveBody', () => {
 
   it('confirms for the provider on screen', () => {
     expect(saveBody(form(), saved, connections.openai, { confirmKey: true }))
-      .toEqual({ provider: 'openai', confirmKey: true })
+      .toEqual({ provider: 'openai', baseUrl: GW, confirmKey: true })
   })
 })
 
@@ -106,6 +112,23 @@ describe('keyNote', () => {
     const c = conn({ keyUnconfirmed: true })
     expect(note({ baseUrl: '' }, c).confirm).toBe('Use it for OpenAI at https://api.openai.com')
     expect(note({ baseUrl: GW }, c).confirm).toBe('Use it for OpenAI at https://gw.example')
+  })
+
+  it('asks about the older address before offering the key', () => {
+    const c = conn({ keyUnconfirmed: true, olderUrl: GW })
+    const f = pick(form(), 'openai')
+    f.baseUrl = ''
+    expect(olderUrl(f, c)).toBe(GW)
+    expect(keyNote(f, c, 'OpenAI').text).toContain('Enter it again')
+    expect(keyNote(f, c, 'OpenAI').confirm).toBeUndefined()
+    f.olderUrlDone = true                       // “No”
+    expect(olderUrl(f, c)).toBe('')
+    expect(keyNote(f, c, 'OpenAI').confirm).toContain('api.openai.com')
+    showConnection(f, { openai: c })            // selecting it again asks again
+    expect(olderUrl(f, c)).toBe(GW)
+    f.baseUrl = GW                              // “Yes”
+    expect(olderUrl(f, c)).toBe('')
+    expect(keyNote(f, c, 'OpenAI').confirm).toContain('gw.example')
   })
 
   it('mentions the server’s own key only for the saved URL', () => {

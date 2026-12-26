@@ -7,6 +7,7 @@ const VENDORS = ['ollama', 'openai', 'anthropic']
 
 const savedUrl = (conn) => conn?.baseUrl || ''
 const typedUrl = (form) => (form.baseUrl || '').trim()
+const typedKey = (form) => (form.apiKey || '').trim()
 
 function origin(url) {
   try { return new URL(url).origin } catch { return '' }
@@ -18,21 +19,24 @@ export function showConnection(form, connections) {
   form.apiKeySet = !!connections?.[form.provider]?.ownKey
   form.apiKey = ''
   form.clearApiKey = false
+  form.olderUrlDone = false
 }
 
 function edits(form, conn) {
   const out = {}
   if (!VENDORS.includes(form.provider)) return out
   if (typedUrl(form) !== savedUrl(conn)) out.baseUrl = typedUrl(form)
-  if (form.apiKey) out.apiKey = form.apiKey
+  if (typedKey(form)) out.apiKey = typedKey(form)
   if (form.clearApiKey) out.clearApiKey = true
   return out
 }
 
 // The body to save: changed fields only. A server or key always goes with the
-// provider it was typed for. `extra` is an action, such as { confirmKey: true }.
+// provider it was typed for, and a key with the URL on screen: another tab may have
+// saved a different one since. `extra` is an action, such as { confirmKey: true }.
 export function saveBody(form, saved, conn, extra = {}) {
   const body = { ...edits(form, conn), ...extra }
+  if (body.apiKey || body.confirmKey) body.baseUrl = typedUrl(form)
   if (Object.keys(body).length || form.provider !== (saved?.provider || '')) {
     body.provider = form.provider
   }
@@ -47,14 +51,21 @@ export function probeBody(form, area) {
   const body = { provider: form.provider }
   if (area) body.area = area
   if (VENDORS.includes(form.provider)) body.baseUrl = typedUrl(form)
-  if (form.apiKey) body.apiKey = form.apiKey
+  if (typedKey(form)) body.apiKey = typedKey(form)
   return body
 }
 
+// An address an earlier version saved without its provider, until the user has used
+// it, typed another one, or turned it down (`form.olderUrlDone`).
+export function olderUrl(form, conn) {
+  return typedUrl(form) || form.olderUrlDone ? '' : conn?.olderUrl || ''
+}
+
 // Why the saved key will not be used for what the form shows: { text, confirm } or
-// null. `confirm` labels the action that accepts an earlier version's key.
+// null. `confirm` labels the action that accepts an earlier version's key; it waits
+// for the older address, which is probably where that key belongs.
 export function keyNote(form, conn, label) {
-  if (!conn || form.apiKey) return null
+  if (!conn || typedKey(form)) return null
   const server = origin(typedUrl(form) || conn.defaultUrl)
   const changed = typedUrl(form) !== savedUrl(conn)
   const own = typedUrl(form) || conn.ownKey      // else a task that uses chat's
@@ -65,7 +76,7 @@ export function keyNote(form, conn, label) {
   if (conn.keyUnconfirmed) {
     return { text: 'An API key saved by an earlier version is not used, because it was not '
       + 'recorded which provider and server it is for. Enter it again, or confirm it.',
-    confirm: `Use it for ${label} at ${server}` }
+    ...(olderUrl(form, conn) ? {} : { confirm: `Use it for ${label} at ${server}` }) }
   }
   if (conn.envKeyWithheld && !changed) {
     return { text: 'The server’s configuration has an API key, but it is not used for this '

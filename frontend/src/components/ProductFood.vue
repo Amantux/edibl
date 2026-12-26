@@ -106,6 +106,13 @@ async function savePack(body) {
   await api.put(`/products/${props.product.id}/pack-weight`, body)
   await changed()
 }
+async function packFits() {
+  busy.value = true
+  try { await api.post(`/products/${props.product.id}/pack-weight/confirm`) }
+  catch (e) { ui.error(explain(e)) }
+  finally { busy.value = false }
+  await load()
+}
 const dismiss = () => save((u) => api.post(`${u}/dismiss`, { expected: identity.value.state }),
   `${props.product.name}: nothing fits. Edibl won’t ask again.`)
 const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON.stringify(identity.value.state))}`),
@@ -149,7 +156,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
         <template v-else-if="identity.status === 'unknown'">Food: not chosen.
           <span class="pf-why">The one chosen before is no longer in the list of foods.</span></template>
         <template v-else>Food: {{ identity.dismissed ? 'none of the listed foods fit' : 'not chosen' }}</template>
-        <span v-if="identity.remembered?.food" class="pf-own">Remembered from this barcode. Not right? {{ identity.dismissed ? 'Choose' : 'Change' }} it.</span>
+        <span v-if="identity.remembered?.food" class="pf-own">Remembered from this barcode.</span>
       </span>
       <span class="pf-acts">
         <button v-if="identity.status === 'stale'" type="button" class="linkbtn" :disabled="busy"
@@ -162,8 +169,8 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
       </span>
     </p>
     <p v-if="!picking && identity" class="pf-line">
-      <span class="pf-text"><template v-if="identity.packWeight">{{ packLine(identity.packWeight) }}<template v-for="k in ['net', 'drained']" :key="k"><FoundFrom v-if="identity.packWeight.found?.[k]" :label="k === 'net' ? 'Net weight' : 'Drained weight'" :found="identity.packWeight.found[k]" /></template><span v-if="identity.remembered?.pack" class="pf-own">Remembered from this barcode. Check it if the pack looks different.</span></template><template v-else>Pack weight: not given</template></span>
-      <span class="pf-acts"><button type="button" class="linkbtn" :aria-label="identity.packWeight ? 'Change the pack weight' : 'Add a pack weight'" @click="openPanel('pack')">{{ identity.packWeight ? 'Change' : 'Add' }}</button></span></p>
+      <span class="pf-text"><template v-if="identity.packWeight">{{ packLine(identity.packWeight) }}<template v-for="k in ['net', 'drained']" :key="k"><FoundFrom v-if="identity.packWeight.found?.[k]" :label="k === 'net' ? 'Net weight' : 'Drained weight'" :found="identity.packWeight.found[k]" /></template><span v-if="identity.remembered?.pack" class="pf-ask">{{ identity.remembered.pack === 'otherBarcode' ? 'Given for another barcode. Does it fit this pack?' : 'Remembered from this barcode. Same size pack?' }}</span></template><template v-else>Pack weight: not given</template></span>
+      <span class="pf-acts"><button v-if="identity.remembered?.pack" type="button" class="linkbtn" :disabled="busy" @click="packFits">It fits</button><button type="button" class="linkbtn" :aria-label="identity.packWeight ? 'Change the pack weight' : 'Add a pack weight'" @click="openPanel('pack')">{{ identity.packWeight ? 'Change' : 'Add' }}</button></span></p>
   </section>
 </template>
 
@@ -176,6 +183,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
 .pf-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 0; font-size: .9rem; }
 .pf-text { flex: 1 1 180px; min-width: 0; }
 .pf-why, .pf-own { color: var(--muted); }
+.pf-ask { display: block; }
 .pf-text.wide { flex-basis: 100%; }
 .pf-own { display: block; overflow-wrap: anywhere; white-space: pre-line; }
 .pf-acts { display: flex; flex-wrap: wrap; gap: 0 16px; }

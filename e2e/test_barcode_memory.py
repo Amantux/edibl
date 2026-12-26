@@ -45,13 +45,15 @@ def _type_barcode(page, url, code):
 def test_a_remembered_barcode_says_so_and_is_changed_in_one_tap(app_url, phone):
     _remembered(app_url, "Squeezy jar", "4000000000011")
     _type_barcode(phone, app_url, "4000000000011")
-    phone.get_by_text("Remembered: Squeezy jar.").first.wait_for()
+    phone.get_by_text("Remembered: Squeezy jar.").wait_for()        # once, though asked twice
+    assert phone.locator(".toast-item").count() == 0
     phone.get_by_role("button", name="Add", exact=True).last.click()
-    phone.get_by_text("Remembered from this barcode: Squeezy jar is Honey.").wait_for()
+    phone.get_by_text("Remembered from this barcode: food Honey; 1 jar holds 340 g.").wait_for()
+    assert phone.get_by_role("button", name="Check", exact=True).bounding_box()["height"] >= 44
     phone.get_by_role("button", name="Check", exact=True).click()
     sheet = phone.get_by_role("dialog", name="Item actions")
-    sheet.get_by_text("Remembered from this barcode. Not right? Change it.").wait_for()
-    sheet.get_by_text("Check it if the pack looks different.").wait_for()
+    sheet.get_by_text("Remembered from this barcode.", exact=True).wait_for()
+    sheet.get_by_text("Same size pack?").wait_for()
     # Read again from a label, never remembered.
     sheet.get_by_text("This product has not been screened.").wait_for()
 
@@ -59,8 +61,11 @@ def test_a_remembered_barcode_says_so_and_is_changed_in_one_tap(app_url, phone):
     sheet.get_by_role("searchbox").fill("garlic raw")
     sheet.locator(".food", has_text="Garlic").first.click()
     sheet.get_by_text("Food: Garlic").wait_for()
-    assert sheet.get_by_text("Not right?").count() == 0           # now it is their own answer
-    assert sheet.get_by_text("Check it if the pack looks different.").count() == 1
+    # Now it is their own answer; the weight was not looked at yet.
+    assert sheet.get_by_text("Remembered from this barcode.", exact=True).count() == 0
+    sheet.get_by_role("button", name="It fits").click()
+    sheet.get_by_text("Same size pack?").wait_for(state="detached")
+    sheet.get_by_text("1 jar holds 340 g").wait_for()
 
 
 def test_another_size_is_offered_the_food_chosen_before(app_url, phone):
@@ -76,5 +81,5 @@ def test_another_size_is_offered_the_food_chosen_before(app_url, phone):
     sheet = phone.get_by_role("dialog", name="Item actions")
     sheet.get_by_text("Food: not chosen").wait_for()              # offered, not applied
     sheet.get_by_role("button", name="Choose").click()
-    sheet.get_by_role("button", name="Honey Chosen before").click()
+    sheet.get_by_role("button", name="Honey Chosen before for Zesty dip 200 g").click()
     sheet.get_by_text("Food: Honey").wait_for()

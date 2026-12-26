@@ -178,6 +178,7 @@ Full guide: [`docs/home-assistant.md`](docs/home-assistant.md).
 
 - [`docs/home-assistant.md`](docs/home-assistant.md) — add-on, HACS integration, Ollama/OpenAI, Assist/voice.
 - [`docs/architecture.md`](docs/architecture.md) — data model, services, failure domains.
+- [`docs/trust-boundaries.md`](docs/trust-boundaries.md) — trust boundaries & data flows, with the machine-checkable [`docs/trust-boundaries.manifest`](docs/trust-boundaries.manifest).
 - [`docs/integration.md`](docs/integration.md) — **myMeal ↔ Edibl ↔ HomeHoard** wiring + the MCP tools.
 - [`docs/roadmap.md`](docs/roadmap.md) — computer vision & weight estimation (planned) and more.
 

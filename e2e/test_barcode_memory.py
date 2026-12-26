@@ -264,7 +264,7 @@ def test_a_second_pack_says_whose_nutrition_it_is(app_url, phone):
         s.get_by_text("370 kcal").wait_for()
         s.get_by_text("This product has not been screened.").wait_for()
         return s
-    says = "From the label of its first barcode. Other packs may differ."
+    says = "These figures are from its first barcode. Other packs may differ."
     add("4000000000110")
     assert sheet().get_by_text(says).count() == 0
     add("4000000000127")

@@ -232,7 +232,7 @@ async function lookupBarcode() {
         : hit.source === 'remembered' ? `Remembered: ${hit.name}. Check that it’s the same.`
         : hit.source === 'websearch' ? `Web guess “${hit.name}” — please verify.`
           : `Found “${hit.name}” — check details.`)
-    } else scanned.value.says = res.shopMade ? 'This shop made the number itself, so Edibl can’t look it up. Fill it in.'
+    } else scanned.value.says = res.shopMade ? 'This looks like a shop’s own barcode, so Edibl can’t look it up. Type the name yourself.'
       : 'Barcode not recognized — fill it in and it’ll be remembered.'
   } catch (e) { if (!late()) scanned.value = { code: '', says: '' } }     // offline: ask again next time
 }

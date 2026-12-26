@@ -757,7 +757,7 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
         · {{ sheetFor.storageMethod.replace('_',' ') }}<span v-if="sheetFor.packageState==='opened'"> · open</span></p>
       <p v-if="sheetNutrition" class="muted" style="margin-top:-2px;font-size:.8rem;font-variant-numeric:tabular-nums">
         🍎 {{ sheetNutrition.text }} <span style="opacity:.7">{{ sheetNutrition.per }}</span>
-        <template v-if="sheetPacks > 1"><br>From the label of its first barcode. Other packs may differ.</template></p>
+        <template v-if="sheetPacks > 1"><br>These figures are from its first barcode. Other packs may differ.</template></p>
 
       <!-- Grouped with the nutrition line: both are derived facts about the food
            that carry their own provenance. Menu state only, so the correct /

@@ -276,7 +276,7 @@ def test_what_one_clove_and_one_tin_weigh(app_url, phone, only):
     sheet.get_by_text("1 head weighs 45 g").wait_for()
     used = _api(app_url, "POST", "/stock/consume", {
         "productId": garlic, "quantity": 2, "unit": "cloves"})
-    assert used["consumed"] == 10
+    assert used["consumed"] == 2 and used["draws"][0]["amount"] == 10
 
     sheet.get_by_role("button", name="Change item weights").click()
     sheet.get_by_role("button", name="Remove the weight of 1 head").click()
@@ -301,7 +301,7 @@ def test_what_one_clove_and_one_tin_weigh(app_url, phone, only):
     sheet.get_by_text("1 tin holds 400 g, 240 g drained").wait_for()
     used = _api(app_url, "POST", "/stock/consume", {
         "productId": tin, "quantity": 120, "unit": "g"})
-    assert used["consumed"] == 0.5
+    assert used["consumed"] == 120 and used["draws"][0]["amount"] == 0.5
 
 
 def test_an_old_tab_does_not_undo_another_devices_change(app_url, phone, only):

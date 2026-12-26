@@ -387,11 +387,19 @@ def _user_from_api_token(raw: str):
     return db.session.get(User, rec.user_id)
 
 
-def _read_only_write_blocked() -> bool:
+def _read_only_write_blocked(access: str | None = None, mutating: bool | None = None) -> bool:
     """A read-only API key must not perform a mutating request. Safe methods pass;
-    non-token identities (JWT/ingress) have no token_access → treated as write."""
-    return (getattr(g, "token_access", "write") == "read"
-            and request.method not in ("GET", "HEAD", "OPTIONS"))
+    non-token identities (JWT/ingress) have no token_access → treated as write.
+
+    `access` / `mutating` override the ambient Flask request-context values so the
+    MCP ASGI gate can pass its own credential-access / JSON-RPC write-tool probe; both
+    default to the current request's view when omitted (Flask request context).
+    """
+    if access is None or mutating is None:
+        access = getattr(g, "token_access", "write") if access is None else access
+        mutating = (request.method not in ("GET", "HEAD", "OPTIONS")) if mutating is None else mutating
+    return (access == "read"
+            and mutating)
 
 
 def load_current_user():

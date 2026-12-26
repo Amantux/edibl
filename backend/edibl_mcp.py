@@ -1032,6 +1032,8 @@ def _guard(asgi_app, server_token: str):
       Assistant network, required once exposed externally or a server token is
       set), with read-only keys held to the READ_TOOLS allowlist.
     """
+    from app.auth import _read_only_write_blocked
+
     async def wrapper(scope, receive, send):
         if scope["type"] != "http":
             return await asgi_app(scope, receive, send)
@@ -1069,8 +1071,8 @@ def _guard(asgi_app, server_token: str):
                     403, b'{"error":"a debug key may only call the debug tools"}')
             if _auth_required(server_token) and not _authorized(header, server_token):
                 return await deny(401, b'{"error":"unauthorized"}')
-            if (_header_access(header, server_token) == "read"
-                    and _body_has_write_toolcall(body)):
+            if _read_only_write_blocked(_header_access(header, server_token),
+                                        _body_has_write_toolcall(body)):
                 _audit(names, raw, "denied")
                 return await deny(403, b'{"error":"this API key is read-only"}')
 

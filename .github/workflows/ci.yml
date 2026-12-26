@@ -32,6 +32,18 @@ jobs:
           pip install -r requirements.txt pytest
           pytest -q
 
+      - name: Mutation harness (declared CI invariants)
+        # A green backend run is only meaningful if the guards it covers actually
+        # bite. scripts/mutation_check.py runs each declared invariant's existing
+        # check against a scratch checkout with the minimal mutation applied and
+        # asserts the check now fails (a guard that survives its mutation is
+        # vacuous and fails loudly here).
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pytest
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz" | tar xz -C /usr/local/bin gitleaks
+          python scripts/mutation_check.py
+
   config:
     name: Configuration contract
     runs-on: ubuntu-latest

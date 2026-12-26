@@ -333,7 +333,9 @@ FIELDS: tuple[Field, ...] = (
           "for non-loopback hosts, and link-local (cloud metadata) is always "
           "refused.",
           ha_option="llm_allow_insecure_lan"),
-    Field("LLM_API_KEY", as_str, "", "API key for the configured LLM provider.",
+    Field("LLM_API_KEY", as_str, "", "API key for the configured LLM provider. "
+          "Only sent to EDIBL_LLM_BASE_URL, or that provider's default when "
+          "blank; a base URL set in the UI needs its own key.",
           secret=True, supports_file=True, ha_option="llm_api_key"),
     Field("LLM_MODEL", as_str, "", "Model name for the configured LLM provider.",
           ha_option="llm_model"),
@@ -369,7 +371,8 @@ FIELDS: tuple[Field, ...] = (
           "Base URL of a companion myMeal instance. Blank disables the "
           "integration. Also settable in the UI, which is remembered."),
     Field("MYMEAL_TOKEN", as_str, "",
-          "API token Edibl presents to myMeal.", secret=True, supports_file=True),
+          "API token Edibl presents to myMeal. Only sent to EDIBL_MYMEAL_URL; "
+          "a URL set in the UI needs its own token.", secret=True, supports_file=True),
     Field("HOMEHOARD_URL", as_str, "",
           "Base URL of a companion HomeHoard instance. Blank disables it."),
     Field("HOMEHOARD_TOKEN", as_str, "",

@@ -23,9 +23,22 @@ from ..services.settings import (
 # The guard now lives in services/ so the point of USE (_fetch_models) shares the
 # one implementation with this save path — a base URL from env/add-on options
 # never passes through here, so validating only on save left it unchecked.
+from ..services.url_guard import HA_CORE_URL
 from ..services.url_guard import llm_url_ok as _llm_url_ok
 
 bp = Blueprint("assistant", __name__)
+
+_HA_BASE_URL_ERROR = ("The Home Assistant provider always uses the built-in "
+                      "Supervisor address; leave Base URL blank.")
+
+
+def _ha_custom_base_url(provider, base_url):
+    """True for a base URL other than the built-in one on the Home Assistant
+    provider — it would receive the Supervisor token. Ignored at the point of
+    use as well (assistant._finish_cfg); refused here so the owner sees why."""
+    base_url = (base_url or "").strip()
+    return (provider == "homeassistant" and bool(base_url)
+            and base_url.rstrip("/") != HA_CORE_URL)
 
 
 @bp.get("/assistant/config")
@@ -74,6 +87,10 @@ def put_job_settings_endpoint():
         # Refused here as well as at the point of use: rejecting on save is what
         # makes the mistake visible while the user is looking at the field,
         # rather than days later in a failed job.
+        area_provider = (str(blk.get("provider") or "")
+                         or assistant._cfg(current_group().id)["provider"])
+        if _ha_custom_base_url(area_provider, str(blk.get("baseUrl") or "")):
+            return jsonify({"error": f"{area}: {_HA_BASE_URL_ERROR}"}), 422
         if blk.get("baseUrl"):
             ok, err = llm_url_ok(str(blk["baseUrl"]).strip(),
                                  allow_insecure_lan=current_app.config.get(
@@ -114,6 +131,9 @@ def put_settings():
     if "provider" in data:
         kwargs["provider"] = str(data["provider"] or "")
     if "baseUrl" in data:
+        eff_provider = str(data.get("provider") or "") or assistant._cfg()["provider"]
+        if _ha_custom_base_url(eff_provider, str(data["baseUrl"] or "")):
+            return jsonify({"error": _HA_BASE_URL_ERROR}), 422
         ok, err = _llm_url_ok(str(data["baseUrl"] or ""),
                               allow_insecure_lan=current_app.config.get(
                                   "LLM_ALLOW_INSECURE_LAN", False))

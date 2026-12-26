@@ -51,7 +51,9 @@ async function saveJobAi() {
     const body = {}
     for (const a of ['enrich', 'organize']) {
       const v = jobAi.value[a]
-      body[a] = { provider: v.provider, model: v.model, baseUrl: v.baseUrl }
+      // Home Assistant always uses its built-in address; the server refuses any other.
+      body[a] = { provider: v.provider, model: v.model,
+        baseUrl: v.provider === 'homeassistant' ? '' : v.baseUrl }
       if (v.apiKey) body[a].apiKey = v.apiKey
       if (v.clearApiKey) body[a].clearApiKey = true
     }
@@ -438,7 +440,11 @@ async function loadModels() {
 async function save() {
   saving.value = true; saved.value = ''
   try {
-    const body = { provider: form.value.provider, baseUrl: form.value.baseUrl,
+    // The Base URL field is hidden for Home Assistant (it always uses the built-in
+    // Supervisor address and the server refuses any other), so don't send a value
+    // left over from another provider.
+    const body = { provider: form.value.provider,
+      baseUrl: form.value.provider === 'homeassistant' ? '' : form.value.baseUrl,
       model: form.value.model, agentId: form.value.agentId }
     if (form.value.apiKey) body.apiKey = form.value.apiKey
     s.value = await api.put('/assistant/settings', body)

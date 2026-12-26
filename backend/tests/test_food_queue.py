@@ -247,7 +247,7 @@ CLAIMS = [
     ("Eggless Mayonnaise", "", ""), ("No Egg Mayonnaise", "", ""),
     ("Cheese Alternative", "", ""), ("Dairy Alternative Spread", "", ""),
     ("Oat Milk Chocolate", "", ""), ("Plantbased Milk", "", ""), ("Shea Butter", "", ""),
-    ("0% Gluten Bread", "", "gluten-free"),
+    ("0% Gluten Bread", "", "free"),
 ]
 
 

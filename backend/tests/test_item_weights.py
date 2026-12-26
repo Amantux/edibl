@@ -704,3 +704,24 @@ def test_a_little_yeast_gets_on_the_shopping_list(auth_client):
     auth_client.post(f"{API}/integrations/mymeal/plan", json={"meal": "x", **asked})
     [item] = auth_client.post(f"{API}/plan/order").get_json()["items"]
     assert (item["name"], item["quantity"], item["unit"]) == ("Yeast", 0.004, "kg")
+
+
+def test_an_import_says_what_it_left_out(auth_client):
+    said = auth_client.post(f"{API}/import", json={
+        "locations": [{"name": " "}, {"name": "Shed"}],
+        "ownFoods": [{"name": "Gochujang", "measures": [{**CUP, "weight": "heavy"}]}, "odd"],
+        "itemWeights": [{"foodKey": GARLIC, **one("clove", 5)}, {"foodKey": GARLIC, **one("cup", 5)},
+                        {"foodKey": "", **one("bulb", 50)}],
+        "products": [{"name": "Beans", "packWeight": {"unit": "tin", "net": 1, "drained": 9,
+                                                      "weightUnit": "g"}}, {"name": ""}],
+        "stock": [{"quantity": 1}], "shopping": [{"quantity": 1}]}).get_json()
+    assert (said["imported"]["locations"], said["imported"]["products"]) == (1, 1)
+    assert [(s["kind"], s["name"]) for s in said["skipped"]] == [
+        ("location", ""), ("ownFood", "Gochujang"), ("ownFood", ""), ("itemWeight", "cup"),
+        ("itemWeight", "bulb"), ("packWeight", "Beans"), ("product", ""), ("stock", ""),
+        ("shopping", "")]
+    assert all(s["reason"].endswith(".") for s in said["skipped"])
+    again = auth_client.post(f"{API}/import", json={
+        "locations": [{"name": "Shed"}], "products": [{"name": "Beans"}],
+        "itemWeights": [{"foodKey": GARLIC, **one("clove", 5)}]}).get_json()
+    assert again["skipped"] == []                   # there already is not left out

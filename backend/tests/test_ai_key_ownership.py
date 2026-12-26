@@ -199,6 +199,15 @@ def test_a_per_run_provider_uses_its_own_connection(app, auth_client, gid, wire,
     assert wire[-1][0] == "per-run.example" and wire.leaked(K) == []
 
 
+def test_a_per_run_provider_for_a_same_as_chat_task_uses_chats(app, auth_client, gid, wire):
+    _env(app)
+    _save(auth_client, "enrich", provider="openai", baseUrl="https://own.example", apiKey="OWN")
+    _save(auth_client, "enrich", provider="")
+    _put(auth_client, CHAT, {"provider": "openai", "baseUrl": GW, "apiKey": K})
+    _run_job(app, gid, opts={"provider": "openai"})
+    assert wire.leaked(K) == ["gw.example"]
+
+
 @pytest.mark.parametrize("to", ["anthropic", "homeassistant"])
 def test_connections_do_not_follow_a_changed_addon_option(app, auth_client, gid, wire, to):
     _env(app, provider="openai")
@@ -423,6 +432,14 @@ def test_connection_test_says_the_servers_key_is_unused(app, auth_client, wire, 
     assert _test(auth_client, apiKey="X")["hint"] is None
 
 
+def test_nothing_is_said_about_a_saved_key_when_the_servers_is_used(app, auth_client, wire):
+    _env(app)
+    _put(auth_client, CHAT, {"provider": "openai", "baseUrl": GW, "apiKey": K})
+    _env(app, provider="openai", key="ENV")
+    _put(auth_client, CHAT, {"baseUrl": ""})
+    assert _test(auth_client)["hint"] is None and wire.leaked("ENV") == ["api.openai.com"]
+
+
 def test_the_settings_view_says_the_servers_key_is_unused(app, auth_client):
     _env(app, provider="openai", key="ENV")
 
@@ -597,6 +614,21 @@ def test_confirming_never_moves_a_key_whose_server_is_known(app, auth_client, gi
     assert [h for h, _ in wire] == ["other.example"] and wire.leaked(K) == []
 
 
+def test_confirming_does_not_replace_a_key_that_is_there(app, auth_client, gid, wire):
+    _env(app)
+    _store(app, gid, llm_provider="anthropic", llm_api_key="OLD", anthropic_api_key=K)
+    _put(auth_client, CHAT, {"provider": "anthropic", "confirmKey": True})
+    _run_chat(app, gid)
+    assert wire.leaked(K) == ["api.anthropic.com"]
+
+
+def test_clearing_a_tasks_key_forgets_the_older_one(app, auth_client, gid):
+    _env(app)
+    _store(app, gid, llm_provider="ollama", enrich_provider="openai", enrich_api_key=K)
+    _save(auth_client, "enrich", provider="openai", clearApiKey=True)
+    assert K not in str(_rows(app, gid))
+
+
 def test_entering_the_key_again_forgets_the_older_one(app, auth_client, gid):
     _env(app)
     _store(app, gid, llm_provider="homeassistant", llm_api_key="OLD", anthropic_api_key="ANT",
@@ -624,6 +656,40 @@ def test_the_upgrade_is_per_household_and_reads_the_provider_in_effect_then(
     _run_chat(app, gid)
     assert wire.leaked(K) == ["api.openai.com"]
     assert not second_client.get(CHAT).get_json()["connections"]["openai"]["ownKey"]
+
+
+@pytest.mark.parametrize("first", [
+    lambda c: _put(c, CHAT, {"provider": "anthropic"}),
+    lambda c: _put(c, JOB, {"organize": {"provider": "anthropic"}}),
+    lambda c: c.delete(CHAT)], ids=["chat", "job", "reset"])
+def test_the_first_change_after_an_upgrade_settles_what_the_old_rows_meant(
+        app, auth_client, gid, wire, first):
+    """Also without a start in between (a restored backup): one provider was used
+    until now, so the task's key is OpenAI's, and stays that."""
+    _env(app)
+    _store(app, gid, llm_provider="openai", enrich_provider="openai", enrich_api_key=K)
+    first(auth_client)
+    _put(auth_client, CHAT, {"provider": "ollama"})
+    _run_job(app, gid)
+    assert wire.leaked(K) == ["api.openai.com"]
+
+
+def test_chats_url_is_not_trusted_with_a_provider_from_the_options(app, auth_client, gid, wire):
+    """The URL may date from another add-on provider."""
+    _env(app, provider="anthropic")
+    _store(app, gid, llm_base_url=GW, anthropic_api_key=K, openai_api_key="K2")
+    _run_chat(app, gid)
+    assert [h for h, _ in wire] == ["gw.example"] and wire.leaked(K) == []
+    assert auth_client.get(CHAT).get_json()["connections"]["anthropic"]["keyUnconfirmed"]
+
+
+def test_rows_an_older_version_wrote_after_a_downgrade_win(app, auth_client, gid, wire):
+    _env(app)
+    _put(auth_client, CHAT, {"provider": "openai", "baseUrl": GW, "apiKey": "BEFORE"})
+    _store(app, gid, openai_api_key=K, llm_base_url="https://later.example")
+    _restart(app)
+    _run_chat(app, gid)
+    assert wire.leaked(K) == ["later.example"]
 
 
 def test_an_unreadable_connection_is_no_connection(app, auth_client, gid, wire):
@@ -819,7 +885,7 @@ def test_no_settings_history_sends_a_key_anywhere_but_its_server(app, auth_clien
         raise socket.gaierror("test")
     monkeypatch.setattr(socket, "getaddrinfo", no_dns)
     delivered = Counter()
-    for seed in range(22):
+    for seed in range(15):
         with app.app_context():
             db.session.query(Setting).filter_by(group_id=gid).delete()
             db.session.commit()

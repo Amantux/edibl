@@ -38,7 +38,7 @@ const foods = computed(() => ({ idle: props.suggestions, ready: results.value })
       <template v-else-if="status === 'error'">
         Search didn’t work. <button type="button" class="linkbtn" @click="retry">Try again</button></template>
       <template v-else-if="status === 'idle' && !suggestions.length && withheld">
-        Edibl has no safe suggestion for this name. Search{{ skippable ? ', or skip for now.' : ' for it instead.' }}</template>
+        Edibl isn’t sure what this is, so it isn’t suggesting anything. Search{{ skippable ? ', or skip for now.' : ' for it instead.' }}</template>
       <template v-else-if="status === 'idle' && !suggestions.length">
         No suggestions for this one. Search for the kind of food, not the brand.</template>
     </div>

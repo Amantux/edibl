@@ -28,7 +28,8 @@ onUnmounted(() => {
 
 const locked = computed(() => !!busy.value || !armed.value || !online.value)
 // With nothing listed there is no "these" to say none of.
-const noneLabel = computed(() => current.value?.suggestions.length ? 'None of these' : 'Nothing fits')
+const noneLabel = computed(() => current.value?.suggestions.length ? 'None of these'
+  : current.value?.withheld ? 'Stop asking' : 'Nothing fits')
 const facts = computed(() => {
   const i = current.value
   if (!i) return ''
@@ -126,13 +127,13 @@ watch(current, async (c) => {
                   :disabled="locked" :offline="!online" :saving="saving" @choose="choose" />
 
       <p v-if="problem" class="mf-problem" role="alert">{{ problem }}</p>
-      <!-- With no safe suggestion the food may well be there to search for, so the
+      <!-- With no suggestion the food may well be there to search for, so the
            choice that stops Edibl asking must not be the obvious one. -->
       <div class="mf-acts">
         <button class="secondary" :disabled="locked" @click="q.dismiss">{{ busy === 'dismiss' ? 'Saving…' : noneLabel }}</button>
         <button :class="{ secondary: !current.withheld }" :disabled="!!busy || !armed" @click="q.skip">Skip for now</button>
       </div>
-      <p class="muted mf-hint">“{{ noneLabel }}” means Edibl stops asking. If you skip, it asks again next time.</p>
+      <p class="muted mf-hint">“{{ noneLabel }}” means Edibl won’t ask about this product again. If you skip, it asks again next time.</p>
     </div>
 
     <p v-if="problem && state !== 'card'" class="mf-problem" role="alert">{{ problem }}</p>

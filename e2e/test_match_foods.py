@@ -82,6 +82,17 @@ def test_match_foods_one_at_a_time_with_undo(app_url, phone, only):
     assert phone.get_by_role("link", name="Match foods").count() == 0
 
 
+def test_when_edibl_is_not_sure_it_says_so_and_skipping_is_the_main_choice(app_url, phone, only):
+    _add(app_url, "Pistachio Milk")
+    phone.goto(f"{app_url}/#/match-foods")
+    phone.get_by_role("heading", name="Pistachio Milk").wait_for()
+    phone.get_by_text("isn\u2019t suggesting anything").wait_for()
+    # Someone with an allergy would read "safe" as a verdict on the food.
+    assert "safe" not in phone.locator("main").inner_text().lower()
+    assert "secondary" in phone.get_by_role("button", name="Stop asking").get_attribute("class")
+    assert not phone.get_by_role("button", name="Skip for now").get_attribute("class")
+
+
 def test_a_products_food_can_be_changed_and_cleared_in_stock(app_url, phone, only):
     pid = _add(app_url, "E2E Lurpak", family="Butter")
     phone.goto(f"{app_url}/#/stock")

@@ -74,7 +74,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
                   :disabled="busy" :saving="saving" @choose="choose" />
       <div class="row back">
         <button type="button" class="secondary" @click="emit('update:picking', false)">Back</button>
-        <button v-if="!identity?.dismissed" type="button" class="secondary" :disabled="busy" @click="dismiss">{{ identity?.suggestions?.length ? 'None of these' : 'Nothing fits' }}</button></div>
+        <button v-if="!identity?.dismissed" type="button" class="secondary" :disabled="busy" @click="dismiss">{{ identity?.suggestions?.length ? 'None of these' : identity?.withheld ? 'Stop asking' : 'Nothing fits' }}</button></div>
     </template>
 
     <p v-else-if="failed" class="pf-line">

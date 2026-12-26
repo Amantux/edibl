@@ -2,7 +2,7 @@
 from flask import Blueprint, abort, jsonify, request
 
 from ..auth import current_group, login_required
-from ..services import own_foods
+from ..services import food_reference, item_weights, own_foods
 from .products import _body
 
 bp = Blueprint("own_foods", __name__)
@@ -41,7 +41,8 @@ def get_own_food(food_key):
 @bp.put("/own-foods/<food_key>")
 @login_required
 def edit_own_food(food_key):
-    """Replace the name, description and measures; what is left out is cleared."""
+    """Replace the name, the description and, if sent, the cup measure ([] clears it).
+    `items` holds changes only: an item that is not named keeps its weight."""
     food = _get(food_key)
     try:
         own_foods.edit(food, own_foods.clean(_body(), food))
@@ -50,6 +51,24 @@ def edit_own_food(food_key):
     except own_foods.Duplicate as e:
         return taken(e.food)
     return jsonify(own_foods.out(food))
+
+
+@bp.put("/foods/<food_key>/item-weights")
+@login_required
+def set_item_weights(food_key):
+    """What one clove or slice of a food weighs in this household, for any food in the
+    list. Body: {items: [{item, weight, weightUnit, source?}]}: changes only, and a
+    blank weight removes that one."""
+    gid = current_group().id
+    if own_foods.is_own(food_key):
+        _get(food_key)
+    elif food_reference.food_name(food_key) is None:
+        abort(404)
+    try:
+        item_weights.save(gid, food_key, item_weights.clean(_body().get("items")))
+    except own_foods.Invalid as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"items": [item_weights.out(r) for r in item_weights.of(gid, food_key)]})
 
 
 @bp.delete("/own-foods/<food_key>")

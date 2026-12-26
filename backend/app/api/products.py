@@ -231,6 +231,23 @@ def delete(product_id):
 # it. Resolution happens here, one product at a time, with a human present.
 
 
+@bp.put("/products/<product_id>/pack-weight")
+@login_required
+def set_pack_weight(product_id):
+    """What one pack of this product weighs. Body: {unit, net?, drained?, weightUnit};
+    without a weight it is cleared."""
+    from ..services import item_weights
+    p = _get(product_id)
+    try:
+        columns = item_weights.clean_pack(_body())
+    except own_foods.Invalid as e:
+        return jsonify({"error": str(e)}), 400
+    for column, value in columns.items():
+        setattr(p, column, value)
+    db.session.commit()
+    return jsonify({"packWeight": item_weights.pack_out(p)})
+
+
 @bp.get("/products/<product_id>/food-identity")
 @login_required
 def food_identity(product_id):
@@ -252,7 +269,7 @@ def food_identity(product_id):
     says a person answered "none of these". `?suggest=1` adds the foods the picker
     offers first.
     """
-    from ..services import food_queue, food_reference
+    from ..services import food_queue, food_reference, item_weights
     p = _get(product_id)
     stored_version = p.food_key_dataset_version or ""
     out = {
@@ -264,6 +281,7 @@ def food_identity(product_id):
         "dismissed": p.food_match_dismissed_at is not None,
         # Sent back as `expected` with an answer; see services.food_identity.
         "state": food_identity_writes.state(p),
+        "packWeight": item_weights.pack_out(p),
     }
     suggest = bool(request.args.get("suggest"))
     if suggest:
@@ -280,6 +298,10 @@ def food_identity(product_id):
         read = {} if own_foods.is_own(p.food_key) else {
             "food": food_reference.identity_for_key(p.food_key),
             "status": food_reference.identity_status(p.food_key, stored_version)}
+        if read.get("food"):
+            read["food"] = {**read["food"],
+                            "items": [item_weights.out(r) for r in p.item_weights],
+                            "listedItems": item_weights.listed(p.food_key)}
         if suggest:
             read.update(food_queue.suggestions_for(
                 p.name, p.brand, p.concept.canonical_name if p.concept else "",

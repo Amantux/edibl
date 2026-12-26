@@ -428,12 +428,15 @@ def split_stock(name: str, quantity: float, location: str = "") -> str:
 
 @mcp.tool()
 def use_stock(name: str, quantity: float, outcome: str = "eaten",
-              location: str = "") -> str:
+              location: str = "", unit: str = "") -> str:
     """Use an amount of a product, drawing across its lots by policy (prefer-open,
     then first-expiring-first-out) and spilling to the next lot as needed — the safe
     way to 'use the milk' without picking a specific lot.
     Pass `location` to use up only what's in that area ("use 2 milk from the garage");
     it includes areas nested inside it and NEVER draws from anywhere else.
+    Pass `unit` when the user names one ("2 cloves", "half a cup"); without it the
+    quantity is in the unit the stock is kept in. An answer that says "about" used an
+    estimated weight: say so too.
     If the name matches several different products this asks which you meant and changes NOTHING — show the options, then call again with the exact name.
     """
     # Resolve to ONE product first (so a partial name works and an ambiguous one
@@ -448,6 +451,8 @@ def use_stock(name: str, quantity: float, outcome: str = "eaten",
         if not loc_id:
             return f"No location named '{location}'. Add it first, or use an existing one."
         body["locationId"] = loc_id
+    if unit.strip():
+        body["unit"] = unit.strip()
     try:
         res = _post("/stock/consume", body)
     except httpx.HTTPStatusError as e:
@@ -461,10 +466,14 @@ def use_stock(name: str, quantity: float, outcome: str = "eaten",
         # there; say so, since that's the answer the user needs.
         return (f"No {label} in {location} to use." if location
                 else f"No stock matching '{name}'.")
-    msg = (f"Used {res['consumed']} of {label}{where} across "
+    used = f"{'about ' if res.get('estimated') else ''}{res['consumed']}"
+    # What was taken is counted in the lots' own unit, not the one asked for.
+    units = {d["lot"].get("unit", "") for d in res.get("draws", [])} if unit.strip() else set()
+    used += f" {units.pop()}" if len(units) == 1 else ""
+    msg = (f"Used {used} of {label}{where} across "
            f"{len(res.get('draws', []))} lot(s).")
     if res.get("shortfall"):
-        msg += (f" Short by {res['shortfall']}"
+        msg += (f" Short by {res['shortfall']}{f' {unit.strip()}' if unit.strip() else ''}"
                 + (f" (nothing else in {location})." if location else "."))
     return msg
 

@@ -8,11 +8,14 @@ import { ui } from '../ui'
 import { dataChanged } from '../live'
 import { explain, resume } from '../composables/useFoodQueue'
 import FoodPicker from './FoodPicker.vue'
+import { itemLine, packLine } from '../utils/measure'
 import OwnFoodForm from './OwnFoodForm.vue'
+import WeightForm from './WeightForm.vue'
 
 const props = defineProps({
   product: { type: Object, required: true },
   picking: { type: Boolean, default: false },
+  unit: { type: String, default: '' },                // what this stock is counted in
 })
 const emit = defineEmits(['update:picking'])
 
@@ -21,8 +24,8 @@ const failed = ref(false)
 const busy = ref(false)
 const saving = ref('')
 const form = ref(false)           // the picker is showing its add or edit form
-const editing = ref(false)        // editing the food this product already is
-watch(() => props.picking, (open) => { if (!open) { form.value = false; editing.value = false } })
+const panel = ref('')             // 'food', 'items' or 'pack': the form open instead of the picker
+watch(() => props.picking, (open) => { if (!open) { form.value = false; panel.value = '' } })
 
 let unsure = []                   // the adds that got no reply; one may have landed
 
@@ -73,12 +76,12 @@ async function sendAdd(u, body) {
   } catch (e) {
     if (!e?.status || e.status >= 500) unsure = [body, ...unsure]
     if (!unsure.length || !e?.data?.yours) throw e
-    return { undo: { ...await resume(e.data, body), restore: expected } }
+    return { undo: { ...await resume(e.data, body, unsure), restore: expected } }
   }
 }
 const add = (body) => save((u) => sendAdd(u, body), `${props.product.name} is now ${body.name.trim()}.`, true)
-function startEditing() {
-  editing.value = true
+function openPanel(which) {
+  panel.value = which
   emit('update:picking', true)     // the parent hides its other actions
 }
 async function edit(body) {
@@ -86,9 +89,17 @@ async function edit(body) {
   await changed()
 }
 async function changed() {
-  if (editing.value) emit('update:picking', false)
+  if (panel.value) emit('update:picking', false)
   dataChanged()
   await load()
+}
+async function saveItems(body) {
+  await api.put(`/foods/${encodeURIComponent(identity.value.foodKey)}/item-weights`, body)
+  await changed()
+}
+async function savePack(body) {
+  await api.put(`/products/${props.product.id}/pack-weight`, body)
+  await changed()
 }
 const dismiss = () => save((u) => api.post(`${u}/dismiss`, { expected: identity.value.state }),
   `${props.product.name}: nothing fits. Edibl won’t ask again.`)
@@ -98,8 +109,10 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
 
 <template>
   <section class="pf" aria-label="Matched food">
-    <h3 class="pf-title">Matched food</h3>
-    <OwnFoodForm v-if="editing" :food="identity.food" :save="edit"
+    <h3 class="pf-title">{{ panel === 'pack' ? 'Pack weight' : 'Matched food' }}</h3>
+    <WeightForm v-if="panel === 'items'" kind="items" :food="identity.food" :save="saveItems" @cancel="emit('update:picking', false)" />
+    <WeightForm v-else-if="panel === 'pack'" kind="pack" :pack="identity?.packWeight" :unit="unit" :save="savePack" @cancel="emit('update:picking', false)" />
+    <OwnFoodForm v-else-if="panel === 'food'" :food="identity.food" :save="edit"
                  @cancel="emit('update:picking', false)" @deleted="changed" />
     <template v-else-if="picking">
       <p v-if="identity?.food" class="muted now">Now: {{ identity.food.name }}</p>
@@ -124,7 +137,8 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
     <p v-else class="pf-line">
       <span class="pf-text" :class="{ wide: identity.food?.own }">
         <template v-if="identity.status === 'current'">Food: <strong>{{ identity.food.name }}</strong>
-          <span v-if="identity.food.own" class="pf-own">Added by you<template v-if="identity.food.description">. {{ identity.food.description }}</template><span v-for="m in identity.food.measures" :key="m.kind" class="pf-own">{{ m.name }} {{ m.source === 'similar' ? 'is about' : 'weighs' }} {{ m.weight }} {{ m.weightUnit }}</span></span></template>
+          <span v-if="identity.food.own" class="pf-own">Added by you<template v-if="identity.food.description">. {{ identity.food.description }}</template><span v-for="m in identity.food.measures" :key="m.kind" class="pf-own">{{ m.name }} {{ m.source === 'similar' ? 'is about' : 'weighs' }} {{ m.weight }} {{ m.weightUnit }}</span></span>
+          <span v-for="i in identity.food.items" :key="i.item" class="pf-own">{{ itemLine(i) }}</span></template>
         <template v-else-if="identity.status === 'stale'">Food: <strong>{{ identity.food.name }}</strong>.
           <span class="pf-why">The list of foods has changed since this was chosen, so it isn’t used until you confirm it.</span></template>
         <template v-else-if="identity.status === 'unknown'">Food: not chosen.
@@ -135,11 +149,15 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
         <button v-if="identity.status === 'stale'" type="button" class="linkbtn" :disabled="busy"
                 @click="choose({ foodKey: identity.foodKey, name: identity.food.name })">Confirm again</button>
         <button type="button" class="linkbtn" :disabled="busy" @click="emit('update:picking', true)">
-          {{ identity.status === 'none' || identity.status === 'unknown' ? 'Choose' : 'Change' }}</button>
-        <button v-if="identity.food?.own" type="button" class="linkbtn" :disabled="busy" @click="startEditing">Edit this food</button>
+          {{ identity.status === 'none' || identity.status === 'unknown' ? 'Choose' : 'Change food' }}</button>
+        <button v-if="identity.food?.own" type="button" class="linkbtn" :disabled="busy" @click="openPanel('food')">Edit this food</button>
+        <button v-else-if="identity.status === 'current'" type="button" class="linkbtn" :disabled="busy" @click="openPanel('items')">{{ identity.food.items.length ? 'Change item weights' : 'Add item weight' }}</button>
         <button v-if="identity.foodKey" type="button" class="linkbtn quiet" :disabled="busy" @click="clear">Clear</button>
       </span>
     </p>
+    <p v-if="!picking && identity" class="pf-line">
+      <span class="pf-text"><template v-if="identity.packWeight">{{ packLine(identity.packWeight) }}</template><template v-else>Pack weight: not given</template></span>
+      <span class="pf-acts"><button type="button" class="linkbtn" :aria-label="identity.packWeight ? 'Change the pack weight' : 'Add a pack weight'" @click="openPanel('pack')">{{ identity.packWeight ? 'Change' : 'Add' }}</button></span></p>
   </section>
 </template>
 
@@ -154,8 +172,9 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
 .pf-why, .pf-own { color: var(--muted); }
 .pf-text.wide { flex-basis: 100%; }
 .pf-own { display: block; overflow-wrap: anywhere; white-space: pre-line; }
-.pf-acts { display: flex; gap: 16px; }
-.pf-line .linkbtn { min-height: 44px; }
+.pf-acts { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.pf-line .linkbtn { min-height: 44px; min-width: 44px; text-align: left; }
+.pf-line .linkbtn:last-child { text-align: right; }
 .pf-line .quiet { color: var(--muted); }
 .back { margin-top: 12px; }
 </style>

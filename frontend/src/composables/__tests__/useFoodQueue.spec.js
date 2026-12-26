@@ -362,6 +362,16 @@ describe('adding a food of your own', () => {
     expect(q.last.value.undo).toEqual({ replacing: holds('own:1'), added: true, restore: item('1').state })
   })
 
+  it('takes out an item weight that was removed from the form after a lost reply', async () => {
+    const q = await open()
+    const clove = { item: 'clove', weight: '5', weightUnit: 'g' }
+    api.post.mockRejectedValueOnce(new Error('network'))
+    await expect(q.add({ ...body, items: [clove] })).rejects.toThrow('network')
+    api.post.mockRejectedValueOnce(refuse(409, 'x', { current: holds('own:1'), yours: 'earlier' }))
+    await act(q, 'add', { ...body, items: [] })
+    expect(api.put.mock.calls[0][1].items).toEqual([{ item: 'clove', weight: null }])
+  })
+
   it('sends nothing more when what was saved is what the form says', async () => {
     const q = await open()
     api.post.mockRejectedValueOnce(new Error('network'))

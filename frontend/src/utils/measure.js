@@ -52,10 +52,57 @@ export function slip({ volume, weight, weightUnit }, options) {
   return found ? { weight: found[0], unit: found[1].unit, text: `${exact(found[0])} ${found[1].unit}` } : null
 }
 
-/** For the message after cooking: which amounts leaned on a copied weight. */
+/** "1 clove"; a food that is simply counted is "One". */
+export const oneOf = (item) => (['whole one', 'count'].includes(item) ? 'One' : `1 ${String(item).trim()}`)
+
+/** "1 clove weighs 5 g", or '' while the name or the weight is missing. */
+export function itemLine({ item, weight, weightUnit, source }) {
+  const n = asWeight(weight)
+  return String(item || '').trim() && n !== null
+    ? `${oneOf(item)} ${source === 'person' ? 'weighs' : 'is about'} ${exact(n)} ${weightUnit}${source === 'person' ? '' : ' (usual weight)'}` : ''
+}
+
+/** "1 tin holds 400 g, 240 g drained", or ''. */
+export function packLine(pack) {
+  if (!pack?.unit || (!pack.net && !pack.drained)) return ''
+  const w = (n) => `${exact(n)} ${pack.weightUnit}`
+  return `${oneOf(pack.unit)} holds ${pack.net ? w(pack.net) : ''}${pack.net && pack.drained ? ', ' : ''}${pack.drained ? `${w(pack.drained)} drained` : ''}`
+}
+
+/** Another weight unit. An estimate is a figure in ONE unit: 3 g must not become 3 oz,
+ *  nor somebody's own weight, so it goes blank and can be taken from the offer again. */
+export function withUnit(row, unit) {
+  if (unit === row.weightUnit) return row
+  return { ...row, weightUnit: unit, ...(row.source === 'person' ? {} : { weight: '', source: 'person' }) }
+}
+
+/** Stored item weights as rows to edit. */
+export const rowsFrom = (items) => (items || []).map((i) => ({ ...i, weight: String(i.weight) }))
+
+/** Why these rows can't be saved yet, or ''. */
+export function rowProblem(rows) {
+  const bad = rows.find((r) => (r.item.trim() || r.weight.trim()) && !itemLine(r))
+  if (!bad) return ''
+  if (!bad.item.trim()) return 'Say what weighs that, like a clove.'
+  return bad.weight.trim() ? 'The weight has to be a number above zero.' : `How much does ${oneOf(bad.item)} weigh? Fill it in, or remove it.`
+}
+
+/** What to send: only what is different, so nobody else's item is touched. */
+export function itemChanges(before, rows) {
+  const kept = rows.filter((r) => itemLine(r))
+  const same = (a, b) => a.item === b.item && Number(a.weight) === asWeight(b.weight)
+    && a.weightUnit === b.weightUnit && a.source === b.source
+  return [
+    ...(before || []).filter((b) => !kept.some((r) => r.item === b.item)).map((b) => ({ item: b.item, weight: null })),
+    ...kept.filter((r) => !(before || []).some((b) => same(b, r)))
+      .map((r) => ({ item: r.item, weight: String(asWeight(r.weight)), weightUnit: r.weightUnit, source: r.source })),
+  ]
+}
+
+/** For the message after cooking: which amounts leaned on an estimated weight. */
 export function aboutLine(rows) {
   const names = rows.filter((r) => r.consumed > 0 && r.estimated).map((r) => r.name)
-  return names.length ? `Amounts are only about right for: ${names.join(', ')} (weight copied from a similar food).` : ''
+  return names.length ? `Amounts are only about right for: ${names.join(', ')} (they use an estimated weight).` : ''
 }
 
 /** Says so when a weight is one no food has, or ''. It never stops anyone saving. */

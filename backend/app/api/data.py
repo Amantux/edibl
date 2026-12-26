@@ -13,8 +13,8 @@ from flask import Blueprint, request, jsonify, Response
 from sqlalchemy.orm import selectinload
 
 from ..extensions import db
-from ..models import (Location, OwnFood, Product, ShoppingItem, StockLot, utcnow)
-from ..services import own_foods
+from ..models import (FoodItemWeight, Location, OwnFood, Product, ShoppingItem, StockLot, utcnow)
+from ..services import item_weights, own_foods
 from ..services.stock_loading import product_load_opts
 from ..auth import (login_required, owner_required, instance_admin_required,
                     current_group)
@@ -46,6 +46,9 @@ def export():
         "locations": [location_out(loc, with_counts=False) for loc in q(Location).all()],
         "ownFoods": [own_foods.out(f) for f in q(OwnFood)
                      .options(selectinload(OwnFood.measures)).all()],
+        # Of listed foods; an own food carries its own.
+        "itemWeights": [{"foodKey": r.food_key, **item_weights.out(r)}
+                        for r in q(FoodItemWeight).all() if not own_foods.is_own(r.food_key)],
         "products": [product_out(p) for p in
                      q(Product).options(*product_load_opts()).all()],
         "stock": [stock_out(s) for s in q(StockLot).filter_by(finished=False)
@@ -156,6 +159,18 @@ def data_import():
         if own_foods.is_own(entry.get("foodKey")):
             own_key[entry["foodKey"]] = food.food_key
 
+    entries = data.get("itemWeights")
+    for entry in entries if isinstance(entries, list) else []:
+        key = entry.get("foodKey") if isinstance(entry, dict) else None
+        if not isinstance(key, str) or not 0 < len(key) <= 128 or own_foods.is_own(key):
+            continue
+        try:
+            there = {r.item_key for r in item_weights.of(gid, key)}
+            item_weights.apply(gid, key, [c for c in item_weights.clean([entry])
+                                          if c["weight"] and c["item_key"] not in there])
+        except own_foods.Invalid:
+            continue
+
     prod_by_name = {p.name: p for p in
                     db.session.query(Product).filter_by(group_id=gid).all()}
 
@@ -172,6 +187,12 @@ def data_import():
                         shelf_life_days=src.get("shelfLifeDays"),
                         food_key=own_key.get(_food_key(src), ""),
                         notes=src.get("notes") or "", group_id=gid)
+            try:
+                for column, value in item_weights.clean_pack(
+                        src.get("packWeight") or {}).items():
+                    setattr(p, column, value)
+            except (own_foods.Invalid, AttributeError):
+                pass                     # an unreadable weight is no reason to lose the product
             db.session.add(p)
             db.session.flush()
             prod_by_name[name] = p

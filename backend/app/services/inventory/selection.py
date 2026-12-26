@@ -24,7 +24,7 @@ POLICIES = (FEFO, PREFER_OPEN_FEFO)
 class Pick:
     lot: object
     take: float
-    # Worked out with a weight copied from a similar food, not measured.
+    # Worked out with a weight that is an estimate (a similar food's, or the usual one).
     estimated: bool = False
 
 
@@ -38,8 +38,8 @@ def rank_lots(lots, policy=PREFER_OPEN_FEFO):
     return sorted(usable, key=lambda s: (s.expiry_date is None, s.expiry_date or s.created_at))
 
 
-def _converter_for(lot):
-    """The conversion this lot is entitled to: food-aware, or plain arithmetic.
+def _converter_for(product):
+    """The conversion this product is entitled to: food-aware, or plain arithmetic.
 
     ADR-0005 left `selection` on `convert` because the only food name available
     was the product's free text, which resolving HERE would make a guess at the
@@ -54,12 +54,11 @@ def _converter_for(lot):
     whole safety argument: the new behaviour is strictly opt-in per product, and
     its absence costs a visible shortfall rather than a wrong deduction.
 
-    Resolved per LOT rather than once per call, because a lot knows its own
-    product; the callers all pass one product's lots, but nothing in this
-    module's contract says they must.
+    Asked per LOT rather than once per call, because a lot knows its own product;
+    the callers all pass one product's lots, but nothing in this module's contract
+    says they must.
     """
     from ..quantity import convert, convert_for_food_key
-    product = getattr(lot, "product", None)
     key = (getattr(product, "food_key", "") or "").strip()
     if not key:
         return convert
@@ -74,14 +73,26 @@ def _converter_for(lot):
         value, from_unit, to_unit, key, density)
 
 
-def _estimated(lot, from_unit, to_unit) -> bool:
-    """Whether converting this lot leaned on an estimate. Grams to kilos never does."""
-    from .. import own_foods
+def factor(product, from_unit, to_unit) -> tuple[float, bool] | None:
+    """(how many `to_unit` one `from_unit` of this product is, was an estimate used?), or
+    None when that is not known. The one conversion for deciding what a product's stock
+    is worth: cooking, its preview and the plan all have to give the same answer."""
+    from .. import food_reference, item_weights, own_foods
     from ..quantity import convert
-    product = getattr(lot, "product", None)
-    return (own_foods.is_own(getattr(product, "food_key", ""))
-            and own_foods.is_estimate(product.own_food)
-            and convert(1, from_unit, to_unit) is None)
+    plain = convert(1, from_unit, to_unit)
+    if plain is not None:                      # grams to kilos leans on nothing
+        return plain, False
+    if product is None:
+        return None
+    convert_ = _converter_for(product)
+    crossed = convert_(1, from_unit, to_unit)
+    if crossed is not None:
+        return crossed, (own_foods.is_own(product.food_key)
+                         and own_foods.is_estimate(product.own_food))
+    # Like the cup measure: a food the dataset may have re-pointed is not relied on.
+    current = bool(product.food_key) and food_reference.key_is_current(
+        product.food_key, product.food_key_dataset_version or "")
+    return item_weights.factor(product, from_unit, to_unit, convert_, food=current)
 
 
 def plan_consumption(lots, amount, demand_unit=None, policy=PREFER_OPEN_FEFO):
@@ -100,7 +111,8 @@ def plan_consumption(lots, amount, demand_unit=None, policy=PREFER_OPEN_FEFO):
     A lot whose product carries a PERSISTED food identity (`Product.food_key`)
     converts with `convert_for_food_key`, which can cross mass<->volume because
     the food — and so the density — is known. Everything else keeps using
-    `convert` and its refusal. See `_converter_for`."""
+    `convert` and its refusal. See `_converter_for`. Counted items convert by the
+    weight a person gave for them (services.item_weights). See `factor`."""
     remaining = round(float(amount), 4)  # in demand_unit
     du = (demand_unit or "").strip().lower() or None
     picks: list[Pick] = []
@@ -139,17 +151,17 @@ def plan_consumption(lots, amount, demand_unit=None, policy=PREFER_OPEN_FEFO):
             # branch. The arithmetic is exact; the emitted Pick is rounded, and
             # a comment should not promise more than the code delivers.
             #
-            # The factor is `convert_(1, ...)` because the conversion is linear
+            # The factor is for ONE demand unit because the conversion is linear
             # (grams = amount x a per-food factor) — verified over the whole
             # dataset, zero non-linear conversions — so one probe characterises
             # it exactly. Asking in the demand->lot direction is also the one
             # that matters: if the demand cannot be expressed in the lot's unit
             # there is no take to compute, and skipping costs a visible
             # shortfall rather than a guess.
-            convert_ = _converter_for(s)
-            per_demand_unit = convert_(1, du, lu)   # lot-units per 1 demand-unit
-            if per_demand_unit is None or per_demand_unit <= 0:
+            known = factor(getattr(s, "product", None), du, lu)
+            if known is None or known[0] <= 0:
                 continue  # incompatible dimension — don't guess
+            per_demand_unit, estimated = known      # lot-units per 1 demand-unit
             avail_in_demand = avail / per_demand_unit
             if remaining >= avail_in_demand:
                 # The whole lot is drawn, so the take is its own quantity — a
@@ -158,7 +170,7 @@ def plan_consumption(lots, amount, demand_unit=None, policy=PREFER_OPEN_FEFO):
                 take_lot, take_demand = avail, avail_in_demand
             else:
                 take_lot, take_demand = remaining * per_demand_unit, remaining
-            picks.append(Pick(lot=s, take=round(take_lot, 4), estimated=_estimated(s, lu, du)))
+            picks.append(Pick(lot=s, take=round(take_lot, 4), estimated=estimated))
             remaining = round(remaining - take_demand, 4)
         else:
             take = min(remaining, avail)

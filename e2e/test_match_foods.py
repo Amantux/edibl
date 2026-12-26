@@ -163,7 +163,7 @@ def test_adding_a_food_from_a_search_then_finding_editing_and_deleting_it(
     form = phone.get_by_role("form", name="Add a food")
     assert form.get_by_label("Name").input_value() == "zzgochujang"
     form.get_by_label("Description (optional)").fill("Fermented chilli paste")
-    form.get_by_role("button", name="Add a weight").click()
+    form.get_by_role("button", name="Weigh a cup or spoonful").click()
     weight = form.get_by_role("textbox", name="weighs")
 
     def pressed(group):
@@ -229,6 +229,77 @@ def test_your_own_food_is_offered_with_a_warning_where_it_may_not_fit(app_url, p
     form.get_by_role("button", name="Add and match").click()
     form.get_by_text("it may not be what Vegan Zzdrink is").wait_for()
     assert "secondary" in form.get_by_role("button", name="Use Zzdrink").get_attribute("class")
+
+
+def _sheet(phone, app_url, name):
+    phone.goto(f"{app_url}/#/stock")
+    phone.reload()                    # the address may be the same, with a sheet still open
+    phone.get_by_placeholder("Search stock", exact=False).fill(name)
+    phone.locator("tr.grp").first.click()
+    phone.locator("tr.lot", has_text=name).get_by_role("button", name="⋯").click()
+    return phone.get_by_role("dialog", name="Item actions")
+
+
+def test_what_one_clove_and_one_tin_weigh(app_url, phone, only):
+    def stock(name, quantity, unit, food):
+        pid = _api(app_url, "POST", "/stock", {
+            "name": name, "quantity": quantity, "unit": unit})["product"]["id"]
+        _api(app_url, "PUT", f"/products/{pid}/food-identity", {"foodKey": food})
+        return pid
+    garlic = stock("Zz garlic", 100, "g", "usda:169230")
+    tin = stock("Zz chickpeas", 2, "tin", "usda:173800")
+
+    sheet = _sheet(phone, app_url, "Zz garlic")
+    sheet.get_by_role("button", name="Add item weight").click()
+    form = sheet.get_by_role("form", name="How much does one item weigh?")
+    form.get_by_role("group", name="Which item?").wait_for()
+    assert form.locator("[aria-pressed=true]").count() == 0        # nothing is preselected
+    form.get_by_role("button", name="clove", exact=True).click()
+    form.get_by_role("button", name="Save").click()
+    form.get_by_role("alert").get_by_text("How much does 1 clove weigh?").wait_for()
+    form.get_by_role("button", name="Use about 3 g").click()
+    form.get_by_text("1 clove is about 3 g (usual weight).").wait_for()
+    form.get_by_role("button", name="grams").click()               # already so: still an estimate
+    form.get_by_text("1 clove is about 3 g (usual weight).").wait_for()
+    form.get_by_label("Weight of 1 clove").fill("5")
+    form.get_by_text("1 clove weighs 5 g.").wait_for()
+    form.get_by_role("button", name="Add another item").click()
+    form.get_by_role("button", name="something else").click()
+    form.get_by_label("What is it called?").fill("head")
+    form.get_by_label("Weight of 1 head").fill("45")
+    assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    form.get_by_role("button", name="Save").click()
+    sheet.get_by_role("button", name="Change item weights").wait_for()
+    sheet.get_by_text("1 clove weighs 5 g").wait_for()
+    sheet.get_by_text("1 head weighs 45 g").wait_for()
+    used = _api(app_url, "POST", "/stock/consume", {
+        "productId": garlic, "quantity": 2, "unit": "cloves"})
+    assert used["consumed"] == 10
+
+    sheet.get_by_role("button", name="Change item weights").click()
+    sheet.get_by_role("button", name="Remove the weight of 1 head").click()
+    sheet.get_by_role("button", name="Save").click()
+    sheet.get_by_role("button", name="Change item weights").wait_for()
+    assert sheet.get_by_text("1 head weighs 45 g").count() == 0
+
+    sheet = _sheet(phone, app_url, "Zz chickpeas")
+    sheet.get_by_role("button", name="Add a pack weight").click()
+    form = sheet.get_by_role("form", name="How much does one pack weigh?")
+    form.get_by_role("button", name="tin", exact=True).and_(
+        form.locator("[aria-pressed=true]")).wait_for()             # it is stocked in tins
+    form.get_by_label("Net weight").fill("240")
+    form.get_by_label("Drained weight").fill("400")
+    form.get_by_role("button", name="Save").click()
+    form.get_by_role("alert").get_by_text("can’t be more than the net weight").wait_for()
+    form.get_by_label("Net weight").fill("400")
+    form.get_by_label("Drained weight").fill("240")
+    form.get_by_text("1 tin holds 400 g, 240 g drained.").wait_for()
+    form.get_by_role("button", name="Save").click()
+    sheet.get_by_role("button", name="Change the pack weight").wait_for()
+    sheet.get_by_text("1 tin holds 400 g, 240 g drained").wait_for()
+    used = _api(app_url, "POST", "/stock/consume", {
+        "productId": tin, "quantity": 120, "unit": "g"})
+    assert used["consumed"] == 0.5
 
 
 def test_adding_a_food_with_only_the_keyboard(app_url, phone, only):

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { aboutLine, asWeight, summary, volumeName, warning } from '../measure'
+import { aboutLine, itemChanges, itemLine, packLine, rowProblem, rowsFrom, withUnit, asWeight, summary, volumeName, warning } from '../measure'
 
 // The shape of GET /own-foods/measures, with the sizes the server sends.
 const cup = { label: 'cup', amount: '1', unit: 'cup', ml: 236.5882365 }
@@ -57,3 +57,33 @@ it('names the ingredients whose amount leaned on a copied weight', () => {
 })
 it('reads a comma as a decimal point', () => expect(asWeight('7,5')).toBe(7.5))
 it('names an amount that is not one of the choices', () => expect(volumeName('2', 'cup', options)).toBe('2 cup'))
+
+describe('weight per item', () => {
+  const clove = { item: 'clove', weight: 5, weightUnit: 'g', source: 'person' }
+  const egg = { item: 'egg', weight: 44, weightUnit: 'g', source: 'listed' }
+  it.each([[clove, '1 clove weighs 5 g'], [egg, '1 egg is about 44 g (usual weight)'],
+    [{ ...clove, item: 'whole one' }, 'One weighs 5 g'], [{ ...clove, weight: '' }, ''], [{ ...clove, item: ' ' }, '']])(
+    'puts %o into words', (i, text) => expect(itemLine(i)).toBe(text))
+  it.each([[{ net: 400, drained: 240 }, '1 tin holds 400 g, 240 g drained'], [{ net: 400, drained: null }, '1 tin holds 400 g'],
+    [{ net: null, drained: 240 }, '1 tin holds 240 g drained'], [{ net: null, drained: null }, '']])(
+    'says what a pack holds: %o', (w, text) => expect(packLine({ unit: 'tin', weightUnit: 'g', ...w })).toBe(text))
+  it('never turns an estimate into a weighed figure when a unit is tapped', () => {
+    expect(withUnit(rowsFrom([egg])[0], 'g')).toEqual(rowsFrom([egg])[0])
+    expect(withUnit(rowsFrom([egg])[0], 'oz')).toMatchObject({ weight: '', weightUnit: 'oz' })
+    expect(withUnit(rowsFrom([clove])[0], 'oz')).toMatchObject({ weight: '5', weightUnit: 'oz', source: 'person' })
+  })
+  it('sends only what changed', () => {
+    const rows = rowsFrom([clove, egg])
+    expect(itemChanges([clove, egg], rows)).toEqual([])
+    rows[1] = { ...rows[1], weight: '50', source: 'person' }
+    expect(itemChanges([clove, egg], rows)).toEqual([{ item: 'egg', weight: '50', weightUnit: 'g', source: 'person' }])
+    expect(itemChanges([clove, egg], [rows[1]])[0]).toEqual({ item: 'clove', weight: null })
+  })
+  it('does not drop a half-filled row without a word', () => {
+    const blank = { item: '', weight: '', weightUnit: 'g', source: 'person' }
+    expect(rowProblem([blank])).toBe('')
+    expect(rowProblem([{ ...blank, item: 'clove' }])).toMatch(/How much does 1 clove weigh/)
+    expect(rowProblem([{ ...blank, weight: '5' }])).toMatch(/Say what/)
+    expect(rowProblem([{ ...blank, item: 'clove', weight: 'x' }])).toMatch(/above zero/)
+  })
+})

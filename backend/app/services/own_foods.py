@@ -189,12 +189,16 @@ def clean(data, food=None, imported=False) -> dict:
     if not name:
         raise Invalid("Give the food a name.")
     measures = data.get("measures") or []
+    from . import item_weights          # local: it imports this module
     if not isinstance(measures, list) or len(measures) > 1:
         raise Invalid("Only one measure can be saved.")
     return {"name": name,
             "description": _text(data.get("description"), DESCRIPTION_MAX,
                                  "description", lines=True),
-            "measures": [m for m in (_measure(m, stored, imported) for m in measures) if m]}
+            # Not sent is not the same as none: an edit leaves alone what it does not name.
+            "measures": [m for m in (_measure(m, stored, imported) for m in measures) if m]
+            if food is None or "measures" in data else None,
+            "items": item_weights.clean(data.get("items") or [])}
 
 
 def is_described_by(food: OwnFood, data) -> bool:
@@ -203,6 +207,9 @@ def is_described_by(food: OwnFood, data) -> bool:
     try:
         values = clean(data)
     except Invalid:
+        return False
+    from . import item_weights
+    if not item_weights.are_as(food.group_id, food.food_key, values["items"]):
         return False
     return (values["name"], values["description"], values["measures"]) == (
         food.name, food.description,
@@ -242,16 +249,24 @@ def _fill(food: OwnFood, values: dict) -> None:
         raise Duplicate(other)
     food.name, food.name_key = values["name"], name_key(values["name"])
     food.description = values["description"]
-    old = {m.kind: m for m in food.measures}
-    rows = []
-    for m in values["measures"]:
-        row = old.get(m["kind"]) or OwnFoodMeasure()
-        for column, value in m.items():
-            setattr(row, column, value)
-        rows.append(row)
-    food.measures = rows
+    if values["measures"] is not None:
+        # The cup measure only; a row of any other kind is not this form's to drop.
+        old = {m.kind: m for m in food.measures}
+        rows = [m for m in food.measures if m.kind != "volume"]
+        for m in values["measures"]:
+            row = old.get(m["kind"]) or OwnFoodMeasure()
+            for column, value in m.items():
+                setattr(row, column, value)
+            rows.append(row)
+        food.measures = rows
     db.session.add(food)
     db.session.flush()
+    from . import item_weights
+    try:
+        item_weights.apply(food.group_id, food.food_key, values["items"])
+    except Invalid:
+        db.session.rollback()
+        raise
 
 
 def add(gid, values: dict) -> OwnFood:
@@ -296,6 +311,12 @@ def delete(food: OwnFood) -> None:
     """Its products go back to having no food, and so back into the queue."""
     _users(food).update({"food_key": "", "food_key_dataset_version": "",
                          "food_match_dismissed_at": None}, synchronize_session=False)
+    _forget(food)
+
+
+def _forget(food: OwnFood) -> None:
+    from . import item_weights
+    item_weights.delete_all(food.group_id, food.food_key)
     db.session.delete(food)
     db.session.commit()
 
@@ -305,8 +326,7 @@ def delete_if_untouched(gid, key) -> None:
     food = get(gid, key)
     if (food is not None and food.updated_at == food.created_at
             and _users(food).first() is None):
-        db.session.delete(food)
-        db.session.commit()
+        _forget(food)
 
 
 # ---- weight ----
@@ -334,6 +354,7 @@ def _similar_weight(key, amount: str, unit: str, weight_unit: str) -> Decimal | 
 def measure_options() -> dict:
     """Everything the form offers: the choices, their sizes, and the quick fills.
     The sizes and figures go to the form so that it holds none of its own."""
+    from . import item_weights
     similar = []
     for label, key in SIMILAR:
         weights = {f"{amount} {unit}": {
@@ -347,6 +368,8 @@ def measure_options() -> dict:
         "weights": [{"label": label, "unit": u, "grams": float(unit_factor(u))}
                     for label, u in WEIGHTS],
         "similar": similar,
+        "items": [item for item, _ in item_weights.COMMON],
+        "packs": list(item_weights.PACKS),
         "plausible": list(PLAUSIBLE),
         "limits": {"name": NAME_MAX, "description": DESCRIPTION_MAX},
     }
@@ -418,4 +441,7 @@ def brief(food: OwnFood) -> dict:
 
 
 def out(food: OwnFood) -> dict:
-    return {**brief(food), "measures": [measure_out(m) for m in food.measures]}
+    from . import item_weights
+    return {**brief(food), "measures": [measure_out(m) for m in food.measures],
+            "items": [item_weights.out(r)
+                      for r in item_weights.of(food.group_id, food.food_key)]}

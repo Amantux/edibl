@@ -14,7 +14,7 @@ from .stock_loading import stock_load_opts
 
 
 def _on_hand_by_name(gid):
-    """Map lower-cased product name → list of (qty, unit, expiring_soon_bool),
+    """Map lower-cased product name → list of (qty, unit, expiring_soon_bool, product),
     ONE entry per lot. Kept per-lot (not pre-summed) so the caller can convert
     each lot into the demanded unit before adding — summing g and kg lots into a
     single number, as this used to, silently inflates on-hand by 1000x."""
@@ -29,8 +29,21 @@ def _on_hand_by_name(gid):
             continue
         key = s.product.name.lower()
         exp = expiry_status(s.expiry_date) in ("expiring", "expired")
-        agg.setdefault(key, []).append((s.quantity or 0, s.unit, exp))
+        agg.setdefault(key, []).append((s.quantity or 0, s.unit, exp, s.product))
     return agg
+
+
+def _in_unit(qty, unit, product, wanted):
+    """(a lot's amount in the wanted unit, is that an estimate?) or None. By the same
+    rule cooking deducts with, so "you have enough" and what cooking then takes agree."""
+    from .inventory.selection import factor
+    from .quantity import convert
+    plain = convert(qty, unit, wanted)
+    if plain is not None:
+        return plain, False
+    known = factor(product, (wanted or "count").strip().lower(),
+                   (unit or "count").strip().lower())
+    return (qty / known[0], known[1]) if known and known[0] > 0 else None
 
 
 def analyze_demand(gid, demand):
@@ -49,17 +62,16 @@ def analyze_demand(gid, demand):
         # (mass vs the demanded volume) can't satisfy it and is skipped, so
         # on-hand is measured in the SAME unit as the need — no 2 kg-reads-as-2
         # blindness, no cross-dimension inflation.
-        from ..services.quantity import convert
-
-        have_qty, have_unit, expiring = 0.0, unit, False
+        have_qty, have_unit, expiring, estimated = 0.0, unit, False, False
         for key, lots in on_hand.items():
             if not (name.lower() in key or key in name.lower()):
                 continue
-            for qty, u, exp in lots:
-                conv = convert(qty, u, unit)
-                if conv is None:
+            for qty, u, exp, product in lots:
+                known = _in_unit(qty, u, product, unit)
+                if known is None:
                     continue  # different dimension — doesn't count toward this need
-                have_qty += conv
+                have_qty += known[0]
+                estimated = estimated or known[1]
                 expiring = expiring or exp
         missing = round(max(need - have_qty, 0), 2)
         items.append(
@@ -72,6 +84,7 @@ def analyze_demand(gid, demand):
                 "have": have_qty >= need,
                 "shortfall": missing,
                 "expiryConcern": expiring,
+                "estimated": estimated,
             }
         )
         if missing > 0:
@@ -91,7 +104,6 @@ def analyze_demand_phased(gid, demand):
     Returns per-item availability with onHandAtNeed and firstShortfallDate, plus
     shortfall entries that include neededBy."""
     from datetime import date
-    from ..services.quantity import convert
 
     on_hand = _on_hand_by_name(gid)
 
@@ -122,7 +134,7 @@ def analyze_demand_phased(gid, demand):
     # Process order: dated items first (sorted by date), then undated items
     process_order = [i for i, _ in dated_items] + [i for i, _ in undated_items]
 
-    # Track remaining stock per product: {lower_name: [(qty, unit, expiring), ...]}
+    # Track remaining stock per product: {lower_name: [(qty, unit, expiring, product), ...]}
     remaining_stock = {}
     for key, lots in on_hand.items():
         remaining_stock[key] = list(lots)
@@ -139,17 +151,18 @@ def analyze_demand_phased(gid, demand):
         needed_by = d.get("neededBy")
 
         # Convert remaining stock to the demanded unit and track availability over time
-        expiring = False
+        expiring = estimated = False
         available_lots = []  # [(remaining_qty_in_demand_unit, original_lot_unit, expiring)]
 
         for key, lots in remaining_stock.items():
             if not (name.lower() in key or key in name.lower()):
                 continue
-            for qty, u, exp in lots:
-                conv = convert(qty, u, unit)
-                if conv is None:
+            for qty, u, exp, product in lots:
+                known = _in_unit(qty, u, product, unit)
+                if known is None:
                     continue  # different dimension — doesn't count toward this need
-                available_lots.append((conv, u, exp))
+                available_lots.append((known[0], u, exp))
+                estimated = estimated or known[1]
                 expiring = expiring or exp
 
         # Track when shortfall occurs
@@ -190,6 +203,7 @@ def analyze_demand_phased(gid, demand):
             "have": on_hand_at_need >= need,
             "shortfall": missing,
             "expiryConcern": expiring,
+            "estimated": estimated,
         }
 
         # Add phased-specific fields
@@ -216,10 +230,11 @@ def analyze_demand_phased(gid, demand):
                 for lot_info in list(lots):
                     if remaining_to_deduct <= 0:
                         break
-                    qty, u, exp = lot_info
-                    conv = convert(qty, u, unit)
-                    if conv is None:
+                    qty, u, exp, product = lot_info
+                    known = _in_unit(qty, u, product, unit)
+                    if known is None:
                         continue
+                    conv = known[0]
                     take = min(conv, remaining_to_deduct)
                     # `take` is in the demanded unit, the lot in its own.
                     remaining_in_lot = qty - take * (qty / conv) if conv else 0
@@ -227,7 +242,7 @@ def analyze_demand_phased(gid, demand):
                         lots.remove(lot_info)
                     else:
                         # Update lot with remaining quantity
-                        lots[lots.index(lot_info)] = (remaining_in_lot, u, exp)
+                        lots[lots.index(lot_info)] = (remaining_in_lot, u, exp, product)
                     remaining_to_deduct -= take
 
     return {

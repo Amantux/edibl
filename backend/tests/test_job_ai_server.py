@@ -99,20 +99,21 @@ def test_a_blank_apikey_on_resave_keeps_the_stored_one(app, auth_client, gid):
     """Sends apiKey="" explicitly, which is what a form does when the field is
     left empty — omitting it instead would never exercise the rule."""
     auth_client.put("/api/v1/assistant/job-settings",
-                    json={"enrich": {"apiKey": "sk-keep-me"}})
+                    json={"enrich": {"provider": "ollama", "apiKey": "sk-keep-me"}})
     auth_client.put("/api/v1/assistant/job-settings",
                     json={"enrich": {"model": "other", "apiKey": ""}})
 
     with app.app_context():
-        assert st.job_override(gid, "enrich")["api_key"] == "sk-keep-me"
+        assert assistant.job_cfg(gid, "enrich")["api_key"] == "sk-keep-me"
 
 
 def test_clearing_the_async_key_is_explicit(app, auth_client, gid):
-    auth_client.put("/api/v1/assistant/job-settings", json={"enrich": {"apiKey": "sk-gone"}})
+    auth_client.put("/api/v1/assistant/job-settings",
+                    json={"enrich": {"provider": "ollama", "apiKey": "sk-gone"}})
     auth_client.put("/api/v1/assistant/job-settings", json={"enrich": {"clearApiKey": True}})
 
     with app.app_context():
-        assert st.job_override(gid, "enrich")["api_key"] is None
+        assert assistant.job_cfg(gid, "enrich")["api_key"] == ""
 
 
 # --- the URL guard ----------------------------------------------------------

@@ -3,6 +3,61 @@
 All notable changes to the Edibl add-on. The patch version is **auto-bumped by
 CI** on every release push, so Home Assistant always sees an update.
 
+## Unreleased
+
+**AI keys now stay with the server they were saved for.** Edibl keeps one server and
+key per provider, for chat and for each background task. Switching provider and back
+no longer mixes them up, and a key you save from now on is sent only to the server
+you saved it for.
+
+**If you have only ever used one AI provider in Edibl, on one server, you have nothing
+to do.** That includes your own base URL. Otherwise, check these:
+
+- **You have ever switched provider or server, for chat or a background task.** Check
+  each key and base URL in Settings. Edibl cannot always tell that an older key belongs
+  elsewhere, and then keeps using it as before:
+  - you switched the provider but never gave it a new key;
+  - you switched away from your own server and back, and the base URL was lost. The key
+    is then used with the provider's default server;
+  - you used one key, then changed only the base URL.
+
+  Enter the right base URL and key together.
+- **You have used more than one provider.** Older versions did not record which server
+  a key was for. These keys are not used until you confirm them:
+  - a key for any provider other than the one chat uses now, including when a
+    background task relies on it;
+  - a background task's own key;
+  - chat's own key, if chat's provider comes from the add-on options, or if the key
+    dates from before Edibl kept one key per provider.
+- **Chat or a task is set to Home Assistant, and you used another provider before.**
+  The earlier keys and base URL are kept, but not used until you confirm them.
+- **A key is clearly from another provider**, such as an `sk-ant-…` key saved under
+  OpenAI. It is not used until you confirm it.
+
+  To confirm, open **Settings → Chat assistant** or **AI for background tasks**, select
+  the provider and check the base URL. If Edibl offers an address from an earlier
+  version, answer that first. Then press **Use it for …**, or enter the key again.
+- **A background task was set to "Same as chat" but still had its own server or key.**
+  It now really uses chat's.
+
+From now on, if you change a base URL to another server, enter the key again. Settings
+tells you when a key is not used, and which server it is for. If you save keys with a
+script, send `baseUrl` with `apiKey` when the provider uses a custom server.
+
+**Keys in the add-on options** (these already apply since 1.6.47):
+
+- **You typed a base URL or picked a provider in Edibl, but the key is in the
+  add-on options (`llm_api_key`).** That key is now sent only to the add-on's own
+  `llm_provider` and `llm_base_url`. Enter the key in **Settings → Chat assistant →
+  API key**, or set the provider and base URL in the add-on options too. A server
+  that needs no key keeps working.
+- **You typed the myMeal URL in Edibl, but its token comes from
+  `EDIBL_MYMEAL_TOKEN`.** Enter the token next to the URL in **Settings → myMeal**.
+
+New in this version: **if you picked a different provider in Edibl than the add-on's
+`llm_provider`**, the add-on's `llm_base_url` is no longer used for it. Enter the address
+in **Settings → Chat assistant → Base URL**.
+
 ## 1.6.0 — Stable release
 
 A stability milestone bringing this cycle's work together.

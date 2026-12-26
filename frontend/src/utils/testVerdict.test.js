@@ -17,6 +17,12 @@ describe('verdictMessage', () => {
     expect(m.text).toContain('3')
   })
 
+  it('keeps the hint of a reachable server', () => {
+    const m = verdictMessage({ reachable: true, model_count: 1, hint: 'The key is not used' })
+    expect(m.ok).toBe(true)
+    expect(m.text).toContain('available. The key is not used.')
+  })
+
   it('still reports Connected with 0 models when the server lists none', () => {
     const m = verdictMessage({ reachable: true, model_count: 0 })
     expect(m.ok).toBe(true)

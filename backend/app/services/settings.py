@@ -10,26 +10,31 @@ from flask import current_app
 
 from ..extensions import db
 from ..models import Setting
+from . import ai_connections
 
-# Per-provider API keys — one slot per vendor so switching providers (for chat OR a
-# background job) keeps each key separate and never sends one vendor's key to
-# another's endpoint. Home Assistant uses its Supervisor token (no stored key).
-# `llm_api_key` is the legacy single slot, kept as a read fallback for back-compat.
-PROVIDER_KEY_KEYS = ("openai_api_key", "anthropic_api_key", "ollama_api_key")
-LLM_KEYS = ("llm_provider", "llm_base_url", "llm_api_key", "llm_model",
-            "llm_agent_id") + PROVIDER_KEY_KEYS
+# The provider choice. The keys and base URLs are in services/ai_connections.py.
+LLM_KEYS = ("llm_provider", "llm_model", "llm_agent_id")
 MYMEAL_KEYS = ("mymeal_url", "mymeal_token")
 
 
 def _all(gid):
-    return {s.key: s.value for s in
-            db.session.query(Setting).filter_by(group_id=gid).all()}
+    """The household's rows, with any AI rows of an earlier version upgraded."""
+    return ai_connections.upgraded(ai_connections.all_rows(gid))
 
 
 def get_llm_overrides(gid):
-    """Only the LLM keys the household has explicitly set (may be '')."""
-    d = _all(gid)
-    return {k: d[k] for k in LLM_KEYS if k in d}
+    """The household's rows, for LLM_KEYS and ai_connections.resolve. Holds keys."""
+    return _all(gid)
+
+
+def saving_provider(gid, area, provider):
+    """The provider a save for ``area`` is about: the one sent (blank = the default),
+    or the area's stored one when the save does not name one (None). For a job area
+    blank means "same as chat", which has nothing of its own to save."""
+    if provider is None:
+        provider = _all(gid).get("llm_provider" if area == "chat" else f"{area}_provider")
+    provider = str(provider or "").strip()
+    return provider or (current_app.config.get("LLM_PROVIDER") or "" if area == "chat" else "")
 
 
 def _set(gid, key, value):
@@ -40,22 +45,22 @@ def _set(gid, key, value):
         db.session.add(Setting(group_id=gid, key=key, value=value))
 
 
-def set_llm(gid, provider=None, base_url=None, api_key=None, model=None, agent_id=None):
+def set_llm(gid, provider=None, base_url=None, api_key=None, model=None, agent_id=None,
+            confirm_key=False):
     """Upsert LLM settings. Any arg left as None is untouched; a string (incl. '')
-    is stored. Empty strings fall back to the env default at read time."""
+    is stored. Empty strings fall back to the env default at read time.
+
+    base_url / api_key / confirm_key edit the connection of the provider this save
+    is for (ai_connections.save); choosing a provider edits none."""
+    ai_connections.migrate(gid)
+    target = saving_provider(gid, "chat", provider)
+    ai_connections.save(gid, "chat", target, base_url, api_key, confirm_key=confirm_key)
     if provider is not None:
         _set(gid, "llm_provider", provider.strip())
-    if base_url is not None:
-        _set(gid, "llm_base_url", base_url.strip())
     if model is not None:
         _set(gid, "llm_model", model.strip())
     if agent_id is not None:
         _set(gid, "llm_agent_id", agent_id.strip())
-    if api_key is not None:
-        # Store the key under the provider it belongs to, so each vendor's key stays
-        # separate. Fall back to the legacy single slot only when no provider is known.
-        target = (provider.strip() if provider is not None else "") or _all(gid).get("llm_provider", "")
-        _set(gid, f"{target}_api_key" if target else "llm_api_key", api_key)
     db.session.commit()
 
 
@@ -97,76 +102,73 @@ def set_chat_stream(gid, on):
 # --- Async-job AI preference (background work, separate from chat) ----------
 # "enrich" = product-description jobs; "organize" = categorize + cluster. Blank
 # provider = same as the chat provider.
-JOB_KEYS = ("enrich_provider", "enrich_model", "organize_provider", "organize_model")
-
-
-JOB_AREAS = ("enrich", "organize")
-_BLANK_JOB = {"provider": None, "model": None, "base_url": None, "api_key": None}
+JOB_AREAS = ai_connections.JOB_AREAS
 
 
 def job_override(gid, kind):
-    """Stored async override for a background job: provider/model/base_url/api_key.
-
-    ``enrich`` has its own; the organize jobs (``categorize``/``cluster``) share
-    ``organize``. Blank fields mean "same as chat", so an unset area behaves
-    exactly as before.
-
-    The base URL matters on its own: the usual setup is a fast hosted model for
-    chat and a small local model on your own box for the slow async work. Without
-    a per-area host that is only possible when the two are different PROVIDERS —
-    two Ollama servers would both resolve the single shared base URL.
-    """
-    prefix = "enrich" if kind == "enrich" else "organize"
+    """Stored async choice for a background job: its ``area`` and that area's
+    provider/model, None when blank ("same as chat"). ``enrich`` has its own; the
+    organize jobs (``categorize``/``cluster``) share ``organize``. The server and
+    key are the area's connection for the provider (ai_connections.resolve)."""
+    area = "enrich" if kind == "enrich" else "organize"
     try:
         d = _all(gid)
     except Exception:  # noqa: BLE001 — best-effort; never break a job
-        return dict(_BLANK_JOB)
-    return {
-        "provider": d.get(f"{prefix}_provider") or None,
-        "model": d.get(f"{prefix}_model") or None,
-        "base_url": d.get(f"{prefix}_base_url") or None,
-        "api_key": d.get(f"{prefix}_api_key") or None,
-    }
+        d = {}
+    return {"area": area, "provider": d.get(f"{area}_provider") or None,
+            "model": d.get(f"{area}_model") or None}
 
 
 def get_job_settings(gid):
-    """UI view. Never includes the API key value — only whether one is stored."""
+    """UI view of what each area uses now, plus ``connections``: what it has saved
+    for every provider, so the form can show it as soon as one is selected. Never
+    includes an API key value."""
     d = _all(gid)
-    return {area: {"provider": d.get(f"{area}_provider", ""),
-                   "model": d.get(f"{area}_model", ""),
-                   "baseUrl": d.get(f"{area}_base_url", ""),
-                   "apiKeySet": bool(d.get(f"{area}_api_key", ""))}
-            for area in JOB_AREAS}
+    connections = {area: {p: ai_connections.view(d, area, p) for p in ai_connections.VENDORS}
+                   for area in JOB_AREAS}
+    out = {}
+    for area in JOB_AREAS:
+        provider = d.get(f"{area}_provider", "")
+        conn = connections[area].get(provider, {})
+        out[area] = {"provider": provider, "model": d.get(f"{area}_model", ""),
+                     "baseUrl": conn.get("baseUrl", ""),
+                     "apiKeySet": conn.get("ownKey", False)}
+    return {**out, "connections": connections}
 
 
 def set_job_settings(gid, enrich=None, organize=None):
     """Upsert the async-job AI preference. Each area is
-    {provider, model, baseUrl, apiKey?, clearApiKey?}; a field left out is
-    untouched, '' clears it (falls back to the chat provider).
+    {provider, model, baseUrl, apiKey?, clearApiKey?, confirmKey?}; a field left out
+    is untouched. A blank provider is "same as chat".
 
-    The key follows the same rule as the chat provider's: a blank apiKey leaves
-    the stored one alone, because the form never receives it back and treating
-    blank as a clear would wipe it on every unrelated save. Clearing is explicit.
+    The server and key belong to the area's connection for its provider. A blank
+    apiKey leaves the stored one alone, because the form never receives it back and
+    treating blank as a clear would wipe it on every unrelated save. Clearing is
+    explicit. Raises NotSaved, saving nothing, when a key's provider or server is
+    not clear.
     """
+    ai_connections.migrate(gid)
     for area, blk in (("enrich", enrich), ("organize", organize)):
         if not isinstance(blk, dict):
             continue
+        ai_connections.save(
+            gid, area, saving_provider(gid, area, blk.get("provider")),
+            str(blk["baseUrl"] or "")[:300] if "baseUrl" in blk else None,
+            str(blk.get("apiKey") or ""), clear_key=bool(blk.get("clearApiKey")),
+            confirm_key=bool(blk.get("confirmKey")))
         if "provider" in blk:
             _set(gid, f"{area}_provider", str(blk.get("provider") or "").strip())
         if "model" in blk:
             _set(gid, f"{area}_model", str(blk.get("model") or "").strip()[:100])
-        if "baseUrl" in blk:
-            _set(gid, f"{area}_base_url", str(blk.get("baseUrl") or "").strip()[:300])
-        if blk.get("clearApiKey"):
-            _set(gid, f"{area}_api_key", "")
-        elif blk.get("apiKey"):
-            _set(gid, f"{area}_api_key", str(blk["apiKey"]))
     db.session.commit()
 
 
 def clear_llm(gid):
-    """Drop all LLM overrides so the effective config falls back to the add-on /
-    env defaults (the 'reset to add-on default' action)."""
+    """Drop the chat provider choice and its saved connections, so the effective
+    config falls back to the add-on / env defaults (the 'reset to add-on default'
+    action). A background task's own connections stay."""
+    ai_connections.migrate(gid)
+    ai_connections.reset(gid, "chat")
     (db.session.query(Setting)
      .filter(Setting.group_id == gid, Setting.key.in_(LLM_KEYS))
      .delete(synchronize_session=False))

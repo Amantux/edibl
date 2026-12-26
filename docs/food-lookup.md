@@ -9,13 +9,16 @@ only when called. Code: `backend/app/services/food_lookup.py`, `food_evidence.py
 
 | Field | |
 |---|---|
-| `productId` | Optional. A product of this household; its saved name, brand, barcode and category are the starting point. Another household's is a 404. |
+| `productId` | Optional. A product of this household; its saved name, brand, barcode and category are the starting point. Its saved label text and matched food count only while the name and barcode sent are the saved ones. Another household's is a 404. |
 | `name`, `brand`, `barcode`, `category` | Optional text. A field that is sent replaces the product's. A name or a barcode is required. |
 | `image` | Optional base64 JPEG or PNG of the label, 5 MB at most, `data:` prefix allowed. Its metadata (GPS, orientation) is removed, so draw the photo upright on a canvas first. |
 | `web` | `false` leaves the web search out: no search cost, and fast. |
 
-Limits: 6 a minute and 60 a day per household (429). It can take up to about 90
-seconds. 422 is a bad request, with `error` to show.
+It can take up to about 90 seconds. Errors carry an `error` to show: 422 for a bad
+request, 429 when the household is over its limit (6 a minute, 60 a day; counted by each
+server process, so up to twice that with the two the add-on runs) or when another lookup
+is running. Only one runs at a time, because a lookup keeps one of those two processes
+busy.
 
 ## Response
 
@@ -55,6 +58,7 @@ seconds. 422 is a bad request, with `error` to show.
   the source returned (or it is FoodCore's). It does not mean the source is right.
   **False: only a model has seen it**, which is so for every label photo and for OpenAI
   answers that came without page snippets. Show those as "check this".
+- `quote` is only the words the number was read from. It is null for FoodCore.
 - `conflict` true: another row disagrees by more than 15%. Both are listed, never an
   average. Measures are compared by `gramsPerMl`, whatever the unit.
 - Rows come best source first: packet, photo, FoodCore, web.
@@ -65,7 +69,14 @@ seconds. 422 is a bad request, with `error` to show.
   `url` is always http(s) and one the search returned. Show it: the vendors ask for
   sources to be credited.
 - All text is plain. Bind it as text, never as HTML.
-- There is no allergen information, on purpose. Text that touches on it is left out.
+- There is no allergen information, on purpose. Text that touches on it is left out; a
+  page whose title does shows its host name. Only `query.name` can hold such words, when
+  they are part of the product's own name.
+
+A number is kept only if every word around it is a known measuring word or part of the
+food's own name, and the statement or the page title names the food. So "1 cup of peanut
+butter" says nothing about butter, and "white miso" says nothing about "miso paste":
+expect gaps, more than wrong rows.
 
 `status.<source>.status` is `ok`, `empty` (looked, found nothing), `skipped` or
 `failed`. `message` can be shown as it is. Reasons:

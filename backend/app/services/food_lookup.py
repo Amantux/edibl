@@ -23,9 +23,9 @@ import struct
 
 from . import assistant, food_reference
 from .ai_usage import today_tokens
-from .food_evidence import (DISAGREEMENT, description, food_name,
-                            items_in, measures_in, millilitres, normalise, packs_in,
-                            plain, supported_measure, supported_weight)
+from .food_evidence import (DISAGREEMENT, Subject, description, focus, food_name, items_in,
+                            measures_in, millilitres, normalise, packs_in, plain, quoted,
+                            supported_measure, supported_weight)
 from .food_web_search import (PURPOSE, Budget, SearchUnavailable, failure_code, kind,
                               search)
 from .settings import get_ai_budget
@@ -35,7 +35,6 @@ _LOGGER = logging.getLogger("edibl.food_lookup")
 # Under gunicorn's 120 s worker timeout, with room for the barcode lookup.
 SECONDS = 80
 IMAGE_MAX = 5 * 1024 * 1024
-_ROWS = 8
 
 # Why a source has nothing to show: code -> (status, what to tell the person).
 REASONS = {
@@ -52,7 +51,8 @@ REASONS = {
     "photo_unsupported": ("skipped", "This AI provider cannot read photos."),
     "budget_reached": ("skipped", "Today's AI token budget is used up."),
     "no_results": ("empty", "Nothing usable was found."),
-    "key_refused": ("failed", "The AI provider refused the key. Check it in Settings, AI."),
+    "key_refused": ("failed", "The AI provider refused the request: its API key is missing, "
+                    "wrong or saved for another server. Check it in Settings, AI."),
     "server_not_allowed": ("failed", "The AI server's address is not allowed."),
     "request_refused": ("failed", "The AI provider refused the request. The model may not "
                                   "support it, or it may be switched off for the account."),
@@ -111,10 +111,11 @@ class _Proposal:
         for old in rows:
             if all(old[k] == row[k] for k in same):
                 old["sources"] += [s for s in row["sources"] if s not in old["sources"]]
-                old["verified"] = old["verified"] or row["verified"]
+                if row["verified"] and not old["verified"]:
+                    # The words shown have to be the ones that were checked.
+                    old["verified"], old["quote"] = True, row["quote"]
                 return
-        if len(rows) < _ROWS:
-            rows.append(row)
+        rows.append(row)
 
     def measure(self, found, source, quote=None, verified=True):
         ml = millilitres(found["amount"], found["unit"])
@@ -133,19 +134,15 @@ class _Proposal:
 
     def printed(self, serving, pack, source, verified=True):
         """What a packet says. A bare "30 g" serving is not a measure of anything."""
-        serving, pack = normalise(serving, 120), normalise(pack, 120)
+        serving, pack = normalise(serving), normalise(pack)
+        if max(len(serving), len(pack)) > 120:
+            return
         for m in measures_in(serving, self.name):
-            self.measure(m, source, plain(serving, 120), verified)
+            self.measure(m, source, quoted(serving, m), verified)
         for i in items_in(serving, self.name):
-            self.weight("item", i, source, plain(serving, 120), verified)
-        found = packs_in(pack, self.name)
-        for f in found:
-            # "14 oz (397 g)" is one weight printed twice: keep the metric one.
-            if not any(o is not f and o["kind"] == f["kind"]
-                       and _apart(o["grams"], f["grams"]) < 0.03
-                       and float(o["grams"]).is_integer() and not float(f["grams"]).is_integer()
-                       for o in found):
-                self.weight("pack", f, source, plain(pack, 120), verified)
+            self.weight("item", i, source, quoted(serving, i), verified)
+        for f in packs_in(pack, self.name):
+            self.weight("pack", f, source, quoted(pack, f), verified)
 
     def flag_conflicts(self):
         """Mark every row another one disagrees with. All of them stay."""
@@ -173,15 +170,18 @@ def _packet(out, fields, stored) -> tuple[dict, dict | None]:
     from .barcode import _from_off
     code, hit = _barcode(fields.get("barcode")), None
     if code and current_app.config.get("BARCODE_LOOKUP"):
-        hit = _from_off(code)
+        try:
+            hit = _from_off(code)
+        except Exception as exc:  # noqa: BLE001 - an answer of an unexpected shape
+            _LOGGER.info("food lookup: packet: %s", type(exc).__name__)
     printed = ((hit or {}).get("nutrition") or stored or {}).get("servingSize") or ""
     pack = (hit or {}).get("packSize") or ""
     if hit and not out.name:
         out.name = plain(hit["name"], 120)
     if printed or pack:
         source = out.source(
-            "packet", "Open Food Facts",
-            f"https://world.openfoodfacts.org/product/{code}" if code else None)
+            "packet", *(("Open Food Facts", f"https://world.openfoodfacts.org/product/{code}")
+                        if hit else ("Saved label text", None)))
         out.printed(printed, pack, source)
         if out.measures or out.weights:
             return _state(), hit
@@ -213,6 +213,10 @@ def clean_image(data) -> tuple[str, str]:
     return base64.b64encode(out).decode(), kind_
 
 
+# Inside a scan, FF00 is data and FFD0-FFD7 are restart points.
+_MARKER = re.compile(rb"\xff+[^\x00\xd0-\xd7\xff]")
+
+
 def _jpeg_without_metadata(raw) -> bytes:
     """Drop the application segments and comments, and anything after the picture's end (phones
     append more there). Raises on a malformed file."""
@@ -224,12 +228,16 @@ def _jpeg_without_metadata(raw) -> bytes:
         if marker == 0xFF:                      # fill byte
             i += 1
             continue
+        if marker == 0xD9:
+            return bytes(out + raw[i:i + 2])
         size = struct.unpack(">H", raw[i + 2:i + 4])[0]
-        if marker == 0xDA:                      # the picture itself
-            end = raw.find(b"\xff\xd9", i)
-            if end < 0:
+        if marker == 0xDA:                      # one scan of the picture: up to the next marker
+            end = _MARKER.search(raw, i + 2 + size)
+            if end is None:
                 raise struct.error
-            return bytes(out + raw[i:end + 2])
+            out += raw[i:end.start()]
+            i = end.start()
+            continue
         # APP14 stays: it says how the colours are stored, and nothing else.
         if marker == 0xEE or not (0xE1 <= marker <= 0xEF or marker == 0xFE):
             out += raw[i:i + 2 + size]
@@ -366,7 +374,7 @@ def _web(out, food, cfg, budget) -> tuple[dict, list[str]]:
         pages = search(cfg, food, budget)
         said = _json(assistant._complete(budget.cfg(cfg), _READ_SYSTEM, json.dumps({
             "food": food,
-            "excerpts": [{"excerpt": i, "title": p.title, "text": p.text}
+            "excerpts": [{"excerpt": i, "title": p.title, "text": focus(p.text)}
                          for i, p in enumerate(pages, 1)]}, ensure_ascii=False), PURPOSE))
     except Exception as exc:  # noqa: BLE001 - reported as a reason code
         return _failed("web", exc), []
@@ -376,17 +384,16 @@ def _web(out, food, cfg, budget) -> tuple[dict, list[str]]:
         return pages[ref - 1] if ok else None
 
     def cite(p):
-        return out.source("web", p.title or "Web page", p.url)
+        return out.source("web", p.title, p.url)
 
-    about = f"{out.name} {food['brand']}"
-    for claims, check in ((_list(said, "measures", 20), supported_measure),
-                          (_list(said, "weights", 20), supported_weight)):
+    for claims, check in ((_list(said, "measures", 12), supported_measure),
+                          (_list(said, "weights", 12), supported_weight)):
         for c in claims:
             p = page(c.get("excerpt")) if isinstance(c, dict) else None
-            found = check(c, p.text, about) if p else None
+            found = p and check(c, p.text, Subject(out.name, food["brand"], p.title))
             if not found:
                 continue
-            quote = plain(c["quote"], 160)
+            quote = quoted(p.text, found)
             if check is supported_measure:
                 out.measure(found, cite(p), quote, p.checkable)
             else:
@@ -421,9 +428,13 @@ def lookup(gid, fields, *, product=None, image=None, web=True) -> dict:
     docs/food-lookup.md.
     """
     out, budget = _Proposal(plain(fields.get("name"), 120)), Budget(SECONDS)
-    same = product is not None and _barcode(product.barcode) == _barcode(fields.get("barcode"))
+    # Fields sent with a product may describe another food than the one saved.
+    if product is not None and any(
+            plain(getattr(product, k), 120) != plain(fields.get(k), 120)
+            for k in ("name", "barcode")):
+        product = None
     status = {}
-    status["packet"], hit = _packet(out, fields, product.nutrition if same else None)
+    status["packet"], hit = _packet(out, fields, product.nutrition if product else None)
     food = _public({**fields, "name": out.name,
                     "brand": fields.get("brand") or (hit or {}).get("brand")})
 

@@ -123,6 +123,13 @@ def _allergens_from_off(p, code):
                                        p.get("traces_tags"), source_id=code)
 
 
+def _short(value, limit=60):
+    """A printed text, or "" when it is too long to be one: half of it could say
+    something else."""
+    text = str(value or "").strip()
+    return text if len(text) <= limit else ""
+
+
 def _from_off(code):
     """Open Food Facts — food-focused, no key. {name,brand,category,...} or None."""
     import httpx
@@ -145,7 +152,7 @@ def _from_off(code):
             "category": _guess_category(p.get("categories_tags")),
             "barcode": code, "source": "openfoodfacts",
             # The pack's own weight as printed ("400 g"); see services/food_lookup.
-            "packSize": str(p.get("quantity") or "").strip()[:32],
+            "packSize": _short(p.get("quantity")),
             "nutrition": _nutrition_from_off(p),
             "allergens": _allergens_from_off(p, code)}
 

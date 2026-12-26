@@ -1,5 +1,8 @@
 """Look a food up: a proposal for a person to check. See services/food_lookup.py."""
-from flask import Blueprint, abort, jsonify, request
+import os
+from contextlib import contextmanager
+
+from flask import Blueprint, abort, current_app, jsonify, request
 
 from ..auth import current_group, login_required
 from ..extensions import db, limiter
@@ -8,6 +11,20 @@ from ..models import Product
 bp = Blueprint("food_lookup", __name__)
 
 _FIELDS = ("name", "brand", "barcode", "category")
+
+
+@contextmanager
+def _only_one():
+    """One lookup at a time on this server; yields False when one is running. A lookup
+    can hold a gunicorn worker for over a minute, and there are only two."""
+    import fcntl
+    with open(os.path.join(current_app.config["DATA_DIR"], ".food-lookup.lock"), "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
 
 
 def _household():
@@ -32,12 +49,13 @@ def lookup():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({"error": "a JSON object is required"}), 422
-    if any(not isinstance(data.get(k) or "", str) for k in (*_FIELDS, "productId", "image")):
+    if any(not isinstance(data.get(k, ""), (str, type(None))) for k in (*_FIELDS, "productId", "image")):
         return jsonify({"error": "name, brand, barcode, category, productId and image "
                                  "must be text"}), 422
     product = None
     if data.get("productId"):
-        product = db.session.get(Product, data["productId"])
+        product = (db.session.get(Product, data["productId"])
+                   if data["productId"].isascii() and "\0" not in data["productId"] else None)
         if product is None or product.group_id != current_group().id:
             abort(404)
     fields = {k: data[k] if data.get(k) is not None else getattr(product, k, "")
@@ -48,5 +66,9 @@ def lookup():
         image = food_lookup.clean_image(data["image"]) if data.get("image") else None
     except food_lookup.BadImage as exc:
         return jsonify({"error": str(exc)}), 422
-    return jsonify(food_lookup.lookup(current_group().id, fields, product=product,
-                                      image=image, web=data.get("web") is not False))
+    with _only_one() as free:
+        if not free:
+            return jsonify({"error": "Another food is being looked up. Try again in a "
+                                     "minute."}), 429
+        return jsonify(food_lookup.lookup(current_group().id, fields, product=product,
+                                          image=image, web=data.get("web") is not False))

@@ -32,7 +32,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import ai_usage, assistant, enrich
-from .food_evidence import focus, normalise, plain
+from .ai_connections import VENDOR_URLS
+from .food_evidence import TEXT_MAX, label, normalise
 from .url_guard import EndpointUnreachable, GuardRejected, same_origin
 
 PURPOSE = "food-lookup"
@@ -44,11 +45,11 @@ _SEARCH_TOKENS = 4096
 
 @dataclass(frozen=True)
 class Evidence:
-    """One passage from one page. ``checkable``: the text is the page's own words as
-    the search returned them, not a model's account of them."""
+    """What the search returned of one page. ``checkable``: the text is the page's own
+    words, not a model's account of them."""
 
     url: str
-    title: str
+    title: str          # safe to show
     text: str
     checkable: bool = True
 
@@ -76,7 +77,31 @@ class Budget:
         if self.left() < 3:
             raise SearchUnavailable("timeout")
         self.calls += 1
-        return {**cfg, "timeout": min(cfg.get("timeout") or 60, self.left())}
+        return {**cfg, "timeout": min(cfg.get("timeout") or 60, self.left()),
+                "on_response": [self.bound]}
+
+    def bound(self, response):
+        """httpx response hook: the body may take no more than the time left and
+        MAX_BODY. httpx's own timeout starts again with every byte."""
+        response.stream = _Bounded(response.stream, self)
+
+
+class _Bounded(httpx.SyncByteStream):
+    def __init__(self, stream, budget):
+        self._stream, self._budget = stream, budget
+
+    def __iter__(self):
+        size = 0
+        for chunk in self._stream:
+            size += len(chunk)
+            if size > MAX_BODY:
+                raise SearchUnavailable("provider_error")
+            if self._budget.left() <= 0:
+                raise SearchUnavailable("timeout")
+            yield chunk
+
+    def close(self):
+        self._stream.close()
 
 
 def failure_code(exc) -> str:
@@ -120,17 +145,19 @@ def _collect(rows) -> list[Evidence]:
     pages = {}
     for url, title, text, checkable in rows:
         url, text = _link(url), normalise(text)
+        if len(text) >= TEXT_MAX:
+            text += " ..."          # cut: what stands there may be half a statement
         if not url or not text:
             continue
         old = pages.get(url)
         if old is None and len(pages) >= MAX_SOURCES:
             continue
         if old and text not in old[1]:
-            text = f"{old[1]} … {text}"
+            text = f"{old[1]} • {text}"
         elif old:
             text = old[1]
-        pages[url] = (plain(title, 120), text, checkable)
-    return [Evidence(u, t, focus(x), c) for u, (t, x, c) in pages.items()]
+        pages[url] = (label(title, 120), text, checkable)
+    return [Evidence(u, t or urlsplit(u).hostname, x, c) for u, (t, x, c) in pages.items()]
 
 
 def kind(cfg) -> str:
@@ -142,7 +169,7 @@ def kind(cfg) -> str:
     if enrich.enabled():
         return "ollama"
     if cfg["provider"] in ("anthropic", "openai"):
-        vendor = assistant._DEFAULTS[cfg["provider"]][0]
+        vendor = VENDOR_URLS[cfg["provider"]]
         try:
             if same_origin(cfg["base_url"], vendor):
                 return cfg["provider"]
@@ -169,12 +196,14 @@ def _ollama(cfg, food, budget):
     try:
         results = enrich.fetch_results(query, key=enrich._search_key(),
                                        max_results=MAX_SOURCES,
-                                       timeout=max(3, min(20, budget.left())))
+                                       timeout=max(3, min(20, budget.left())),
+                                       on_response=[budget.bound])
     finally:
         # Not a model call, so no tokens; still one call to a paid service.
         ai_usage.record(cfg.get("gid"), PURPOSE, "ollama", "web_search")
     return _collect((r.get("url"), r.get("title"), r.get("content"), True)
-                    for r in enrich.rank_results(_dicts(results)))
+                    for r in enrich.rank_results(
+                        [r for r in _dicts(results) if _link(r.get("url"))]))
 
 
 _SYSTEM = (
@@ -188,23 +217,15 @@ _SYSTEM = (
 
 
 def _post(cfg, path, headers, body, budget) -> dict:
-    """One provider call, read up to MAX_BODY and up to the deadline, and metered."""
+    """One provider call, bounded by the budget and metered."""
     assistant._assert_base_url_ok(cfg)
     cfg = budget.cfg(cfg)
-    data, size, chunks = {}, 0, []
+    data = {}
     try:
-        with assistant._llm_client(cfg["timeout"], cfg) as client, \
-                client.stream("POST", cfg["base_url"].rstrip("/") + path,
-                              headers=headers, json=body) as r:
+        with assistant._llm_client(cfg["timeout"], cfg) as client:
+            r = client.post(cfg["base_url"].rstrip("/") + path, headers=headers, json=body)
             r.raise_for_status()
-            for chunk in r.iter_bytes():
-                size += len(chunk)
-                if size > MAX_BODY:
-                    raise SearchUnavailable("provider_error")
-                if budget.left() <= 0:
-                    raise SearchUnavailable("timeout")
-                chunks.append(chunk)
-        data = json.loads(b"".join(chunks))
+        data = json.loads(r.content)
         if not isinstance(data, dict):
             data = {}
             raise SearchUnavailable("provider_error")
@@ -234,12 +255,19 @@ def _anthropic(cfg, food, budget):
                 errors += 1
         for c in _dicts(block.get("citations")):
             if c.get("type") == "web_search_result_location" and c.get("url") in returned:
-                # Cut at 150 characters: the last word may be half of one.
-                text = re.sub(r"\S*\s*(?:\.\.\.|…)$", "", str(c.get("cited_text") or ""))
-                rows.append((c["url"], c.get("title"), text, True))
+                rows.append((c["url"], c.get("title"), _cited(c.get("cited_text")), True))
     if errors and not returned:
         raise SearchUnavailable("provider_error")
     return _collect(rows)
+
+
+def _cited(text) -> str:
+    """Anthropic cites at most 150 characters. Where that cut a sentence is marked,
+    because "1 tbsp (8 g" may go on "fat)" and "/2 cup" may have been "1/2 cup"."""
+    text = str(text or "").strip()
+    if not re.match(r"[^\W\d_]", text) or text[0].islower():
+        text = f"... {text}"
+    return text if re.search(r"[.!?]$", text) and len(text) < 145 else f"{text} ..."
 
 
 def _openai(cfg, food, budget):

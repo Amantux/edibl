@@ -1297,7 +1297,7 @@ def _llm_client(timeout, cfg):
         event_hooks={"request": [llm_hop_hook(
                          cfg["base_url"],
                          allow_insecure_lan=cfg.get("allow_insecure_lan", False))],
-                     "response": [_explain_withheld_key]},
+                     "response": [_explain_withheld_key, *cfg.get("on_response", ())]},
     ) as client:
         try:
             yield client

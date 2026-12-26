@@ -147,6 +147,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
         <template v-else-if="identity.status === 'unknown'">Food: not chosen.
           <span class="pf-why">The one chosen before is no longer in the list of foods.</span></template>
         <template v-else>Food: {{ identity.dismissed ? 'none of the listed foods fit' : 'not chosen' }}</template>
+        <span v-if="identity.remembered?.food" class="pf-own">Remembered from this barcode. Not right? {{ identity.dismissed ? 'Choose' : 'Change' }} it.</span>
       </span>
       <span class="pf-acts">
         <button v-if="identity.status === 'stale'" type="button" class="linkbtn" :disabled="busy"
@@ -159,7 +160,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
       </span>
     </p>
     <p v-if="!picking && identity" class="pf-line">
-      <span class="pf-text"><template v-if="identity.packWeight">{{ packLine(identity.packWeight) }}<template v-for="k in ['net', 'drained']" :key="k"><FoundFrom v-if="identity.packWeight.found?.[k]" :label="k === 'net' ? 'Net weight' : 'Drained weight'" :found="identity.packWeight.found[k]" /></template></template><template v-else>Pack weight: not given</template></span>
+      <span class="pf-text"><template v-if="identity.packWeight">{{ packLine(identity.packWeight) }}<template v-for="k in ['net', 'drained']" :key="k"><FoundFrom v-if="identity.packWeight.found?.[k]" :label="k === 'net' ? 'Net weight' : 'Drained weight'" :found="identity.packWeight.found[k]" /></template><span v-if="identity.remembered?.pack" class="pf-own">Remembered from this barcode. Check it if the pack looks different.</span></template><template v-else>Pack weight: not given</template></span>
       <span class="pf-acts"><button type="button" class="linkbtn" :aria-label="identity.packWeight ? 'Change the pack weight' : 'Add a pack weight'" @click="openPanel('pack')">{{ identity.packWeight ? 'Change' : 'Add' }}</button></span></p>
   </section>
 </template>

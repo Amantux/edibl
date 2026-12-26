@@ -6,12 +6,14 @@
 import { ref, computed, nextTick, watch, onBeforeUnmount } from 'vue'
 import { api } from '../api'
 import { ui } from '../ui'
+import { rememberedLine } from '../utils/remembered'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   initialName: { type: String, default: '' },
+  canCheck: { type: Boolean, default: false },   // the parent opens an item's details on `check`
 })
-const emit = defineEmits(['update:modelValue', 'added'])
+const emit = defineEmits(['update:modelValue', 'added', 'check'])
 
 const locations = ref([])
 const products = ref([])
@@ -145,18 +147,25 @@ async function submitAdd(keepOpen) {
   for (const k of ['bestBy', 'locationId', 'barcode', 'freshness', 'family', 'source', 'category', 'brand']) {
     if (!body[k]) delete body[k]
   }
+  if (label.value.barcode === body.barcode && label.value.packSize) body.packSize = label.value.packSize
+  let said
   try {
-    await api.post('/stock', body)
+    said = await api.post('/stock', body)
   } catch (e) { ui.error(e.message || 'Could not add the item.'); return }
   classifyHint.value = ''
   emit('added')
+  const line = rememberedLine(said?.remembered, body.productName.trim())
   if (keepOpen) {
     Object.assign(form.value, { productName: '', quantity: 1, barcode: '',
       bestBy: '', freshness: '', itemType: 'food' })
     ui.success('Added — keep going.')
+    if (line) ui.info(line, { timeout: 12000 })
     api.get('/products').then((p) => { products.value = p.items || p })  // learn the new product
     await nextTick(); nameInput.value?.focus()
   } else {
+    if (line) {
+      ui.info(line, { timeout: 12000, ...(props.canCheck && { action: { label: 'Check', run: () => emit('check', said) } }) })
+    }
     close()
   }
 }
@@ -169,12 +178,14 @@ const scanVideo = ref(null)
 let scanStream = null
 let zxingReader = null
 let zxingControls = null
+const label = ref({ barcode: '', packSize: '' })     // what the label of a scanned pack says
 async function lookupBarcode() {
   const code = (form.value.barcode || '').trim()
   if (!code) return
   try {
     const res = await api.get('/products/barcode/' + encodeURIComponent(code))
     const hit = res.found ? res.product : res.suggestion
+    label.value = { barcode: code, packSize: res.suggestion?.packSize || '' }
     if (hit) {
       form.value.productName = form.value.productName || hit.name || ''
       if (hit.brand) form.value.brand = hit.brand
@@ -189,6 +200,7 @@ async function lookupBarcode() {
       await classifyAndFill()
       // Surface confidence: a web-search guess is weaker than a product-DB / OFF hit.
       ui.info(res.found ? `Known: ${hit.name}`
+        : hit.source === 'remembered' ? `Remembered: ${hit.name}. Check that it’s the same.`
         : hit.source === 'websearch' ? `Web guess “${hit.name}” — please verify.`
           : `Found “${hit.name}” — check details.`)
     } else ui.info('Barcode not recognized — fill it in and it’ll be remembered.')

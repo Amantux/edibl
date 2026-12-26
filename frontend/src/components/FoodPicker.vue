@@ -97,6 +97,7 @@ function use(food) { close(); emit('choose', food) }
             v-if="f.own ? f.description : foodLabel(f.name).rest" class="f-rest" :class="{ clip: f.own }">{{ f.own ? f.description : foodLabel(f.name).rest }}</span>
             <span v-if="f.own" class="f-own">Added by you</span></span>
           <span v-if="saving === f.foodKey" class="f-tag">Saving…</span>
+          <span v-else-if="f.before && status === 'idle'" class="f-tag">Chosen before</span>
           <span v-else-if="strong && i === 0 && status === 'idle'" class="f-tag">Closest match</span>
         </button>
         <button v-if="f.own" type="button" class="secondary f-edit" :disabled="disabled"

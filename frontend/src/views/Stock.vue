@@ -831,7 +831,7 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
   <datalist id="dl-storage"><option v-for="s in suggest.storageMethods" :key="s" :value="s" /></datalist>
 
   <!-- Add stock -->
-  <AddStockModal v-model="showAdd" :initial-name="addInitialName" @added="refresh" />
+  <AddStockModal v-model="showAdd" :initial-name="addInitialName" can-check @added="refresh" @check="openSheet" />
 
   <!-- Bulk add -->
   <div v-if="showBulk" class="modal-backdrop" @click.self="showBulk = false">

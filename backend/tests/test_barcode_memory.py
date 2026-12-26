@@ -630,6 +630,14 @@ def test_a_shops_own_number_is_never_looked_up(auth_client, app, scan, label, as
     assert seen_at(auth_client, OTHER)["suggestion"] and asks_out
 
 
+def test_a_label_kept_under_a_shops_number_does_not_count(auth_client, scan, label):
+    """That number is on another pack next week, whoever gave the label."""
+    pid = scan(allergens=label("soybeans"))["product"]["id"]
+    scan(code=HAM, allergens=label("milk", code=OTHER))
+    block = product(auth_client, pid)["allergens"]
+    assert says(block, "milk") != "contains" and (block["labelsRead"], block["unreadPacks"]) == (1, 1)
+
+
 @pytest.mark.parametrize("now", [HAM, OTHER])          # or after it got an ordinary number
 def test_what_was_looked_up_for_a_shops_number_before_is_not_shown(auth_client, app, scan, label, now):
     from app.services import allergens

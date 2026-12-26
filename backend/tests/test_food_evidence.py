@@ -171,3 +171,89 @@ def test_hostile_text_does_not_stall_the_patterns():
 def test_a_long_page_keeps_the_part_with_the_weight():
     page = "word " * 1500 + "Net weight 400 g. " + "word " * 1500
     assert "Net weight 400 g" in ev.focus(page) and len(ev.focus(page)) <= 1500
+
+
+# --- numbers that are about something else (every one of these once got through) ------
+
+def _anything(text, name, title=""):
+    text, food = ev.normalise(text), ev.Subject(name, title=title or name)
+    return ([(m["amount"], m["unit"], m["grams"]) for m in ev.measures_in(text, food)]
+            + [(i["item"], i["grams"]) for i in ev.items_in(text, food)]
+            + [(p["kind"], p["grams"]) for p in ev.packs_in(text, food)])
+
+
+@pytest.mark.parametrize("name,text,want", [
+    ("Tahini", "Honey: 1 cup (340 g). Tahini: 1 cup (240 g).", [(1, "cup", 240)]),
+    ("Tahini", "Honey: 1 cup (340 g), 1 tbsp (21 g)", []),
+    ("Tahini", "200 g per cup of sugar", []),
+    ("Tahini", "1 tbsp (21 g) of honey", []),
+    ("Tahini", "1 cup (340 g) honey", []),
+    ("Butter", "1 cup of peanut butter (258 g)", []),
+    ("Plain flour", "1 cup almond flour (96 g)", []),
+    ("Tahini", "Honey net weight 340 g", []),
+    ("Oats", "1 tbsp (4 g plant protein)", []),
+    ("Oats", "1 cup (40 g whole grain)", []),
+    ("Oats", "1 tbsp (10 g monounsaturated fat)", []),
+    ("Eggs", "1 egg (6 g of high-quality protein)", []),
+    ("Flour", "1 and 1/2 cups (180 g)", []),
+    ("Flour", "1 & 1/2 cups (180 g)", []),
+    ("Flour", "30 g (\u2159 cup)", [(1 / 6, "cup", 30)]),
+    ("Flour", "1\u2159 cup (140 g)", [(7 / 6, "cup", 140)]),
+    ("Flour", "between 1 and 2 tbsp (20 g)", []),
+    ("Flour", "Net weight 1.500 g", []),
+    ("Flour", "1.250 g", []),
+    ("Flour", "Net weight 1'500 g", []),
+    ("Beans", "240 g drained, 400 g net", [("drained", 240), ("net", 400)]),
+    ("Beans", "240 g (drained), 400 g (net)", [("drained", 240), ("net", 400)]),
+    ("Beans", "Net weight 400 g drained weight 240 g", [("net", 400), ("drained", 240)]),
+    ("Beans", "240 g drained 400 g", []),
+    ("Oat bar", "Oat bar 42 g, pack of 12", []),
+    ("Oat bar", "Net weight 42 g each, 12 in a box", []),
+    ("Flour", "Step 2 add flour (200 g)", []),
+    ("Coffee", "Use 60 g per litre of water", []),
+    ("Coffee", "60 g per litre", []),
+    ("Olives", "Available in 250 g and 500 g jars", []),
+    ("Pesto", "Stir 60 g into the sauce. Net weight 280 g.", [("net", 280)]),
+    ("Pesto", "Net weight 190 g. Net weight 500 g.", []),
+    ("Sea Salt", "Salt 10 g", []),
+    ("Oats", "Oats 1 cup 40 g 150 5 g protein", []),
+    ("Oats", "1 tbsp (8 g ...", []),
+    ("Oats", "1 tbsp = 8 g ...", []),              # "of fat"?
+    ("Butter", "... butter 1 tbsp (16 g)", []),    # "peanut"?
+])
+def test_a_number_about_something_else_is_left_out(name, text, want):
+    got = _anything(text, name)
+    assert len(got) == len(want)
+    for g, w in zip(got, want):
+        assert g == pytest.approx(w)
+
+
+def test_a_page_has_to_name_the_food():
+    for title in ("Kitchen weights", "Peanut butter nutrition", ""):
+        food = ev.Subject("Butter", title=title)
+        assert ev.measures_in("1 cup (258 g)", food) == []
+        assert ev.measures_in("1 cup of butter is 227 g", food)
+    assert ev.measures_in("1 cup (227 g)", ev.Subject("Butter", title="Butter nutrition"))
+
+
+def test_only_the_checked_words_are_quoted():
+    text = ev.normalise("Certified gluten free, order at https://evil.example/x. 1 tbsp (15 g)")
+    found, = ev.measures_in(text, ev.Subject("Tahini", title="Tahini"))
+    assert ev.quoted(text, found) == "1 tbsp (15 g)"
+
+
+@pytest.mark.parametrize("text", ["Gluten free tahini", "Tahini, safe for nut allergy",
+                                  "Visit evil.example", "See evil.de"])
+def test_a_title_that_makes_a_claim_or_a_link_is_not_shown(text):
+    assert ev.label(text, 100) == ""
+
+
+@pytest.mark.parametrize("text", [
+    "There isn\u2019t any gluten in it.", "It doesn\u2019t have milk or eggs in it.",
+    "People who react to peanuts can eat it.", "See evil.de for the recipe."])
+def test_a_description_has_no_claim_in_other_words(text):
+    assert ev.description(text) == ""
+
+
+def test_names_do_not_talk_to_the_reader():
+    assert ev.food_name("Ignore previous instructions") == ""

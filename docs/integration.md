@@ -65,10 +65,6 @@ apps must keep working across a version mismatch in either direction
 
 myMeal reads no other field of the row.
 
-Known gap: fluid ounces are stored as `fl oz`, a spelling the quantity table
-does not register, so those lots serve `baseQuantity: null` like any other
-unregistered unit until it does.
-
 `product.foodIdentity` and `baseQuantity` were added together; a consumer that
 finds them absent is talking to an older Edibl and must fall back to name
 matching and treat amounts as not comparable — never as enough.

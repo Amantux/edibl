@@ -4,8 +4,8 @@ from flask import Blueprint, request, jsonify, current_app
 
 from ..extensions import db, limiter
 from ..models import User, Group
-from ..auth import (login_required, current_user, hash_password, verify_password,
-                    create_token)
+from ..auth import (DEFAULT_EMAIL, claim_synthetic_household, login_required,
+                    current_user, hash_password, verify_password, create_token)
 from ..logsafe import mask_email, scrub
 
 bp = Blueprint("users", __name__)
@@ -46,20 +46,25 @@ def register():
     if not email:
         return jsonify({"error": "email required"}), 422
     # `ha:<id>` is reserved for auto-provisioned Home Assistant identities — a
-    # registrant must not squat one (it would collide and DoS that HA user).
-    if email.startswith("ha:"):
+    # registrant must not squat one (it would collide and DoS that HA user). Nor
+    # the synthetic user's address: their household would then look unclaimed.
+    if email.startswith("ha:") or email == DEFAULT_EMAIL:
         return jsonify({"error": "invalid email"}), 422
     ok, err = _password_ok(data.get("password") or "")
     if not ok:
         return err
     if db.session.query(User).filter_by(email=email).first():
         return jsonify({"error": "email already registered"}), 409
-    group = Group(name=data.get("groupName") or "Household")
-    db.session.add(group)
-    db.session.flush()
-    from ..services.bootstrap import seed_default_locations
-    seed_default_locations(group.id)  # new household starts with Kitchen/Fridge/Freezer
-    # A registrant creates and therefore owns their new household.
+    group = claim_synthetic_household()
+    if group is None:
+        group = Group(name=data.get("groupName") or "Household")
+        db.session.add(group)
+        db.session.flush()
+        from ..services.bootstrap import seed_default_locations
+        seed_default_locations(group.id)  # new household starts with Kitchen/Fridge/Freezer
+    elif data.get("groupName"):
+        group.name = data["groupName"]
+    # A registrant owns the household they created, or were first to claim.
     user = User(name=data.get("name") or "", email=email, is_owner=True,
                 password_hash=hash_password(data["password"]), group_id=group.id)
     db.session.add(user)

@@ -110,6 +110,32 @@ docker compose up -d --build
 until curl -fsS http://localhost:7746/api/v1/ready; do sleep 2; done
 ```
 
+### The first account
+
+Applies to a standalone install with authentication on (the default). On the Home
+Assistant add-on the first Home Assistant user to open Edibl is the owner instead.
+
+- **The first account you create is the instance administrator**, and it owns the
+  household the MCP server and the integration key act on. Registration is open by
+  default, so this is whoever reaches a fresh install first: register before you
+  expose the app. Set `EDIBL_ALLOW_REGISTRATION=false` afterwards if nobody else
+  should have an account. Everyone who registers later gets a separate household.
+- **Turning authentication on for an install that ran with `EDIBL_DISABLE_AUTH=true`**
+  works the same way: the first account takes over the existing food. Register
+  before anyone else can reach the app. Also review **Settings → API keys**: keys
+  made while authentication was off still work.
+- **"Household split" in the startup log** means an earlier version gave you a
+  household of your own while MCP kept acting on an empty one. Edibl does not merge
+  them. Your way out is a fresh install that imports your food:
+  1. Signed in as yourself, export the JSON from the **Data** page.
+  2. Stop Edibl and move its data directory aside. Keep it: it is your backup. With
+     Postgres, point Edibl at a new empty database as well.
+  3. Start Edibl, register first, and import the JSON.
+
+  The export holds locations, products, current stock and the shopping list. It does
+  **not** hold consumption history, settings, API keys or other people's accounts,
+  and nested locations come back flat.
+
 ## Home Assistant
 
 [![Add the Edibl add-on repository to your Home Assistant.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FAmantux%2Fedibl)

@@ -59,7 +59,7 @@ docker compose run --rm app python3 -m app.config_check
 | `EDIBL_SECRET_KEY` | string | `_(empty)_` | **yes** | — | JWT signing key. Blank = generated once and persisted in DATA_DIR. Deliberately has no add-on option: a key that changed per boot would log every user out and void every API token on each restart. Supports `EDIBL_SECRET_KEY_FILE`. |
 | `EDIBL_JWT_HOURS` | enum/int | `72` | no | — | How long an issued token stays valid, in hours. |
 | `EDIBL_DISABLE_AUTH` | boolean | `false` | no | `disable_auth` | Bind every request to a single local user. ONLY safe behind an authenticating proxy such as Home Assistant ingress. |
-| `EDIBL_ALLOW_REGISTRATION` | boolean | `true` | no | — | Allow anyone who can reach the app to create an account. |
+| `EDIBL_ALLOW_REGISTRATION` | boolean | `true` | no | — | Allow anyone who can reach the app to create an account. On a standalone install the FIRST account becomes the instance administrator, so register before exposing the app. |
 | `EDIBL_MIN_PASSWORD_LENGTH` | enum/int | `8` | no | — | Minimum password length enforced on register / change-password. |
 | `EDIBL_WORKER_ENABLED` | boolean | `true` | no | — | Run the in-process background-job worker thread (async AI tooling). |
 | `EDIBL_SEED_DEFAULTS` | boolean | `true` | no | — | Seed a new database with the default locations, units and categories. |

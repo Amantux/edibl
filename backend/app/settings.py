@@ -300,7 +300,9 @@ FIELDS: tuple[Field, ...] = (
           "authenticating proxy such as Home Assistant ingress.",
           ha_option="disable_auth"),
     Field("ALLOW_REGISTRATION", parse_bool, True,
-          "Allow anyone who can reach the app to create an account."),
+          "Allow anyone who can reach the app to create an account. On a standalone "
+          "install the FIRST account becomes the instance administrator, so "
+          "register before exposing the app."),
     Field("MIN_PASSWORD_LENGTH", int_between(1, 128), 8,
           "Minimum password length enforced on register / change-password."),
     Field("WORKER_ENABLED", parse_bool, True,

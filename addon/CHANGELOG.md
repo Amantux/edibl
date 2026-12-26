@@ -7,11 +7,21 @@ CI** on every release push, so Home Assistant always sees an update.
 
 **AI keys now stay with the server they were saved for.** Edibl keeps one server and
 key per provider, for chat and for each background task. Switching provider and back
-no longer mixes them up, and a key is never sent to a server it was not saved for.
+no longer mixes them up, and a key you save from now on is sent only to the server
+you saved it for.
 
-**If you have only ever used one AI provider in Edibl, you have nothing to do**, with
-or without your own base URL. Otherwise, check these:
+**If you have only ever used one AI provider in Edibl, on one server, you have nothing
+to do.** That includes your own base URL. Otherwise, check these:
 
+- **You have ever switched provider or server, for chat or a background task.** Check
+  each key and base URL in Settings. Edibl cannot always tell that an older key belongs
+  elsewhere, and then keeps using it as before:
+  - you switched the provider but never gave it a new key;
+  - you switched away from your own server and back, and the base URL was lost. The key
+    is then used with the provider's default server;
+  - you used one key, then changed only the base URL.
+
+  Enter the right base URL and key together.
 - **You have used more than one provider.** Older versions did not record which server
   a key was for. These keys are not used until you confirm them:
   - a key for any provider other than the one chat uses now, including when a
@@ -25,15 +35,14 @@ or without your own base URL. Otherwise, check these:
   OpenAI. It is not used until you confirm it.
 
   To confirm, open **Settings → Chat assistant** or **AI for background tasks**, select
-  the provider and check the base URL. Then press **Use it for …**, or enter the key
-  again.
+  the provider and check the base URL. If Edibl offers an address from an earlier
+  version, answer that first. Then press **Use it for …**, or enter the key again.
 - **A background task was set to "Same as chat" but still had its own server or key.**
   It now really uses chat's.
-- **You switched only a background task's provider, and never gave it a new key.** Edibl
-  cannot always tell. If the task uses the wrong key, enter the right one.
 
 From now on, if you change a base URL to another server, enter the key again. Settings
-tells you when a key is not used, and which server it is for.
+tells you when a key is not used, and which server it is for. If you save keys with a
+script, send `baseUrl` with `apiKey` when the provider uses a custom server.
 
 **Keys in the add-on options** (these already apply since 1.6.47):
 

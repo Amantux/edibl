@@ -180,11 +180,13 @@ def test_a_food_lookup_has_a_reason_for_it(app):
 def test_settings_warn_about_a_chosen_model_and_keep_it(auth_client, app, model, url, warned):
     _use(app, model, url)
     got = auth_client.get(f"{API}/settings").get_json()
-    assert ("14 January 2027" in got["modelNotice"]) is warned
-    assert ("Choose gpt-6-luna" in got["modelNotice"]) is warned
+    assert bool(got["modelNotice"]) is warned
+    if warned:
+        assert f"{model} down on 14 January 2027" in got["modelNotice"]["text"]
+        assert got["modelNotice"]["use"] == "gpt-6-luna"
     jobs_view = auth_client.put(f"{API}/job-settings", json={"enrich": {"model": model}}).get_json()
     assert bool(jobs_view["enrich"]["modelNotice"]) is warned
-    assert jobs_view["organize"]["modelNotice"] == ""
+    assert jobs_view["organize"]["modelNotice"] is None
     assert jobs_view["enrich"]["model"] == model
 
 
@@ -196,7 +198,7 @@ def test_a_refused_job_server_does_not_break_the_settings_page(auth_client, app,
         raise assistant.GuardRejected("no")
     monkeypatch.setattr(assistant, "job_cfg", refuse)
     r = auth_client.get(f"{API}/job-settings")
-    assert r.status_code == 200 and r.get_json()["enrich"]["modelNotice"] == ""
+    assert r.status_code == 200 and r.get_json()["enrich"]["modelNotice"] is None
 
 
 def test_the_default_is_not_one_that_is_shut_down():

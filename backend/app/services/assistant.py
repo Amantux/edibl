@@ -1144,12 +1144,14 @@ def _asks_openai(cfg) -> bool:
         return False
 
 
-def shutdown_notice(cfg) -> str:
-    """A warning for a chosen model OpenAI is shutting down, or ""."""
+def shutdown_notice(cfg) -> dict | None:
+    """For the settings page, when OpenAI is shutting the chosen model down: what to
+    say, and the model to use instead."""
     if not (_asks_openai(cfg) and openai_models.is_shut_down(cfg.get("model"))):
-        return ""
-    return (f"OpenAI shuts {cfg['model']} down on {openai_models.SHUTDOWN_DATE}. AI features "
-            f"that use it stop working then. Choose {openai_models.DEFAULT_MODEL} instead.")
+        return None
+    return {"use": openai_models.DEFAULT_MODEL,
+            "text": f"OpenAI shuts {cfg['model']} down on {openai_models.SHUTDOWN_DATE}. "
+                    "AI features that use it stop working then."}
 
 
 def _says_no_such_model(response) -> bool:

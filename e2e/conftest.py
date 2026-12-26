@@ -10,6 +10,7 @@ the interpreter's path and a Playwright Chromium install. Where either is
 missing the affected tests SKIP with the fix in the reason — an unprovisioned
 sandbox is not a product failure, and CI (which provisions both) runs them for
 real."""
+import contextlib
 import os
 import shutil
 import socket
@@ -69,8 +70,10 @@ def _stderr_tail(path, lines=15):
     return "\n".join(text.splitlines()[-lines:])
 
 
-@pytest.fixture(scope="session")
-def app_url():
+@contextlib.contextmanager
+def serve(before=None, **extra_env):
+    """Run the real app on a free port and yield its URL. `before(py, env)` runs
+    first, for what the container's entrypoint does ahead of the server."""
     py = _backend_python()
     if py is None:
         pytest.skip("no interpreter can import the edibl backend — install the "
@@ -81,7 +84,9 @@ def app_url():
     errpath = os.path.join(tmpdir, "backend.err")
     env = {**os.environ, "EDIBL_DISABLE_AUTH": "1", "EDIBL_SEED_DEFAULTS": "1",
            "EDIBL_PORT": str(port), "EDIBL_DATABASE_URL": f"sqlite:///{db}",
-           "EDIBL_FRONTEND_DIST": os.path.join(ROOT, "frontend", "dist")}
+           "EDIBL_FRONTEND_DIST": os.path.join(ROOT, "frontend", "dist"), **extra_env}
+    if before:
+        before(py, env)
     errfh = open(errpath, "wb")
     # The probed interpreter, not a bare "python3": the probe just proved it
     # can import the app in this exact environment.
@@ -115,6 +120,12 @@ def app_url():
             proc.wait(timeout=5)
         except Exception:  # noqa: BLE001
             proc.kill()
+
+
+@pytest.fixture(scope="session")
+def app_url():
+    with serve() as base:
+        yield base
 
 
 @pytest.fixture(scope="session")

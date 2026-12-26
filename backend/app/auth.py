@@ -15,10 +15,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 from sqlalchemy.orm.attributes import set_committed_value
 
+from . import setup_code
 from .extensions import db
 from .logsafe import scrub
-from .models import (User, Group, ApiToken, Product, ShoppingItem, hash_token,
-                     TOKEN_PREFIX)
+from .models import User, Group, ApiToken, hash_token, TOKEN_PREFIX
 
 _LOGGER = logging.getLogger("edibl.auth")
 DEFAULT_EMAIL = "local@edibl"
@@ -142,32 +142,43 @@ def _has_other_owner(user: User) -> bool:
         User.id != user.id).first() is not None
 
 
+def _unclaimed():
+    """SQL conditions on a `User` row: it is the synthetic user, it still owns its
+    household, and it and that household are all there is."""
+    anyone = aliased(User)
+    return (User.email == DEFAULT_EMAIL,
+            User.is_owner.is_(True),    # not already claimed
+            select(func.count(anyone.id)).scalar_subquery() == 1,   # no person exists
+            select(func.count(Group.id)).scalar_subquery() == 1)    # no other household
+
+
+def household_unclaimed() -> bool:
+    """Would the next registration take over the synthetic household? Then it
+    needs the setup code.
+
+    Never while DISABLE_AUTH is on: nobody can register then. Never under the HA
+    Supervisor: there the first HA user is the owner (_ingress_user), and a
+    registration through a published port must not get into the household HA
+    users join.
+    """
+    if current_app.config["DISABLE_AUTH"] or os.environ.get("SUPERVISOR_TOKEN"):
+        return False
+    return db.session.query(User.id).filter(*_unclaimed()).first() is not None
+
+
 def claim_synthetic_household() -> Group | None:
     """Hand the household the entrypoint created (to bind the integration token)
-    to the person registering now. Returns it, or None when the registrant must
-    get a household of their own. The caller adds the new owner and commits, in
-    this same transaction.
+    to the person registering now, who has shown the setup code. Returns it, or
+    None when someone else just claimed it. The caller adds the new owner and
+    commits, in this same transaction.
 
     Demoting the synthetic user IS the claim, in one conditional UPDATE, so the
     database picks the winner of two simultaneous first registrations: the loser
     blocks on the row (Postgres) or the write lock (SQLite), then matches nothing.
     A file lock would not do — two containers can share one Postgres.
-
-    Never while DISABLE_AUTH is on: any visitor could plant a login that owns the
-    household once auth is enabled. Never under the HA Supervisor: there the first
-    HA user is the owner (_ingress_user), and a registration through a published
-    port must not get into the household HA users join.
     """
-    if current_app.config["DISABLE_AUTH"] or os.environ.get("SUPERVISOR_TOKEN"):
-        return None
-    anyone = aliased(User)
     claimed = db.session.execute(
-        update(User).where(
-            User.email == DEFAULT_EMAIL,
-            User.is_owner.is_(True),    # not already claimed
-            select(func.count(anyone.id)).scalar_subquery() == 1,   # no person exists
-            select(func.count(Group.id)).scalar_subquery() == 1)    # no other household
-        .values(is_owner=False)
+        update(User).where(*_unclaimed()).values(is_owner=False)
         .execution_options(synchronize_session=False))
     if claimed.rowcount != 1:
         return None
@@ -178,28 +189,35 @@ def claim_synthetic_household() -> Group | None:
 
 
 def household_warning() -> str | None:
-    """A startup warning when nobody can administer this instance, or when the
-    next person to register would take over existing data. Reads only. Silent on
-    the HA add-on, where ownership comes from HA users and the advice is wrong."""
+    """What to tell the operator at startup: the setup code while nobody has
+    claimed the household, or that the install is split. Deletes a setup code
+    that is no longer needed. Silent on the HA add-on, where ownership comes from
+    HA users and the advice would be wrong."""
     if current_app.config["DISABLE_AUTH"] or os.environ.get("SUPERVISOR_TOKEN"):
         return None
+    if household_unclaimed():
+        if not current_app.config["ALLOW_REGISTRATION"]:
+            return None
+        try:
+            code = setup_code.ensure()
+        except OSError as exc:
+            return ("Household has no owner yet, and the setup code needed to create "
+                    f"the first account could not be saved ({type(exc).__name__}). "
+                    "Check that the data directory is writable, then restart Edibl.")
+        return ("Household has no owner yet. To create the first account, open Edibl, "
+                f"select Register and enter this setup code: {code} (also in "
+                f"{setup_code.path()}; Edibl deletes it after use). That account "
+                "becomes instance administrator and owns any food already stored.")
+    setup_code.discard()
     synthetic = db.session.query(User).filter_by(email=DEFAULT_EMAIL).first()
     if synthetic is None or db.session.query(User.id).filter(
             User.group_id == synthetic.group_id, User.id != synthetic.id).first():
         return None
-    if db.session.query(Group.id).filter(Group.id != synthetic.group_id).first():
-        return ("Household split: the integration key and MCP server act on a "
-                "household no person belongs to, not on the household of any "
-                "account, and there may be no instance administrator. Edibl does "
-                "not merge households by itself; see \"The first account\" in README.md for "
-                "the way out.")
-    has_data = any(db.session.query(m.id).filter_by(group_id=synthetic.group_id).first()
-                   for m in (Product, ShoppingItem))
-    if has_data and current_app.config["ALLOW_REGISTRATION"]:
-        return ("Household data exists but nobody has registered. The first account "
-                "created takes over that data and becomes instance administrator: "
-                "register now, or set EDIBL_ALLOW_REGISTRATION=false.")
-    return None
+    return ("Household split: the integration key and MCP server act on a "
+            "household no person belongs to, not on the household of any "
+            "account, and there may be no instance administrator. Edibl does "
+            "not merge households by itself; see \"The first account\" in "
+            "README.md for the way out.")
 
 
 def _default_user() -> User:
@@ -371,7 +389,10 @@ def load_current_user():
         if token.startswith(TOKEN_PREFIX):
             return _user_from_api_token(token)
         user_id = decode_token(token)
-        return db.session.get(User, user_id) if user_id else None
+        user = db.session.get(User, user_id) if user_id else None
+        # The synthetic user is not a person: only an API key may act as it. A
+        # sign-in session for it would outlive the household being claimed.
+        return None if user is not None and user.email == DEFAULT_EMAIL else user
 
     ingress = _ingress_user()
     if ingress is not None:

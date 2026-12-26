@@ -115,16 +115,25 @@ until curl -fsS http://localhost:7746/api/v1/ready; do sleep 2; done
 Applies to a standalone install with authentication on (the default). On the Home
 Assistant add-on the first Home Assistant user to open Edibl is the owner instead.
 
-- **The first account you create is the instance administrator**, and it owns the
-  household the MCP server and the integration key act on. Registration is open by
-  default, so this is whoever reaches a fresh install first: register before you
-  expose the app. Set `EDIBL_ALLOW_REGISTRATION=false` afterwards if nobody else
-  should have an account. Everyone who registers later gets a separate household.
+- **Creating the first account needs a one-time setup code**, so that only you can
+  do it. Select **Register** on the sign-in page and enter the code. Find it in:
+  - the container log, printed at every start until it is used:
+    `docker compose logs edibl | grep "setup code"`
+  - the file `.setup_code` in the data directory (`/data` in the Docker image)
+
+  In the API, send it as `setupCode`. Edibl deletes the code after use. If the file
+  is lost, restart Edibl to get a new one.
+- **That account is the instance administrator**, and it owns the household the MCP
+  server and the integration key act on. Everyone who registers later gets a separate
+  household and needs no code. Set `EDIBL_ALLOW_REGISTRATION=false` afterwards if
+  nobody else should have an account.
+- With the MCP server switched off (`EDIBL_MCP_ENABLED=false`) there is no household
+  waiting, so a new install asks for no code: register before you expose the app.
 - **Turning authentication on for an install that ran with `EDIBL_DISABLE_AUTH=true`**
-  works the same way: the first account takes over the existing food, unless someone
-  already registered while it was off (see the next point). Register before anyone
-  else can reach the app. Also review **Home Assistant → Access & keys**: keys made
-  while authentication was off still work.
+  works the same way: the first account takes over the existing food, unless there is
+  already an account (see the next point). Nobody can register while authentication
+  is off. Review **Home Assistant → Access & keys** afterwards: keys made while it was
+  off still work.
 - **"Household split" in the startup log** means the MCP server and the integration
   key act on one household and your account is in another. Edibl does not merge them.
   The way out is a fresh install that imports your food:
@@ -134,7 +143,8 @@ Assistant add-on the first Home Assistant user to open Edibl is the owner instea
      `curl -H "Authorization: Bearer <key>" http://localhost:7746/api/v1/export`
   2. Stop Edibl and move its data directory aside. **Keep it**: the export is not a
      full backup. With Postgres, also point Edibl at a new empty database.
-  3. Start Edibl, register first, and import each JSON file.
+  3. Start Edibl, create the first account with the new setup code, and import each
+     JSON file.
 
   The import restores names, amounts, dates of purchase and expiry, and the shopping
   list. It **loses** nested locations, use-by and opened dates, whether a package is

@@ -31,7 +31,11 @@ Two things of one name are kept as two products when the brand or group says the
 before stays together, so check products like that once.
 
 **Edibl can only judge what you wrote down.** A plant drink saved as just "Milk", with no
-brand or group, still counts as milk, so give products like that their full name or brand.
+brand or group, still counts as milk. The same goes for any special version saved under an
+ordinary name. A brand helps, but Edibl knows only some makers of special foods. For foods
+that often have such a version (milk, butter, mince, bread, beer, wine, sugar, salt, coffee
+and others) it asks about a brand it does not know. For other foods, such as jam, cereal, tea
+or soup, it does not ask. So write what matters in the name: "Gluten-free cereal".
 
 **AI keys now stay with the server they were saved for.** Edibl keeps one server and
 key per provider, for chat and for each background task. Switching provider and back

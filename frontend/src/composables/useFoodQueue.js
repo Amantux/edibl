@@ -1,0 +1,194 @@
+import { computed, reactive, ref } from 'vue'
+import { api } from '../api'
+import { dataChanged } from '../live'
+
+// The "Match foods" flow, one product at a time.
+//
+//   loading ─▶ card ─▶ (saving) ─▶ next card … ─▶ done
+//      │         ▲          └─ failed: same card, says why
+//      │         └── undo ◀─ last answer or skip
+//      └─▶ error (retry) · unavailable (no reference foods loaded)
+//
+// The server owns the queue: an answered product leaves it, so refreshing or
+// coming back tomorrow resumes on its own. Only skips live here, and they are
+// meant to be forgotten.
+//
+// Nothing is saved except from choose() and dismiss(), which only a tap calls.
+const PAGE = 5
+// The next card puts its choices where the last ones were, so the second half of
+// a double tap would answer a product nobody has read yet.
+const ARM_MS = 400
+
+/** Did the server answer? Without one (or with a 5xx) a save may still have landed. */
+const refused = (e) => !!e?.status && e.status < 500
+
+export function explain(e) {
+  return refused(e) && e.message ? e.message
+    : 'Couldn’t reach Edibl, so this may not be saved. Check your connection and tap it again.'
+}
+
+export function useFoodQueue({ armMs = ARM_MS } = {}) {
+  const state = ref('loading')       // loading | card | done | error | unavailable
+  const current = ref(null)          // the queue item on screen
+  const busy = ref('')               // '' | 'choose' | 'dismiss' | 'undo'
+  const armed = ref(false)
+  const problem = ref('')
+  const last = ref(null)             // { kind, item, food?, undo? } — what Undo reverts
+  const answered = ref(0)
+  const skipped = reactive(new Set())
+  const total = ref(0)               // still waiting on the server, skipped included
+  const left = computed(() => Math.max(0, total.value - skipped.size))
+
+  let buffer = []
+  // How many waiting products we have already been given. Answering one removes it
+  // from the server's list, so this moves back by one and the next page still
+  // starts at the first product we have not seen.
+  let cursor = 0
+  let timer = null
+  // Set when a save got no reply: { item, wants(state) }, to recognise it later.
+  let unsure = null
+
+  async function fill() {
+    // A second pass from the top catches products another device's answers moved
+    // behind the cursor. It also sees which skipped ones are really still waiting.
+    for (const last of cursor ? [false, true] : [true]) {
+      if (last) cursor = 0
+      const waiting = new Set()
+      for (;;) {
+        const r = await api.get(`/products/food-queue?limit=${PAGE}&offset=${cursor}`)
+        if (!r.available) return false
+        total.value = r.total
+        cursor += r.items.length
+        for (const i of r.items) waiting.add(i.product.id)
+        buffer = r.items.filter((i) => !skipped.has(i.product.id))
+        if (buffer.length) return true
+        if (!r.items.length || cursor >= r.total) break
+      }
+      if (last) for (const id of [...skipped]) if (!waiting.has(id)) skipped.delete(id)
+    }
+    return true
+  }
+
+  function show(item) {
+    current.value = item
+    state.value = 'card'
+    armed.value = false
+    clearTimeout(timer)
+    timer = setTimeout(() => { armed.value = true }, armMs)
+  }
+
+  async function next() {
+    current.value = null
+    if (!buffer.length) {
+      state.value = 'loading'
+      try {
+        if (!await fill()) { state.value = 'unavailable'; return }
+      } catch (e) {
+        state.value = 'error'
+        return
+      }
+    }
+    if (buffer.length) show(buffer.shift())
+    else state.value = 'done'
+  }
+
+  function leftTheQueue() { total.value--; cursor-- }
+
+  /** Save one answer, telling the server what this card shows. */
+  async function save(item, send, wants) {
+    const url = `/products/${item.product.id}/food-identity`
+    try {
+      return await send(url, item.state)
+    } catch (e) {
+      const now = e?.status === 409 && e.data?.current
+      // Our own earlier tap did land; only its reply was lost. Carry on from there,
+      // but let Undo go back to what the person started from.
+      if (now && unsure?.item === item && unsure.wants.some((w) => w(now))) {
+        const undo = wants(now)
+          ? { replacing: now } : (await send(url, now)).undo
+        return { undo: { ...undo, restore: item.state } }
+      }
+      if (!refused(e)) {
+        unsure = { item, wants: [...(unsure?.item === item ? unsure.wants : []), wants] }
+      }
+      throw e
+    }
+  }
+
+  async function answer(kind, send, wants, food) {
+    const item = current.value
+    if (!item || busy.value || !armed.value) return
+    busy.value = kind
+    problem.value = ''
+    try {
+      const r = await save(item, send, wants)
+      last.value = { kind, item, food, undo: r.undo }
+      answered.value++
+    } catch (e) {
+      // Deleted, or answered on another device: either way it is not ours to answer.
+      const kind = { 404: 'gone', 409: 'taken' }[e?.status]
+      if (!kind) { problem.value = explain(e); return }
+      last.value = { kind, item }
+    } finally {
+      busy.value = ''
+    }
+    leftTheQueue()
+    dataChanged()
+    await next()
+  }
+  const choose = (food) =>
+    answer('choose', (url, expected) => api.put(url, { foodKey: food.foodKey, expected }),
+      (now) => now.foodKey === food.foodKey, food)
+  const dismiss = () =>
+    answer('dismiss', (url, expected) => api.post(`${url}/dismiss`, { expected }),
+      (now) => !!now.dismissedAt)
+
+  async function skip() {
+    const item = current.value
+    if (!item || busy.value || !armed.value) return
+    problem.value = ''
+    skipped.add(item.product.id)
+    last.value = { kind: 'skip', item }
+    await next()
+  }
+
+  async function undo() {
+    const was = last.value
+    if (!was?.undo && was?.kind !== 'skip') return
+    if (busy.value || state.value === 'loading') return
+    problem.value = ''
+    if (was.kind === 'skip') {
+      skipped.delete(was.item.product.id)
+    } else {
+      busy.value = 'undo'
+      try {
+        await api.post(`/products/${was.item.product.id}/food-identity/undo`, was.undo)
+      } catch (e) {
+        problem.value = explain(e)
+        if (refused(e)) last.value = null      // asking again cannot help
+        return
+      } finally {
+        busy.value = ''
+      }
+      total.value++
+      cursor++
+      answered.value--
+      dataChanged()
+    }
+    last.value = null
+    if (current.value) buffer.unshift(current.value)
+    show(was.item)
+  }
+
+  function start() {
+    if (busy.value) return
+    skipped.clear()
+    buffer = []
+    cursor = 0
+    last.value = null
+    return next()
+  }
+
+  return { state, current, busy, armed, problem, last, answered, skipped, left,
+    choose, dismiss, skip, undo, start, retry: next }
+}

@@ -1,0 +1,122 @@
+<script setup>
+// One product's food, in its details: what it is, and a way to choose, change,
+// confirm or clear it. The parent owns `picking` so it can hide its other actions
+// while the picker is open.
+import { ref, watch } from 'vue'
+import { api } from '../api'
+import { ui } from '../ui'
+import { dataChanged } from '../live'
+import { explain } from '../composables/useFoodQueue'
+import FoodPicker from './FoodPicker.vue'
+
+const props = defineProps({
+  product: { type: Object, required: true },
+  picking: { type: Boolean, default: false },
+})
+const emit = defineEmits(['update:picking'])
+
+const identity = ref(null)
+const failed = ref(false)
+const busy = ref(false)
+const saving = ref('')
+
+const url = (id) => `/products/${id}/food-identity`
+async function load() {
+  const id = props.product.id
+  failed.value = false
+  try {
+    const r = await api.get(`${url(id)}?suggest=1`)
+    if (id === props.product.id) identity.value = r     // the sheet may have moved on
+  } catch (e) {
+    if (id === props.product.id) failed.value = true
+  }
+}
+watch(() => props.product.id, () => { identity.value = null; load() }, { immediate: true })
+
+async function save(send, message) {
+  if (busy.value) return
+  busy.value = true
+  const id = props.product.id
+  try {
+    const { undo } = await send(url(id))
+    emit('update:picking', false)
+    dataChanged()
+    ui.toast(message, { action: { label: 'Undo', run: async () => {
+      try { await api.post(`${url(id)}/undo`, undo); dataChanged(); await load() }
+      catch (e) { ui.error(explain(e)) }
+    } } })
+    await load()
+  } catch (e) {
+    ui.error(explain(e))
+    await load()       // show what is really stored: someone else's answer, or ours
+  } finally {
+    busy.value = false
+    saving.value = ''
+  }
+}
+function choose(food) {
+  saving.value = food.foodKey
+  return save((u) => api.put(u, { foodKey: food.foodKey, expected: identity.value.state }),
+    `${props.product.name} is now ${food.name}.`)
+}
+const dismiss = () => save((u) => api.post(`${u}/dismiss`, { expected: identity.value.state }),
+  `${props.product.name}: nothing fits. Edibl won’t ask again.`)
+const clear = () => save((u) => api.del(u), `Cleared the food for ${props.product.name}.`)
+</script>
+
+<template>
+  <section class="pf" aria-label="Matched food">
+    <h3 class="pf-title">Matched food</h3>
+    <template v-if="picking">
+      <p v-if="identity?.food" class="muted now">Now: {{ identity.food.name }}</p>
+      <FoodPicker :suggestions="identity?.suggestions" :strong="identity?.strong"
+                  :disabled="busy" :saving="saving" @choose="choose" />
+      <div class="row back">
+        <button type="button" class="secondary" @click="emit('update:picking', false)">Back</button>
+        <button v-if="!identity?.dismissed" type="button" class="secondary" :disabled="busy" @click="dismiss">{{ identity?.suggestions?.length ? 'None of these' : 'Nothing fits' }}</button></div>
+    </template>
+
+    <p v-else-if="failed" class="pf-line">
+      <span class="pf-text muted">Food: couldn’t be loaded.</span>
+      <button type="button" class="linkbtn" @click="load">Try again</button></p>
+    <p v-else-if="!identity" class="pf-line"><span class="pf-text muted">Food: loading…</span></p>
+    <p v-else-if="!identity.available" class="pf-line">
+      <span class="pf-text muted">Food: {{ identity.foodKey
+        ? 'chosen, but the list of foods isn’t loaded, so it can’t be shown.'
+        : 'the list of foods isn’t loaded, so one can’t be chosen.' }}</span>
+      <!-- The way out of a wrong choice must not depend on the list that made it. -->
+      <button v-if="identity.foodKey" type="button" class="linkbtn quiet" :disabled="busy" @click="clear">Clear</button></p>
+    <p v-else class="pf-line">
+      <span class="pf-text">
+        <template v-if="identity.status === 'current'">Food: <strong>{{ identity.food.name }}</strong></template>
+        <template v-else-if="identity.status === 'stale'">Food: <strong>{{ identity.food.name }}</strong>.
+          <span class="pf-why">The list of foods has changed since this was chosen, so it isn’t used until you confirm it.</span></template>
+        <template v-else-if="identity.status === 'unknown'">Food: not chosen.
+          <span class="pf-why">The one chosen before is no longer in the list of foods.</span></template>
+        <template v-else>Food: {{ identity.dismissed ? 'none of the listed foods fit' : 'not chosen' }}</template>
+      </span>
+      <span class="pf-acts">
+        <button v-if="identity.status === 'stale'" type="button" class="linkbtn" :disabled="busy"
+                @click="choose({ foodKey: identity.foodKey, name: identity.food.name })">Confirm again</button>
+        <button type="button" class="linkbtn" :disabled="busy" @click="emit('update:picking', true)">
+          {{ identity.status === 'none' || identity.status === 'unknown' ? 'Choose' : 'Change' }}</button>
+        <button v-if="identity.foodKey" type="button" class="linkbtn quiet" :disabled="busy" @click="clear">Clear</button>
+      </span>
+    </p>
+  </section>
+</template>
+
+<style scoped>
+.pf { margin: 24px 0 12px; }
+/* Its own heading, like the allergen panel's above it: without one, "Food: Honey"
+   straight under "What this contains" reads as an allergen. */
+.pf-title { margin: 0 0 4px; font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.now { margin: 0 0 12px; }
+.pf-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 0; font-size: .9rem; }
+.pf-text { flex: 1 1 180px; min-width: 0; }
+.pf-why { color: var(--muted); }
+.pf-acts { display: flex; gap: 16px; }
+.pf-line .linkbtn { min-height: 44px; }
+.pf-line .quiet { color: var(--muted); }
+.back { margin-top: 12px; }
+</style>

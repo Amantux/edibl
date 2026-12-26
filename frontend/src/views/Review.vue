@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue'
 import { api } from '../api'
 import { dataChanged } from '../live'
 import { ui } from '../ui'
+import MatchFoodsPrompt from '../components/MatchFoodsPrompt.vue'
 
 const categorize = ref([])
 const clusters = ref([])
@@ -44,6 +45,7 @@ onMounted(load)
 <template>
   <div class="page">
     <h1>Review suggestions</h1>
+    <MatchFoodsPrompt />
 
     <div v-if="loading" class="card"><p class="muted">Loading…</p></div>
     <div v-else-if="failed" class="card">
@@ -51,7 +53,7 @@ onMounted(load)
     </div>
     <div v-else-if="!categorize.length && !clusters.length" class="card empty">
       <div class="empty-ico">🗂️</div>
-      <p>Nothing to review right now. Run <router-link to="/settings">Auto-categorize products</router-link> or
+      <p>No category or family suggestions right now. Run <router-link to="/settings">Auto-categorize products</router-link> or
         <router-link to="/settings">Propose families</router-link> in Settings — confident categories
         apply automatically, and anything less certain shows up here.</p>
     </div>

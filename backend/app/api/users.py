@@ -7,7 +7,7 @@ from ..extensions import db, limiter
 from ..models import User, Group
 from ..auth import (DEFAULT_EMAIL, claim_synthetic_household, household_unclaimed,
                     login_required, current_user, hash_password, verify_password,
-                    create_token)
+                    create_token, is_known_backdoor_login)
 from ..logsafe import mask_email, scrub
 
 bp = Blueprint("users", __name__)
@@ -125,7 +125,7 @@ def login():
     password = data.get("password") or ""
     user = db.session.query(User).filter_by(email=email).first()
     valid = verify_password(password, user.password_hash if user else _DUMMY_HASH)
-    if not user or not valid:
+    if not user or not valid or is_known_backdoor_login(user, password):
         _LOGGER.warning("login failed for %s from %s", mask_email(email),
                         scrub(request.remote_addr))
         return jsonify({"error": "invalid credentials"}), 401

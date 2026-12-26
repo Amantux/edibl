@@ -19,7 +19,18 @@ Now there are three answers:
 - **Check:** Edibl does not know a word in the name, often a brand: "You have Moo Whole
   Milk. Does it count as milk?" It is not counted, taken or put on the shopping list.
 
-**You will see questions you did not get before**, mostly for brands Edibl does not know.
+**You answer each question once.** Tap "Yes" or "No" in the meal plan, or after cooking a
+recipe. Edibl remembers it for that product and that ingredient, for your whole household.
+
+- **It is only about that one product.** Another milk is asked about by itself.
+- **You can change it.** Open the product in Stock: it says "Counts as milk" or "Not milk".
+- **If something important differs, Edibl says so and asks a second time**, for example
+  "Butter doesn’t say it is vegan". That second yes can only be given in Edibl itself, not by
+  the assistant.
+- **If you change the product's name, brand, group or food, or its label's allergens change,**
+  Edibl asks again.
+
+**At first you will see questions you did not get before**, mostly for brands Edibl does not know.
 Filling in the product's brand answers many of them. The same rule applies when you cook or
 use something up, in the assistant, in MCP, in Home Assistant, and when myMeal asks Edibl
 whether you have something. (Using something up from myMeal's own assistant still picks by

@@ -94,7 +94,7 @@ def differences(need: str, p) -> dict[str, str]:
         out[f"maker:{maker}"] = maker
     # Asked for without it, and the packet says it is in there.
     for found in _on_the_label(p, "contains", "may_contain"):
-        key, how = found.split(":")
+        key, how = found.rsplit(":", 1)
         if key in without:
             out[f"{'allergen' if how == 'contains' else 'traces'}:{key}"] = key.replace("_", " ")
     return out
@@ -121,7 +121,7 @@ def warning(need: str, p, differs: dict[str, str]) -> str:
         said.append(f"{name} may contain {_list(of('traces:'))}.")
     # The name once is enough.
     said[1:] = [s.replace(name, "It", 1) for s in said[1:]]
-    if not said and same_food.compare(need, *_names(p)) == same_food.DIFFERENT:
+    if not said and (differs or same_food.compare(need, *_names(p)) == same_food.DIFFERENT):
         said.append(f"By their names, {name} and {need} are two foods.")
     return f"{' '.join(said)} Count it as {need} anyway?" if said else ""
 

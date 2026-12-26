@@ -10,7 +10,30 @@ import edibl_mcp
 from app.extensions import db
 from app.models import FoodConcept, Product, SameFoodAnswer
 from app.services import assistant, food_answers, food_reference
-from tests.test_same_food import API, _fn, _left, _need, stock  # noqa: F401
+
+API = "/api/v1"
+
+
+def _left(c, lot):
+    return c.get(f"{API}/stock/{lot['id']}").get_json()["quantity"]
+
+
+def _need(name, **kw):
+    return {"ingredients": [{"name": name, "quantity": 100, "unit": "g", **kw}]}
+
+
+@pytest.fixture
+def stock(auth_client, app):
+    def add(name, brand=""):
+        r = auth_client.post(f"{API}/stock", json={
+            "productName": name, "quantity": 1000, "unit": "g"})
+        assert r.status_code == 201, r.get_json()
+        if brand:
+            with app.app_context():
+                db.session.get(Product, r.get_json()["product"]["id"]).brand = brand
+                db.session.commit()
+        return r.get_json()
+    return add
 
 
 @pytest.fixture
@@ -128,6 +151,7 @@ def test_nothing_left_out_or_misspelt_is_a_yes(auth_client, app, stock, ask, bod
     ("vegan butter", "Butter", "", "You need vegan, and Butter doesn’t say it is. It contains milk."),
     ("milk", "Alpro Soya Milk", "", "Alpro Soya Milk is soy milk. It contains soybeans."),
     ("milk", "Milk", "Oatly", "Milk (Oatly) is by Oatly, who make special versions"),
+    ("milk", "Oat Milk", "", "By their names, Oat Milk and milk are two foods."),
     ("garlic", "Garlic Powder", "", "By their names, Garlic Powder and garlic are two foods."),
     ("chocolate", "Moo Hazelnut Chocolate", "", "contains tree nuts."),
 ])
@@ -148,6 +172,20 @@ def test_what_differs_needs_a_second_yes_to_a_sentence_that_says_so(
     # "No" needs no second sentence.
     assert auth_client.put(url, json={**body, "counts": False}).status_code == 200
     assert _status(auth_client, need) == "missing"
+
+
+@pytest.mark.parametrize("state,says", [("contains", "contains milk"), ("may_contain", "may contain milk")])
+def test_the_label_speaks_against_a_claim(auth_client, app, stock, state, says):
+    lot = stock("Moo Dairy-free Spread")
+    with app.app_context():
+        db.session.get(Product, lot["product"]["id"]).label_allergens = {
+            "rulesetVersion": "1", "verdicts": [{"allergen": "milk", "state": state},
+                                                {"allergen": "off:celery", "state": "contains"}]}
+        db.session.commit()
+    url = f"{API}/products/{lot['product']['id']}/counts-as"
+    r = auth_client.put(url, json={"need": "dairy-free spread", "counts": True,
+                                   "state": auth_client.get(url).get_json()["state"]})
+    assert r.status_code == 409 and says in r.get_json()["error"]
 
 
 def _rename(p):
@@ -338,7 +376,7 @@ def test_mcp_asks_first_and_cannot_give_the_second_yes(auth_client, monkeypatch,
                                         response=httpx.Response(r.status_code, json=r.get_json()))
         return r.get_json()
     monkeypatch.setattr(edibl_mcp, "_put", put)
-    tool = _fn(edibl_mcp.remember_same_food)
+    tool = getattr(edibl_mcp.remember_same_food, "fn", edibl_mcp.remember_same_food)
     stock("Moo Whole Milk")
     stock("Butter")
     near = ask("milk")[1]

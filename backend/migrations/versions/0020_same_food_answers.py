@@ -6,14 +6,14 @@ that were asked for. `state` is what the product was at the time (services.food_
 Idempotent, like 0018. The downgrade drops the answers; they are asked again.
 
 Revision ID: 0020_same_food_answers
-Revises: 0018_item_weights
+Revises: 0019_weight_sources
 Create Date: 2026-12-26
 """
 import sqlalchemy as sa
 from alembic import op
 
 revision = "0020_same_food_answers"
-down_revision = "0018_item_weights"
+down_revision = "0019_weight_sources"
 branch_labels = None
 depends_on = None
 

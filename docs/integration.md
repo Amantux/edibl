@@ -94,14 +94,15 @@ myMeal to expose `GET /api/v1/plan/ingredients` → `{items:[{name,quantity,unit
 
 A separate SSE server (`:7767/sse`, `EDIBL_MCP_SERVER_TOKEN` to require auth; needed, or an
 API key, when `EDIBL_MCP_BIND` publishes it beyond this host) with
-14 tools an LLM uses to query & act. Point Home Assistant's **MCP Client**, or
+15 tools an LLM uses to query & act. Point Home Assistant's **MCP Client**, or
 myMeal's agent, at it.
 
 **Query:** `do_i_have`, `whats_in_stock`, `expiring_soon`, `runout_forecast`,
 `freezer_inventory`, `wine_cellar`, `food_insights` (what you waste + per-item
 "lasts ~N days" learning).
 **Bridge to recipes:** `check_recipe`, `plan_status`, `ingest_meal_plan`,
-`order_shortfall`.
+`order_shortfall`, `remember_same_food` (the user's answer to "does this count as that?";
+a yes to a differing claim or allergen can only be given in Edibl).
 **Act:** `add_stock`, `bulk_add_stock` (a whole haul at once), `record_consumption`
 (with an `outcome`: eaten/spoiled/expired/discarded — feeds shelf-life learning),
 `add_to_shopping_list`, `shopping_list`.

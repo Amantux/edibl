@@ -96,3 +96,27 @@ def test_what_differs_takes_a_second_yes(plan):
     row.get_by_role("button", name="Count it anyway").click()
     row.get_by_role("button", name="Yes, count it").click()
     row.get_by_text("have it").wait_for()
+
+
+def test_after_cooking_a_recipe_the_question_waits_on_the_page(plan, app_url):
+    """myMeal is played here; the answer and what is then deducted are Edibl's own."""
+    row = _api(app_url, "POST", "/plan/check", {"ingredients": [
+        {"name": "single yogurt", "quantity": 2, "unit": "l"}]})["items"][0]
+    assert row["status"] == "check", row
+    recipe = {"recipeId": "r1", "name": "Dip", "haveCount": 0, "totalCount": 1, "coverage": 0}
+
+    def reply(body):
+        return lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    plan.route("**/cook/suggestions*", reply({"configured": True, "reachable": True, "suggestions": [recipe]}))
+    plan.route("**/cook/recipe/r1", reply({"recipe": "Dip", "cooked": [
+        {"name": "single yogurt", "consumed": 0, "shortfall": 2, "unit": "l", "matched": False,
+         "status": "needs_confirmation", "message": row["message"], "nearMatches": row["nearMatches"]}]}))
+    plan.reload()
+    plan.once("dialog", lambda d: d.accept())
+    plan.get_by_role("button", name="Cook it").first.click()
+    _toast(plan, "Nothing deducted for single yogurt: answer below.")
+    card = plan.locator(".card", has_text="Still to answer")
+    card.get_by_role("button", name="Yes", exact=True).click()
+    card.get_by_role("button", name="Deduct 2 l").click()
+    _toast(plan, "Deducted 1 ingredient(s).")
+    assert card.count() == 0

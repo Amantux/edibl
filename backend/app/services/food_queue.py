@@ -21,7 +21,12 @@ from .food_identity import state_of
 
 RECENT_DAYS = 90
 PAGE_MAX = 10
-LOOKUPS_PER_PRODUCT = 3     # its name, then its concept, then its family
+LOOKUPS_PER_PRODUCT = 5     # see _lookups
+
+# "350g", "2 L", "4 x 125 g", "12 pack". Not "2%": that is the food.
+_PACK_SIZE = re.compile(
+    r"(?<!\w)(?:\d+\s*x\s*)?\d+(?:[.,]\d+)?\s*"
+    r"(?:g|kg|ml|cl|l|lb|lbs|oz|pack|pk|pcs|ct)(?!\w)", re.IGNORECASE)
 
 
 def without_brand(name: str, brand: str) -> str:
@@ -40,10 +45,28 @@ def without_brand(name: str, brand: str) -> str:
     return " ".join(text.split()).strip(" -,'&")
 
 
+def _lookups(name, brand, concept, family):
+    """(words to look up, are they the product's whole name?), best first.
+
+    The dataset has to contain EVERY word it is given, so one it does not use
+    ("Mature Cheddar", "Tinned Tomatoes") finds nothing. English puts the food last,
+    so the end of the name is tried too. What was left out may have mattered, which
+    is why that is never reported as one clear answer.
+    """
+    words = _PACK_SIZE.sub(" ", without_brand(name, brand)).split()
+    yield " ".join(words), True
+    if len(words) > 2:
+        yield " ".join(words[-2:]), False
+    yield concept, True
+    yield family, True
+    if len(words) > 1:
+        yield words[-1], False
+
+
 def suggestions_for(name, brand, concept, family) -> dict:
     """Up to five foods for a product, from the first of its names that finds any."""
     tried = []
-    for text in (without_brand(name, brand), concept, family):
+    for text, whole in _lookups(name, brand, concept, family):
         text = (text or "").strip()
         # A bare number is a dataset id to the resolver, not a food's name.
         if not text or text.isdigit() or text.lower() in tried:
@@ -51,7 +74,7 @@ def suggestions_for(name, brand, concept, family) -> dict:
         tried.append(text.lower())
         strong, foods = food_reference.suggest(text)
         if foods:
-            return {"suggestions": foods, "strong": strong}
+            return {"suggestions": foods, "strong": strong and whole}
     return {"suggestions": [], "strong": False}
 
 

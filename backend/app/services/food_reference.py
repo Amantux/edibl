@@ -604,12 +604,26 @@ SUGGESTIONS_MAX = 5
 SEARCH_MAX = 20
 
 
+def _is_other_brand(name: str, asked: str) -> bool:
+    """Whether a food is a brand's product nobody asked for. USDA writes brands in
+    capitals ("LEAN POCKETS, Ham N Cheddar"); its own name is the one exception."""
+    return any(w.lower() not in asked for w in re.findall(r"\b[A-Z]{3,}\b", name)
+               if w != "USDA")
+
+
+def _candidates(match, asked: str, least: int = 0) -> list[tuple[str, str]]:
+    """The resolver's foods in its order, other brands' products last. Its one clear
+    answer, when it has one, stays first. `least` drops weaker evidence."""
+    rows = [(rec.key, rec.description) for rec, score in match.candidates
+            if score >= least]
+    keep = 1 if match.confident else 0
+    return rows[:keep] + sorted(rows[keep:], key=lambda r: _is_other_brand(r[1], asked))
+
+
 @lru_cache(maxsize=_FOOD_CACHE_MAX)
 def _suggest_cached(ds, name: str) -> tuple[bool, tuple[tuple[str, str], ...]]:
     match = ds.resolve_food(name)
-    return (bool(match.confident),
-            tuple((rec.key, rec.description)
-                  for rec, _score in match.candidates[:SUGGESTIONS_MAX]))
+    return bool(match.confident), tuple(_candidates(match, name)[:SUGGESTIONS_MAX])
 
 
 def suggest(text: str) -> tuple[bool, list[dict]]:
@@ -633,6 +647,9 @@ def suggest(text: str) -> tuple[bool, list[dict]]:
 # How many rows a search reads before ranking them. Any one word matches at most a
 # few hundred of the ~7,800 foods; this only stops a two-letter one reading them all.
 _SEARCH_SCAN_MAX = 2000
+# foodcore's score from which the words name the food. Below it they only occur in
+# the name: "2% milk" is in "Egg custards, ... prepared with 2% milk".
+_NAMES_THE_FOOD = 70
 
 
 def _singular(word: str) -> str:
@@ -654,7 +671,8 @@ def _rank(name: str, asked: list[list[str]]) -> int | None:
     words = _words(name)
 
     def there(part):
-        return any(w.startswith(part) for w in words)
+        # Half a word is still being typed; half a number ("2" in "3.25%") is not it.
+        return part in words if part.isdigit() else any(w.startswith(part) for w in words)
     if not all(there("".join(parts)) or all(map(there, parts)) for parts in asked):
         return None
     head = _words(name.split(",")[0])
@@ -668,14 +686,14 @@ def search(text: str, limit: int = SEARCH_MAX) -> tuple[list[dict], bool]:
     """(foods for words a person typed, are there more?). Saves nothing.
 
     Every word has to begin a word of the name, in any order, so "whole milk" finds
-    "Milk, whole, ..." and "butt" finds butter while still being typed. Names whose
-    FIRST part is one of the words come first (USDA puts the food there), then
-    shorter ones. foodcore's own resolver is not enough here: it returns ten
-    candidates at most, and ordinary whole milk is not among them.
+    "Milk, whole, ..." and "butt" finds butter while still being typed. foodcore's
+    resolver knows the ordinary meaning of a word, so its foods lead, but it returns
+    ten at most and nothing for half a word. After them come names whose FIRST part
+    is one of the words (USDA puts the food there), then shorter ones.
 
     Two dataset scans and SEARCH_MAX rows at most.
     """
-    name = " ".join((text or "").lower().replace(",", " ").split())[:_LOOKUP_TEXT_MAX]
+    name = " ".join(re.sub(r"[,()]", " ", (text or "").lower()).split())[:_LOOKUP_TEXT_MAX]
     asked = [parts for parts in map(_words, name.split()) if parts]
     ds = _dataset() if len(name) >= 2 and asked else None
     if ds is None:
@@ -686,13 +704,17 @@ def search(text: str, limit: int = SEARCH_MAX) -> tuple[list[dict], bool]:
         for row in ds.search_foods(longest, limit=_SEARCH_SCAN_MAX):
             rank = _rank(row.name, asked)
             if rank is not None:
-                found.append((rank, len(row.name), row.name, row.key))
+                found.append((rank, _is_other_brand(row.name, name), len(row.name),
+                              row.name, row.key))
         found.sort()
-        items = {key: food for _, _, food, key in found}
-        # Spellings only the resolver's own word forms reach ("berries" -> berry).
-        others = ds.resolve_food(name).candidates
-        for rec, _score in others:
-            items.setdefault(rec.key, rec.description)
+        match = ds.resolve_food(name)
+        others = _candidates(match, name)
+        items = dict(_candidates(match, name, least=_NAMES_THE_FOOD))
+        for *_, food, key in found:
+            items.setdefault(key, food)
+        # Last, spellings only the resolver's word forms reach ("berries" -> berry).
+        for key, food in others:
+            items.setdefault(key, food)
     except Exception as exc:  # noqa: BLE001 - reported as one typed outage
         raise _unreadable(exc) from None
     limit = max(1, min(int(limit), SEARCH_MAX))

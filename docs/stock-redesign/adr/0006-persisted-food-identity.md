@@ -141,5 +141,5 @@ container never serves a request. A branch must be bootable on its own.
 - **"Could not look" is never "no such food".** If the dataset is missing or cannot be read, the
   screens say matching is unavailable instead of reporting good matches as gone.
 - **Cost of the queue** (`GET /products/food-queue`): one SQL query for the household, one
-  memoised key read per distinct food already chosen, and at most 3 dataset scans for each of
+  memoised key read per distinct food already chosen, and at most 5 dataset scans for each of
   at most 10 products per page. The scans dominate and do not grow with the catalogue.

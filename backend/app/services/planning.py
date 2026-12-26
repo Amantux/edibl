@@ -81,7 +81,7 @@ def analyze_demand(gid, demand):
                 "unit": unit,
                 "onHand": round(have_qty, 2),
                 "onHandUnit": have_unit,
-                "have": have_qty >= need,
+                "have": missing == 0,      # never "short 0"
                 "shortfall": missing,
                 "expiryConcern": expiring,
                 "estimated": estimated,
@@ -182,7 +182,7 @@ def analyze_demand_phased(gid, demand):
                 on_hand_at_need += take
                 remaining_need -= take
 
-            if remaining_need > 0:
+            if round(remaining_need, 2) > 0:
                 # Shortfall detected - record the date
                 nb_date = parse_needed_by(needed_by)
                 if nb_date:
@@ -200,7 +200,7 @@ def analyze_demand_phased(gid, demand):
             "unit": unit,
             "onHand": round(on_hand_at_need, 2),
             "onHandUnit": unit,
-            "have": on_hand_at_need >= need,
+            "have": missing == 0,      # never "short 0"
             "shortfall": missing,
             "expiryConcern": expiring,
             "estimated": estimated,

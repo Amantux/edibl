@@ -123,15 +123,19 @@ def _allergens_from_off(p, code):
                                        p.get("traces_tags"), source_id=code)
 
 
-def _from_off(code):
-    """Open Food Facts — food-focused, no key. {name,brand,category,...} or None."""
+def _from_off(code, fetch=None):
+    """Open Food Facts — food-focused, no key. {name,brand,category,...} or None.
+    ``fetch(url)`` returns the parsed answer, for a caller with limits of its own."""
     import httpx
 
     url = f"https://world.openfoodfacts.org/api/v2/product/{code}.json"
     try:
-        r = httpx.get(url, timeout=6, headers={"User-Agent": "Edibl/1.0"})
-        r.raise_for_status()
-        data = r.json()
+        if fetch:
+            data = fetch(url)
+        else:
+            r = httpx.get(url, timeout=6, headers={"User-Agent": "Edibl/1.0"})
+            r.raise_for_status()
+            data = r.json()
     except Exception as exc:  # noqa: BLE001 — best-effort
         _LOGGER.info("OFF lookup failed for %s: %s", code, exc)
         return None

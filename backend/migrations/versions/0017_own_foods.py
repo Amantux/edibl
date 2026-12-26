@@ -9,8 +9,8 @@ so it is exactly what `products.food_key` stores and can never be taken for a
 dataset key. There is no foreign key from products: that column also holds dataset
 keys.
 
-Measures are rows, not columns, because a food can have more than one kind (a cup
-now, one item later), each with its own source.
+Measures are rows, not columns, because a food can have more than one (a cup now;
+one clove and one bulb later, told apart by `item`), each with its own source.
 
 Idempotent: a table that already exists is skipped (fresh DBs get both from the 0001
 metadata baseline). The downgrade first clears the products matched to an own food,
@@ -55,13 +55,15 @@ def upgrade() -> None:
             sa.Column("food_key", sa.String(40), sa.ForeignKey("own_foods.food_key"),
                       nullable=False),
             sa.Column("kind", sa.String(16), nullable=False),
+            sa.Column("item", sa.String(40), nullable=False, server_default=""),
             sa.Column("amount", sa.String(16), nullable=False),
             sa.Column("unit", sa.String(16), nullable=False),
             sa.Column("weight", sa.Numeric(10, 3), nullable=False),
             sa.Column("weight_unit", sa.String(16), nullable=False),
             sa.Column("source", sa.String(16), nullable=False),
             sa.Column("source_ref", sa.String(128), nullable=False, server_default=""),
-            sa.UniqueConstraint("food_key", "kind", name="uq_own_food_measures_kind"),
+            sa.UniqueConstraint("food_key", "kind", "item",
+                                name="uq_own_food_measures_kind_item"),
         )
 
 

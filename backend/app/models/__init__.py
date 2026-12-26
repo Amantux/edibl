@@ -346,13 +346,14 @@ class OwnFood(TimestampMixin, db.Model):
 class OwnFoodMeasure(IDMixin, db.Model):
     """What an amount of an own food weighs, exactly as the person entered it.
 
-    One row per kind ("volume" today) so that another kind can be added with its own
-    source. `amount` is text because a third of a cup has no exact decimal."""
+    One row per kind ("volume" today) and `item`, so that a clove and a bulb can each
+    have a weight later. What a pack weighs is the product's business. `amount` is text because a third of a cup has no exact decimal."""
     __tablename__ = "own_food_measures"
-    __table_args__ = (UniqueConstraint("food_key", "kind",
-                                       name="uq_own_food_measures_kind"),)
+    __table_args__ = (UniqueConstraint("food_key", "kind", "item",
+                                       name="uq_own_food_measures_kind_item"),)
     food_key: Mapped[str] = mapped_column(String(40), ForeignKey("own_foods.food_key"))
     kind: Mapped[str] = mapped_column(String(16))
+    item: Mapped[str] = mapped_column(String(40), default="", server_default="")
     amount: Mapped[str] = mapped_column(String(16))
     unit: Mapped[str] = mapped_column(String(16))
     weight: Mapped[Decimal] = mapped_column(Numeric(10, 3))

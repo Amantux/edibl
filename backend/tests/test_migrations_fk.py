@@ -12,6 +12,8 @@ import sqlite3
 import subprocess
 import sys
 
+import pytest
+
 
 # ---- shared harness ----
 
@@ -195,6 +197,17 @@ def test_0016_adds_and_removes_the_dismissal_and_keeps_the_products(tmp_path):
 
 # ---- 0017: two tables, and the matches that point into them ---- #
 
+def _assert_one_measure_per_item(c, food):
+    """A clove and a bulb are two measures of one food; two cloves are not."""
+    def add(i, item):
+        _insert(c, "own_food_measures", {"id": i, "food_key": food, "kind": "item",
+                                         "item": item, "weight": 5})
+    add("clove", "clove")
+    add("bulb", "bulb")
+    with pytest.raises(sqlite3.IntegrityError):
+        add("again", "clove")
+
+
 def test_0017_downgrade_clears_own_matches_and_keeps_the_rest(tmp_path):
     db = _seed_head(tmp_path)
     c = sqlite3.connect(db)
@@ -202,6 +215,7 @@ def test_0017_downgrade_clears_own_matches_and_keeps_the_rest(tmp_path):
     _insert(c, "own_foods", {"food_key": "own:1", "name": "X", "name_key": "x",
                              "group_id": gid})
     _insert(c, "own_food_measures", {"id": "m", "food_key": "own:1", "weight": 250})
+    _assert_one_measure_per_item(c, "own:1")
     c.execute("UPDATE products SET food_key='own:1'")
     _insert(c, "products", {"id": "honey", "name": "Honey", "group_id": gid,
                             "food_key": "usda:169640"})
@@ -223,4 +237,5 @@ def test_0017_downgrade_clears_own_matches_and_keeps_the_rest(tmp_path):
     assert r.returncode == 0, r.stderr[-800:]
     c = sqlite3.connect(db)
     assert c.execute("SELECT count(*) FROM own_foods").fetchone() == (0,)
+    _assert_one_measure_per_item(c, "own:2")
     c.close()

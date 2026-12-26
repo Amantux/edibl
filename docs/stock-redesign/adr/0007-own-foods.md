@@ -19,8 +19,9 @@ is shared, read-only reference data, so a household's own foods have to live in 
 
 ## Decision
 - **`own_foods`** holds the name and description; **`own_food_measures`** holds one row per
-  kind of measure, with its source. Only `volume` exists today. Rows cost about the same as
-  columns and leave room for another kind (an item, a pack) without changing this one.
+  kind of measure and `item`, with its source. Only `volume` exists today, with no item. Rows
+  leave room for a clove and a bulb, or a small and a large egg, without changing this one.
+  What a pack weighs belongs to the product, because jars of one food differ in size.
 - **A key is worth nothing outside its household.** Every lookup takes the group, and
   `Product.own_food` joins on it too, so a key that got into another household's row by any
   route has no name and no weight there.

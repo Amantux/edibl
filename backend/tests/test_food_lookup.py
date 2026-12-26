@@ -661,7 +661,8 @@ def test_only_the_three_public_fields_leave(app, auth_client, wire, use, gid):
         "messages": [{"role": "user", "content": json.dumps(food)}],
         "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 2}]}
     assert json.loads(wire.sent_to("/responses")[0][2]) == {
-        "model": model("/responses"), "instructions": food_web_search._SYSTEM,
+        "model": model("/responses"), "reasoning": {"effort": "low"},
+        "instructions": food_web_search._SYSTEM,
         "input": json.dumps(food),
         "tools": [{"type": "web_search", "search_context_size": "low"}],
         "tool_choice": "required", "max_tool_calls": 2,

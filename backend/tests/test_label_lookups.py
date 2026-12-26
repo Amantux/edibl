@@ -111,7 +111,7 @@ def test_the_product_is_locked_while_a_label_is_added(app):
     ("0000000123457", True), ("20123451", True), ("02345673", False), ("02212345678901", True),
     ("4000000000011", False), ("5000157024671", False), ("012345678905", False),
     ("312345678901", False), ("0712345678901", False), ("30123457", False),
-    ("04252614", False), ("", False), ("12345", False), ("2123456789", False), ("ABC", False), ("X0012345", False)])
+    ("04252614", False), ("", False), ("12345", False), ("2123456789", False), ("ABC", False), (" 2001234567893", True), ("2 001234 567893", True), ("5 000157 024671", False), ("X0012345", False)])
 def test_numbers_a_shop_gives_out(code, shop):
     assert barcode_lookup.in_shop(code) is shop
 
@@ -135,14 +135,23 @@ def test_no_short_american_number_counts_as_a_shops():
     assert all(long.startswith("000000") for _, long in codes if barcode_lookup.in_shop(long))
 
 
-def test_a_shops_own_number_is_never_looked_up(auth_client, app, asks_out):
+@pytest.mark.parametrize("number", [HAM, f" {HAM}", "2 001234 567893"])
+def test_a_shops_own_number_is_never_looked_up(auth_client, app, asks_out, number):
     from app.services import food_lookup
-    seen = auth_client.get(f"{API}/products/barcode/{HAM}").get_json()
+    seen = auth_client.get(f"{API}/products/barcode/{number}").get_json()
     assert seen["found"] is False and "suggestion" not in seen
     pid = add(auth_client, "Ham", HAM)
+    with app.app_context():                                    # however it was stored
+        db.session.get(Product, pid).barcode = number
+        db.session.commit()
     run_job(app, pid)
     with app.app_context():
-        food_lookup._packet(food_lookup._Proposal("Ham"), {"barcode": HAM}, None)
+        fields = {"name": "Ham", "brand": "Shop", "barcode": number}
+        status, _ = food_lookup._packet(food_lookup._Proposal("Ham"), fields, None)
+        # Nor sent to a paid search. Open Food Facts was not asked, so it did not say no.
+        assert food_lookup._public(fields) == {"name": "Ham", "brand": "Shop", "barcode": ""}
+        assert food_lookup._public({**fields, "barcode": CODE})["barcode"] == CODE
+    assert status["reason"] == "shop_barcode" and "Open Food Facts" not in status["message"]
     assert asks_out == []
     out = product(auth_client, pid)
     assert out["allergens"] is None and out["nutrition"] is None

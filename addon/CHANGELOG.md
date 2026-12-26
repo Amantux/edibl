@@ -8,8 +8,9 @@ CI** on every release push, so Home Assistant always sees an update.
 **Allergy fix: a product could wrongly say that its label declares no allergens.** Barcodes
 that a shop prints itself, as on ham from the counter, are no longer looked up, because the
 answer was about another shop's item. A product that got its allergens that way now says that
-it has not been screened, so please read its label. A label that is saved while Edibl looks
-up the same product is also kept now.
+it has not been screened, so please read its label. Nutrition and serving size that came from
+another shop's item stay for now, even if you change the barcode. A label that is saved while
+Edibl looks up the same product is also kept now.
 
 **Give the weight of one item or one pack.** Tell Edibl what one clove or one tin weighs,
 and it can use that when a recipe asks for grams and you count pieces, or the other way round.

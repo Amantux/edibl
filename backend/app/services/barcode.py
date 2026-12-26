@@ -24,6 +24,7 @@ def in_shop(code: str) -> bool:
 
     GS1-8 prefix 0 is one too, but is not counted here: a U.P.C.-E, which is an ordinary
     number, also has eight digits and starts with 0, and often both check digits fit."""
+    code = "".join(code.split())        # as printed: "2 001234 567893"
     if not (code.isascii() and code.isdigit()):
         return False
     if len(code) == 8:

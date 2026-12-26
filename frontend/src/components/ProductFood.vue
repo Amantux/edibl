@@ -61,7 +61,8 @@ function choose(food) {
 }
 const dismiss = () => save((u) => api.post(`${u}/dismiss`, { expected: identity.value.state }),
   `${props.product.name}: nothing fits. Edibl won’t ask again.`)
-const clear = () => save((u) => api.del(u), `Cleared the food for ${props.product.name}.`)
+const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON.stringify(identity.value.state))}`),
+  `Cleared the food for ${props.product.name}.`)
 </script>
 
 <template>

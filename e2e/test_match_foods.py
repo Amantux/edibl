@@ -102,6 +102,25 @@ def test_a_products_food_can_be_changed_and_cleared_in_stock(app_url, phone, onl
     assert _status(app_url, pid)[0] == "none"
 
 
+def test_clear_in_stock_keeps_a_newer_answer(app_url, phone, only):
+    """The sheet was opened before somebody else changed the food."""
+    pid = _add(app_url, "E2E Two Phones", family="Butter")
+    identity = f"/products/{pid}/food-identity"
+    _api(app_url, "PUT", identity, {"foodKey": "usda:169640"})
+    phone.goto(f"{app_url}/#/stock")
+    phone.get_by_placeholder("Search stock", exact=False).fill("E2E Two Phones")
+    phone.locator("tr.grp").first.click()
+    phone.locator("tr.lot", has_text="E2E Two Phones").get_by_role("button", name="⋯").click()
+    sheet = phone.get_by_role("dialog", name="Item actions")
+    sheet.get_by_text("Honey").wait_for()
+    _api(app_url, "PUT", identity, {"foodKey": "usda:168384"})
+
+    sheet.get_by_role("button", name="Clear").click()
+    phone.get_by_text("already answered on another device", exact=False).wait_for()
+    sheet.get_by_text("Honey").wait_for(state="detached")
+    assert _status(app_url, pid)[0] == "current"
+
+
 def test_no_list_of_foods_is_not_shown_as_finished(app_url, phone):
     phone.route("**/products/food-queue*", lambda r: r.fulfill(
         json={"available": False, "total": 0, "items": []}))

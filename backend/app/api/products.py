@@ -1,3 +1,5 @@
+import json
+
 from flask import Blueprint, request, jsonify, abort
 
 from ..extensions import db, limiter
@@ -280,9 +282,19 @@ def food_identity(product_id):
 
 
 def _expected():
-    """The state the person was looking at, if the client sent one (optional)."""
-    data = request.get_json(silent=True)
-    expected = data.get("expected") if isinstance(data, dict) else None
+    """The state the person was looking at, if the client sent one (optional).
+
+    DELETE sends it in the query string, as JSON: a proxy may drop a DELETE's body,
+    and the check would then be skipped without anyone knowing.
+    """
+    if request.method == "DELETE":
+        try:
+            expected = json.loads(request.args.get("expected", "null"))
+        except ValueError:
+            abort(400)
+    else:
+        data = request.get_json(silent=True)
+        expected = data.get("expected") if isinstance(data, dict) else None
     if expected is not None and not food_identity_writes.valid_state(expected):
         abort(400)
     return expected
@@ -357,10 +369,14 @@ def set_food_identity(product_id):
 def clear_food_identity(product_id):
     """Clear the stored identity — conversions go back to refusing across dimensions.
 
-    Always available, and it cannot fail: the recovery path for a wrong identity
-    must not itself depend on the dataset that made it wrong.
+    Works with no dataset loaded: the recovery path for a wrong identity must not
+    itself depend on the dataset that made it wrong. Refused (409) only when
+    `?expected=` says the person was looking at an answer that has since changed.
     """
-    token = food_identity_writes.clear(_get(product_id))
+    p = _get(product_id)
+    token = food_identity_writes.clear(p, _expected())
+    if token is None:
+        return _answered_already(p)
     return jsonify({"status": "none", "foodKey": "", "datasetVersion": "",
                     "food": None, "undo": token})
 

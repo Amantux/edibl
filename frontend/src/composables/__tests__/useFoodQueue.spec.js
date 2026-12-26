@@ -189,6 +189,17 @@ describe('two phones, one list', () => {
     expect(api.post).not.toHaveBeenCalled()
   })
 
+  it('never says fewer are left than it is showing', async () => {
+    const q = await open()
+    await act(q, 'skip')
+    waiting = waiting.slice(1)       // the skipped one was answered elsewhere
+    while (q.state.value === 'card') {
+      expect(q.left.value).toBeGreaterThan(0)
+      await act(q, 'choose', BUTTER)
+    }
+    expect(q.left.value).toBe(0)
+  })
+
   it('does not call it finished because the skipped ones were answered elsewhere', async () => {
     waiting = Array.from({ length: 10 }, (_, i) => String(i + 1))
     const q = await open()

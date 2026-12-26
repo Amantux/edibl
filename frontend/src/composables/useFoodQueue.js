@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, shallowRef } from 'vue'
 import { api } from '../api'
 import { dataChanged } from '../live'
 
@@ -40,9 +40,12 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
   const answered = ref(0)
   const skipped = reactive(new Set())
   const total = ref(0)               // still waiting on the server, skipped included
-  const left = computed(() => Math.max(0, total.value - skipped.size))
+  const buffer = shallowRef([])      // fetched, not shown yet
+  // Never fewer than we are holding: `skipped` can include products somebody else
+  // has answered since, and "0 left" above a card is nonsense.
+  const left = computed(() => Math.max(total.value - skipped.size,
+    buffer.value.length + (current.value ? 1 : 0)))
 
-  let buffer = []
   // How many waiting products we have already been given. Answering one removes it
   // from the server's list, so this moves back by one and the next page still
   // starts at the first product we have not seen.
@@ -64,8 +67,8 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
         total.value = r.total
         cursor += r.items.length
         for (const i of r.items) waiting.add(i.product.id)
-        buffer = r.items.filter((i) => !skipped.has(i.product.id))
-        if (buffer.length) return true
+        buffer.value = r.items.filter((i) => !skipped.has(i.product.id))
+        if (buffer.value.length) return true
         if (!r.items.length || cursor >= r.total) break
       }
       if (last) for (const id of [...skipped]) if (!waiting.has(id)) skipped.delete(id)
@@ -83,7 +86,7 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
 
   async function next() {
     current.value = null
-    if (!buffer.length) {
+    if (!buffer.value.length) {
       state.value = 'loading'
       try {
         if (!await fill()) { state.value = 'unavailable'; return }
@@ -92,8 +95,11 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
         return
       }
     }
-    if (buffer.length) show(buffer.shift())
-    else state.value = 'done'
+    if (buffer.value.length) {
+      const [first, ...rest] = buffer.value
+      buffer.value = rest
+      show(first)
+    } else state.value = 'done'
   }
 
   function leftTheQueue() { total.value--; cursor-- }
@@ -190,14 +196,14 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
       dataChanged()
     }
     last.value = null
-    if (current.value) buffer.unshift(current.value)
+    if (current.value) buffer.value = [current.value, ...buffer.value]
     show(was.item)
   }
 
   function start() {
     if (busy.value) return
     skipped.clear()
-    buffer = []
+    buffer.value = []
     cursor = 0
     last.value = null
     return next()

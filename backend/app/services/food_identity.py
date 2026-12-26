@@ -95,8 +95,8 @@ def choose(p, identity: dict, expected: dict | None = None) -> dict | None:
                   False, expected)
 
 
-def clear(p) -> dict:
-    return _write(p, "", "", False, None)
+def clear(p, expected: dict | None = None) -> dict | None:
+    return _write(p, "", "", False, expected)
 
 
 def dismiss(p, expected: dict | None = None) -> dict | None:

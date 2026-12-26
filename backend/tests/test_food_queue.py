@@ -3,6 +3,7 @@
 The two rules worth breaking a build over: one household never sees or changes
 another's products, and nothing is ever saved that a person did not choose.
 """
+import json
 from datetime import timedelta
 
 import pytest
@@ -94,6 +95,16 @@ def test_only_food_in_stock_or_recently_used(auth_client, app, gid, make):
     assert _names(auth_client, limit=10) == ["Used up last week"]
 
 
+def test_the_page_costs_at_most_the_stated_lookups(auth_client, make, monkeypatch):
+    """Every way of naming a product tried, none finding anything: the worst case."""
+    make("Zzone zztwo zzthree 350g", family="Zzfamily")
+    scans = []
+    monkeypatch.setattr(fr, "suggest", lambda t: scans.append(t) or (False, []))
+    _queue(auth_client)
+    assert scans == ["Zzone zztwo zzthree", "zztwo zzthree", "Zzfamily", "zzthree"]
+    assert len(scans) < food_queue.LOOKUPS_PER_PRODUCT      # no concept here
+
+
 def test_the_queue_is_paged_and_bounded(auth_client, make, monkeypatch):
     for i in range(food_queue.PAGE_MAX + 3):
         make(f"Thing {i:02}", brand="Acme", family="Zzfamily")
@@ -136,6 +147,28 @@ def test_the_query_count_does_not_grow_with_the_catalogue(app, gid, make):
 
 
 # ---- what is suggested ----
+
+@pytest.mark.parametrize("name, brand, first", [
+    ("Cathedral City Mature Cheddar 350g", "Cathedral City", "Cheese, cheddar"),
+    ("Large free range eggs", "", "Egg, whole, raw"),
+    ("Tilda Basmati Rice 1kg", "Tilda", "Rice, white"),
+    ("Butter 2 x 250 g", "", "Butter, salted"),
+])
+def test_pack_sizes_and_describing_words_do_not_hide_the_food(
+        auth_client, make, name, brand, first):
+    make(name, brand=brand)
+    item = _queue(auth_client)["items"][0]
+    assert item["suggestions"][0]["name"].startswith(first)
+
+
+def test_part_of_a_name_is_never_one_clear_answer(auth_client, make):
+    """"Honey" alone is clear. "Zzunknown Honey" may not be honey at all."""
+    make("Honey", uses=2)
+    make("Zzunknown Honey", uses=1)
+    whole, part = _queue(auth_client)["items"]
+    assert (whole["strong"], part["strong"]) == (True, False)
+    assert part["suggestions"][0]["name"] == "Honey"
+
 
 @pytest.mark.parametrize("name, brand, expected", [
     ("Lurpak Slightly Salted Butter", "Lurpak", "Slightly Salted Butter"),
@@ -305,6 +338,24 @@ def test_a_refused_undo_says_what_holds_now(auth_client, make):
     assert again.get_json()["current"] == token["restore"]
 
 
+def test_clear_checks_what_the_person_was_looking_at(auth_client, app, make):
+    pid = make("Honey")
+    identity = f"{API}/products/{pid}/food-identity"
+    auth_client.put(identity, json={"foodKey": "usda:169640"})
+    old = json.dumps(_state(auth_client, pid))
+    auth_client.put(identity, json={"foodKey": "usda:168384"})     # another phone
+
+    r = auth_client.delete(identity, query_string={"expected": old})
+    assert r.status_code == 409 and r.get_json()["current"] == _state(auth_client, pid)
+    assert _stored(app, pid)[0] == "usda:168384"
+    assert auth_client.delete(identity, query_string={"expected": "{"}).status_code == 400
+    assert _stored(app, pid)[0] == "usda:168384"
+
+    now = json.dumps(_state(auth_client, pid))
+    assert auth_client.delete(identity, query_string={"expected": now}).status_code == 200
+    assert _stored(app, pid) == ("", "", False)
+
+
 def test_a_nonsense_expected_state_is_refused(auth_client, app, make):
     pid = make("Honey")
     r = auth_client.put(f"{API}/products/{pid}/food-identity",
@@ -332,6 +383,28 @@ def test_punctuation_does_not_hide_the_obvious_food(auth_client, words, wanted):
     items = auth_client.get(f"{API}/foods/search", query_string={"q": words}
                             ).get_json()["items"]
     assert any(f["name"].startswith(wanted) for f in items), [f["name"] for f in items]
+
+
+def test_the_ordinary_food_leads_a_search_not_a_brand_or_a_recipe(auth_client):
+    for words, wanted in [("cheddar", "Cheese, cheddar"), ("milk", "Milk, whole, 3.25%"),
+                          ("whole milk", "Milk, whole, 3.25%")]:
+        items = auth_client.get(f"{API}/foods/search", query_string={"q": words}
+                                ).get_json()["items"]
+        assert items[0]["name"].startswith(wanted), (words, items[0])
+
+
+def test_a_number_matches_whole(auth_client):
+    """"2" is not in "3.25% milkfat"."""
+    items = auth_client.get(f"{API}/foods/search", query_string={"q": "2% milk"}
+                            ).get_json()["items"]
+    names = [f["name"] for f in items]
+    assert not any("3.25%" in n for n in names)
+    assert any(n.startswith("Milk, reduced fat, fluid, 2%") for n in names[:3]), names[:3]
+
+
+def test_a_brand_somebody_asked_for_is_not_pushed_down(auth_client):
+    items = auth_client.get(f"{API}/foods/search?q=lean pockets").get_json()["items"]
+    assert items[0]["name"].lower().startswith("lean pockets")
 
 
 def test_a_search_for_only_punctuation_finds_nothing(auth_client):

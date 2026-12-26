@@ -203,6 +203,7 @@ def product_out(p):
     from ..services.tracking import effective_tracking_mode
     # Local, like the import above: services import models, so a module-level
     # import here closes a cycle.
+    from ..services import item_weights
     from ..services.allergens import block_out as allergens_block_out
     return {
         "id": p.id, "name": p.name, "brand": p.brand, "category": p.category,
@@ -237,6 +238,8 @@ def product_out(p):
         # real cost for a string most callers ignore. `GET /products/<id>/
         # food-identity` resolves it and reports whether it is still current.
         "foodIdentity": _food_identity_out(p),
+        "packWeight": item_weights.pack_out(p),
+        "unitWeights": item_weights.unit_weights_out(p),
         "createdAt": iso(p.created_at),
     }
 
@@ -260,6 +263,7 @@ def reservation_out(r):
 
 
 def stock_out(s):
+    from ..services import item_weights      # local: services import models
     return {
         "id": s.id,
         "product": {"id": s.product.id, "name": s.product.name,
@@ -272,7 +276,10 @@ def stock_out(s):
                     # ingredient names?" by key instead of by name, and it
                     # reads stock, not the product catalogue. As stored — no
                     # dataset is opened to serialise a stock list.
-                    "foodIdentity": _food_identity_out(s.product)}
+                    "foodIdentity": _food_identity_out(s.product),
+                    # What one clove or tin weighs, so a recipe app can compare "2
+                    # cloves" or "240 g" with a counted lot. Empty when nobody said.
+                    "unitWeights": item_weights.unit_weights_out(s.product)}
         if s.product else None,
         # Convenience grouping key: the product's family, else its name.
         "groupKey": (s.product.family or s.product.name) if s.product else "",

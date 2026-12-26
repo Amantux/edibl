@@ -745,6 +745,28 @@ def convert_amount_for_key(value: float, from_unit: str, to_unit: str,
     return _convert_with_record(value, from_unit, to_unit, _food_record(key))
 
 
+def usual_item_weight(key: str, unit: str) -> dict | None:
+    """{weight, weightUnit, size} the dataset gives for one `unit` of a food, or None.
+
+    The one place an estimate leaves this module: it is only ever offered to a person,
+    who may accept it as one (services.item_weights). Nothing converts with it."""
+    record = _food_record(key)
+    if record is None:
+        return None
+    try:
+        from foodcore.convert import convert as fc_convert
+
+        outcome = fc_convert(1.0, unit, "g", food=record, dataset=_dataset())
+    except Exception as exc:  # noqa: BLE001 - never break a page over a suggestion
+        _LOGGER.debug("no item weight (%s)", type(exc).__name__)
+        return None
+    if not outcome.resolved or not outcome.value:
+        return None
+    medium = "?size=medium" in getattr(outcome.provenance, "source_id", "")
+    return {"weight": round(float(outcome.value), 1), "weightUnit": "g",
+            "size": "medium" if medium else ""}
+
+
 def convert_amount(value: float, from_unit: str, to_unit: str,
                    food: str) -> float | None:
     """``value`` in ``from_unit`` as ``to_unit`` for one specific ``food``, or None.

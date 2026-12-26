@@ -5,7 +5,8 @@
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import { api } from '../api'
 import { explain } from '../composables/useFoodQueue'
-import { asWeight, slip, summary, volumeName, warning } from '../utils/measure'
+import { asWeight, foodChanges, itemChanges, rowProblem, rowsFrom, slip, summary, volumeName, warning } from '../utils/measure'
+import ItemWeights from './ItemWeights.vue'
 
 const props = defineProps({
   initial: { type: Object, default: () => ({}) },    // { name, description, measures }
@@ -27,6 +28,7 @@ const weightUnit = ref(measure?.weightUnit || 'g')
 const similarTo = ref(measure?.similarTo || '')      // '' once the weight is their own
 // Can be true without `similarTo`: the food it was copied from may be off the list.
 const estimate = ref(measure?.source === 'similar')
+const items = ref(rowsFrom(start.items))
 let typed = ''                    // their own weight, to go back to
 // The weight is optional and takes most of a phone screen, so it opens on request.
 const weighing = ref(false)
@@ -86,15 +88,19 @@ async function submit(anyway = false) {
     problem.value = 'The weight has to be a number above zero, or left blank.'
     return
   }
+  problem.value = rowProblem(items.value)
+  if (problem.value) return
   busy.value = true
   try {
-    await props.save({
+    const body = {
       name: name.value, description: description.value, anyway,
+      items: itemChanges(props.food?.items, items.value),
       measures: weight.value.trim() ? [{
         kind: 'volume', amount: amount.value, unit: unit.value, weight: String(asWeight(weight.value)),
         weightUnit: weightUnit.value, similarTo: similarTo.value || undefined,
         source: estimate.value ? 'similar' : 'person' }] : [],
-    })
+    }
+    await props.save(props.food ? foodChanges(props.food, body) : body)
   } catch (e) {
     if (e.data?.existing) offer.value = { food: e.data.existing, text: e.message, doubt: e.data.mayNotFit }
     else if (e.data?.similar) offer.value = { food: e.data.similar, text: e.message, anyway: true }
@@ -153,8 +159,8 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
 
     <div v-if="choices && !weighing" class="own-closed">
       <p v-if="inWords" class="own-words"><strong>{{ inWords }}</strong></p>
-      <button type="button" class="secondary" :aria-expanded="false" @click="weighing = true">{{ inWords ? 'Change the weight' : 'Add a weight (optional)' }}</button>
-      <p v-if="!inWords" class="own-help">Lets Edibl turn cups and spoons into grams.</p>
+      <button type="button" class="secondary" :aria-expanded="false" @click="weighing = true">{{ inWords ? 'Change the weight' : 'Weigh a cup or spoonful' }}</button>
+      <p v-if="!inWords" class="own-help">Optional. Lets Edibl turn cups and spoons into grams.</p>
     </div>
     <fieldset v-else-if="choices" class="own-measure">
       <legend>How much does a cup or spoonful weigh? (optional)</legend>
@@ -187,6 +193,11 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
       <button v-if="meant" type="button" class="secondary own-meant" @click="useMeant">Use {{ meant.text }}</button>
       <p v-if="food && measure" class="own-help">A new weight is used from now on. Stock and history stay as they are.</p>
     </fieldset>
+
+    <div v-if="choices" class="own-items">
+      <ItemWeights v-model="items" :choices="choices" />
+      <p v-if="!items.length" class="own-help">Optional. For recipes that count, like “2 cloves” or “1 slice”.</p>
+    </div>
 
     <div ref="trouble">
       <p v-if="problem" class="own-problem" role="alert">{{ problem }}</p>
@@ -228,6 +239,8 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
 .own-words { margin: 12px 0 16px; font-size: .9rem; color: var(--muted); }
 .own-closed { margin-bottom: 16px; }
 .own-closed button { min-height: 44px; margin-bottom: 12px; }
+.own-items { margin-bottom: 16px; }
+.own-items .own-help { margin: 8px 0 0; }
 .own-meant { min-height: 44px; margin: -4px 0 16px; }
 .own-what { margin: 0 0 16px; overflow-wrap: anywhere; }
 .own-words strong { color: var(--text); font-weight: 600; }

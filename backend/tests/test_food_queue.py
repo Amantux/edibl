@@ -1,0 +1,417 @@
+"""The "Match foods" queue: who is asked about, what is suggested, what is kept.
+
+The two rules worth breaking a build over: one household never sees or changes
+another's products, and nothing is ever saved that a person did not choose.
+"""
+from datetime import timedelta
+
+import pytest
+
+from app.extensions import db
+from app.models import ConsumptionEvent, Product, StockLot, utcnow
+from app.services import food_queue, food_reference as fr
+
+API = "/api/v1"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_dataset():
+    fr.reset_cache()
+    yield
+    fr.reset_cache()
+
+
+@pytest.fixture()
+def make(app, gid):
+    """A product straight in the database: name, uses, stock, and any column."""
+    def _make(name, uses=0, lots=1, used_days_ago=1, outcome="eaten", group=None, **cols):
+        with app.app_context():
+            p = Product(name=name, group_id=group or gid, **cols)
+            db.session.add(p)
+            db.session.flush()
+            for _ in range(lots):
+                db.session.add(StockLot(product_id=p.id, group_id=p.group_id))
+            for _ in range(uses):
+                db.session.add(ConsumptionEvent(
+                    product_id=p.id, group_id=p.group_id, outcome=outcome,
+                    at=utcnow() - timedelta(days=used_days_ago)))
+            db.session.commit()
+            return p.id
+    return _make
+
+
+def _queue(client, **params):
+    r = client.get(f"{API}/products/food-queue", query_string=params)
+    assert r.status_code == 200
+    return r.get_json()
+
+
+def _names(client, **params):
+    return [i["product"]["name"] for i in _queue(client, **params)["items"]]
+
+
+def _stored(app, pid):
+    with app.app_context():
+        p = db.session.get(Product, pid)
+        return p.food_key, p.food_key_dataset_version, p.food_match_dismissed_at is not None
+
+
+def _no_dataset(monkeypatch):
+    monkeypatch.setattr(fr, "_dataset", lambda: None)
+
+
+# ---- who is asked about ----
+
+def test_most_used_first_then_foods_that_need_a_second_look(auth_client, make):
+    version = fr.dataset_version("usda")
+    make("Stale", uses=9, food_key="usda:169640", food_key_dataset_version="SR 1999")
+    make("Gone", uses=8, food_key="usda:0", food_key_dataset_version=version)
+    make("Matched", uses=7, food_key="usda:169640", food_key_dataset_version=version)
+    make("Rarely", uses=1)
+    make("Often", uses=5)
+    make("Only in stock")
+
+    body = _queue(auth_client, limit=10)
+
+    assert [(i["product"]["name"], i["status"]) for i in body["items"]] == [
+        ("Often", "none"), ("Rarely", "none"), ("Only in stock", "none"),
+        ("Stale", "stale"), ("Gone", "unknown")]
+    assert body["total"] == 5
+    assert body["items"][3]["current"] == {"foodKey": "usda:169640", "name": "Honey"}
+    assert body["items"][4]["current"] is None
+
+
+def test_only_food_in_stock_or_recently_used(auth_client, app, gid, make):
+    make("Used up last week", uses=1, lots=0, used_days_ago=7)
+    make("Used up last year", uses=1, lots=0, used_days_ago=365)
+    make("Only ever thrown away", uses=3, lots=0, outcome="spoiled")
+    make("Never had any", lots=0)
+    make("Kitchen roll", uses=9, item_type="consumable")
+    concept = auth_client.post(f"{API}/concepts", json={
+        "canonicalName": "Cleaning", "itemType": "consumable"}).get_json()
+    make("Bleach", concept_id=concept["id"])
+
+    assert _names(auth_client, limit=10) == ["Used up last week"]
+
+
+def test_the_queue_is_paged_and_bounded(auth_client, make, monkeypatch):
+    for i in range(food_queue.PAGE_MAX + 3):
+        make(f"Thing {i:02}", brand="Acme", family="Zzfamily")
+    scans = []
+    real = fr.suggest
+    monkeypatch.setattr(fr, "suggest", lambda t: scans.append(t) or real(t))
+
+    everything = _names(auth_client, limit=9999)
+    assert len(everything) == food_queue.PAGE_MAX
+    assert len(scans) <= food_queue.PAGE_MAX * food_queue.LOOKUPS_PER_PRODUCT
+
+    assert _names(auth_client, limit=3, offset=2) == everything[2:5]
+    assert _names(auth_client, limit=3, offset=9999) == []
+    assert _queue(auth_client, limit="x", offset=-4)["total"] == food_queue.PAGE_MAX + 3
+
+
+def test_counting_scans_no_names(auth_client, make, monkeypatch):
+    make("Butter")
+    monkeypatch.setattr(fr, "suggest", lambda t: pytest.fail("scanned for a count"))
+    assert _queue(auth_client, limit=0) == {"available": True, "total": 1, "items": []}
+
+
+def test_the_query_count_does_not_grow_with_the_catalogue(app, gid, make):
+    from sqlalchemy import event
+
+    def count():
+        with app.app_context():
+            seen = []
+            hook = lambda *a: seen.append(a[2])  # noqa: E731
+            event.listen(db.engine, "before_cursor_execute", hook)
+            food_queue.queue(gid, 10, 0)
+            event.remove(db.engine, "before_cursor_execute", hook)
+            return len(seen)
+
+    make("One", uses=1)
+    before = count()
+    for i in range(12):
+        make(f"More {i}", uses=2, family="Milk")
+    assert count() == before == 1
+
+
+# ---- what is suggested ----
+
+@pytest.mark.parametrize("name, brand, expected", [
+    ("Lurpak Slightly Salted Butter", "Lurpak", "Slightly Salted Butter"),
+    ("LURPAK butter", "lurpak", "butter"),
+    ("Lurpak", "Lurpak", ""),
+    ("Hamburger buns", "Ham", "Hamburger buns"),           # whole words only
+    ("Hellmann\u2019s Mayonnaise", "Hellmann's", "Mayonnaise"),
+    ("Arla Lurpak Butter", "Lurpak, Arla", "Butter"),      # Open Food Facts lists
+    ("C++ Honey", "C++", "Honey"),                         # not a regex
+    ("Honey", "", "Honey"),
+    ("Honey", None, "Honey"),
+])
+def test_only_the_products_own_brand_is_removed(name, brand, expected):
+    assert food_queue.without_brand(name, brand) == expected
+
+
+def test_a_brand_only_name_falls_back_to_its_family(auth_client, make):
+    make("Lurpak", brand="Lurpak", family="Butter")
+    item = _queue(auth_client)["items"][0]
+    assert "Butter, salted" in [f["name"] for f in item["suggestions"]]
+    assert len(item["suggestions"]) <= 5
+
+
+def test_one_clear_answer_is_labelled_and_still_not_saved(auth_client, app, make):
+    pid = make("Honey")
+    item = _queue(auth_client)["items"][0]
+    assert item["strong"] is True
+    assert item["suggestions"][0]["name"] == "Honey"
+    assert _stored(app, pid) == ("", "", False)     # reading decides nothing
+
+
+def test_an_unknown_food_has_no_suggestions_but_is_still_asked_about(auth_client, make):
+    make("Gochujang")
+    item = _queue(auth_client)["items"][0]
+    assert item["suggestions"] == [] and item["strong"] is False
+
+
+# ---- answering ----
+
+def test_none_of_these_is_remembered_until_a_food_is_chosen_or_cleared(
+        auth_client, app, make):
+    pid = make("Gochujang")
+    identity = f"{API}/products/{pid}/food-identity"
+
+    assert auth_client.post(f"{identity}/dismiss").status_code == 200
+    assert _names(auth_client) == []
+    assert auth_client.get(identity).get_json()["dismissed"] is True
+
+    auth_client.put(identity, json={"foodKey": "usda:169640"})
+    assert _stored(app, pid)[2] is False
+
+    auth_client.post(f"{identity}/dismiss")
+    assert _stored(app, pid) == ("", "", True)      # an answer about the old food too
+    auth_client.delete(identity)
+    assert _names(auth_client) == ["Gochujang"]
+
+
+@pytest.mark.parametrize("act", ["choose", "dismiss", "clear"])
+def test_undo_puts_back_exactly_what_was_there(auth_client, app, make, act):
+    """A stale food must come back stale. Restoring it with today's version would
+    quietly confirm a food nobody confirmed."""
+    pid = make("Honey", food_key="usda:169640", food_key_dataset_version="SR 1999")
+    identity = f"{API}/products/{pid}/food-identity"
+    before = _stored(app, pid)
+    r = {"choose": lambda: auth_client.put(identity, json={"foodKey": "usda:169640"}),
+         "dismiss": lambda: auth_client.post(f"{identity}/dismiss"),
+         "clear": lambda: auth_client.delete(identity)}[act]()
+    assert _stored(app, pid) != before
+
+    assert auth_client.post(f"{identity}/undo", json=r.get_json()["undo"]).status_code == 200
+    assert _stored(app, pid) == before
+
+
+def test_undo_never_discards_a_newer_choice(auth_client, app, make):
+    pid = make("Honey")
+    identity = f"{API}/products/{pid}/food-identity"
+    token = auth_client.post(f"{identity}/dismiss").get_json()["undo"]
+    auth_client.put(identity, json={"foodKey": "usda:169640"})
+    newer = _stored(app, pid)
+
+    assert auth_client.post(f"{identity}/undo", json=token).status_code == 409
+    assert _stored(app, pid) == newer
+
+
+@pytest.mark.parametrize("body", [
+    None, [], {}, "x", {"restore": {}, "replacing": {}},
+    {"restore": {"foodKey": "usda:169640", "datasetVersion": "",
+                 "dismissedAt": "2026-01-01T00:00:00"},
+     "replacing": {"foodKey": "", "datasetVersion": "", "dismissedAt": None}},
+    {"restore": {"foodKey": "", "datasetVersion": "", "dismissedAt": "yesterday"},
+     "replacing": {"foodKey": "", "datasetVersion": "", "dismissedAt": None}},
+    {"restore": {"foodKey": "x" * 129, "datasetVersion": "", "dismissedAt": None},
+     "replacing": {"foodKey": "", "datasetVersion": "", "dismissedAt": None}},
+    {"restore": {"foodKey": 1, "datasetVersion": "", "dismissedAt": None},
+     "replacing": {"foodKey": "", "datasetVersion": "", "dismissedAt": None}},
+])
+def test_a_made_up_undo_changes_nothing(auth_client, app, make, body):
+    pid = make("Honey")
+    r = auth_client.post(f"{API}/products/{pid}/food-identity/undo", json=body)
+    assert r.status_code == 400
+    assert _stored(app, pid) == ("", "", False)
+
+
+def _state(client, pid):
+    return client.get(f"{API}/products/{pid}/food-identity").get_json()["state"]
+
+
+@pytest.mark.parametrize("late", ["dismiss", "same food", "other food"])
+def test_an_old_card_cannot_replace_an_answer_its_reader_never_saw(
+        auth_client, app, make, late):
+    """Two phones open the same product. Whoever answers second is told, and the
+    first answer stays, so the first person's Undo is about their own answer."""
+    pid = make("Honey")
+    identity = f"{API}/products/{pid}/food-identity"
+    seen = _queue(auth_client)["items"][0]["state"]
+    assert seen == _state(auth_client, pid)
+    auth_client.put(identity, json={"foodKey": "usda:169640", "expected": seen})
+    first = _stored(app, pid)
+
+    r = (auth_client.post(f"{identity}/dismiss", json={"expected": seen})
+         if late == "dismiss" else auth_client.put(identity, json={
+             "expected": seen,
+             "foodKey": "usda:169640" if late == "same food" else "usda:168384"}))
+
+    assert r.status_code == 409
+    assert r.get_json()["current"] == _state(auth_client, pid)
+    assert _stored(app, pid) == first
+
+
+def test_undo_tells_two_dismissals_apart(auth_client, app, make):
+    """Dismissed, chosen, dismissed again: the first Undo is not about the second."""
+    pid = make("Gochujang")
+    identity = f"{API}/products/{pid}/food-identity"
+    token = auth_client.post(f"{identity}/dismiss").get_json()["undo"]
+    auth_client.delete(identity)
+    auth_client.post(f"{identity}/dismiss")
+    assert auth_client.post(f"{identity}/undo", json=token).status_code == 409
+    assert _stored(app, pid)[2] is True
+
+
+def test_a_nonsense_expected_state_is_refused(auth_client, app, make):
+    pid = make("Honey")
+    r = auth_client.put(f"{API}/products/{pid}/food-identity",
+                        json={"foodKey": "usda:169640", "expected": {"foodKey": 1}})
+    assert r.status_code == 400
+    assert _stored(app, pid) == ("", "", False)
+
+
+# ---- search ----
+
+@pytest.mark.parametrize("words", ["milk", "whole milk", "milk whole"])
+def test_ordinary_whole_milk_can_be_found(auth_client, words):
+    """foodcore's resolver returns ten candidates at most and this is not one."""
+    items = auth_client.get(f"{API}/foods/search", query_string={"q": words}
+                            ).get_json()["items"]
+    assert any(f["name"].startswith("Milk, whole, 3.25% milkfat") for f in items)
+
+
+def test_the_food_itself_comes_before_names_that_mention_it(auth_client):
+    names = [f["name"] for f in auth_client.get(f"{API}/foods/search?q=eggs"
+                                                ).get_json()["items"]]
+    assert names[0].startswith("Egg, ")
+    assert not any(n.startswith(("Eggnog", "Eggplant")) for n in names[:10])
+
+
+def test_search_finds_words_in_any_order_and_half_typed_ones(auth_client):
+    def names(q):
+        return [f["name"] for f in auth_client.get(
+            f"{API}/foods/search", query_string={"q": q}).get_json()["items"]]
+
+    assert names("salted butter")[0] == "Butter, salted"
+    assert "Butter, salted" in names("butt")
+    assert names("gochujang") == []
+
+
+def test_search_is_bounded(auth_client, monkeypatch):
+    def items(q, **kw):
+        return auth_client.get(f"{API}/foods/search",
+                               query_string={"q": q, **kw}).get_json()["items"]
+
+    assert len(items("chicken", limit=9999)) == fr.SEARCH_MAX
+    assert auth_client.get(f"{API}/foods/search?q=chicken").get_json()["more"] is True
+    assert auth_client.get(f"{API}/foods/search?q=gochujang").get_json()["more"] is False
+    assert len(items("chicken", limit=2)) == 2
+    assert items("") == [] and items("b") == []
+
+    seen = []
+    ds = fr._dataset()
+    monkeypatch.setattr(ds, "resolve_food", lambda t: seen.append(t) or
+                        type("M", (), {"candidates": ()})())
+    items("word " * 5000)
+    assert len(seen[0]) <= fr._LOOKUP_TEXT_MAX
+
+
+# ---- no dataset, and one that changed ----
+
+def test_no_dataset_is_said_and_not_shown_as_finished(auth_client, make, monkeypatch):
+    pid = make("Butter", food_key="usda:169640", food_key_dataset_version="v")
+    _no_dataset(monkeypatch)
+
+    assert _queue(auth_client) == {"available": False, "total": 0, "items": []}
+    assert auth_client.get(f"{API}/foods/search?q=butter").get_json() == {
+        "available": False, "items": [], "more": False}
+    got = auth_client.get(f"{API}/products/{pid}/food-identity?suggest=1").get_json()
+    assert (got["available"], got["status"], got["foodKey"], got["suggestions"]) == (
+        False, "unknown", "usda:169640", [])
+
+
+def test_a_dataset_that_cannot_be_read_is_not_an_empty_one(
+        auth_client, app, make, monkeypatch):
+    """It opened, then went bad. Good matches must not be reported as vanished."""
+    pid = make("Honey", food_key="usda:169640",
+               food_key_dataset_version=fr.dataset_version("usda"))
+    make("Butter")
+    fr.reset_cache()
+    ds = fr._dataset()
+
+    def broken(*a, **kw):
+        raise RuntimeError("disk")
+    monkeypatch.setattr(ds, "_query", broken)
+
+    assert _queue(auth_client) == {"available": False, "total": 0, "items": []}
+    assert auth_client.get(f"{API}/foods/search?q=butter").get_json()["available"] is False
+    got = auth_client.get(f"{API}/products/{pid}/food-identity?suggest=1").get_json()
+    assert got["available"] is False and got["foodKey"] == "usda:169640"
+
+
+def test_choosing_without_a_dataset_gives_the_real_reason(
+        auth_client, app, make, monkeypatch):
+    pid = make("Honey")
+    _no_dataset(monkeypatch)
+    r = auth_client.put(f"{API}/products/{pid}/food-identity",
+                        json={"foodKey": "usda:169640"})
+    assert r.status_code == 400 and "loaded" in r.get_json()["error"]
+    assert _stored(app, pid) == ("", "", False)
+
+
+def test_a_dataset_change_brings_a_matched_product_back(auth_client, make, monkeypatch):
+    pid = make("Honey")
+    auth_client.put(f"{API}/products/{pid}/food-identity", json={"foodKey": "usda:169640"})
+    assert _queue(auth_client)["total"] == 0
+
+    monkeypatch.setattr(fr, "dataset_version", lambda provider="": "SR Legacy 2030-01")
+    assert _queue(auth_client)["items"][0]["status"] == "stale"
+
+
+# ---- one household at a time ----
+
+def test_another_households_products_are_invisible_and_untouchable(
+        auth_client, second_client, app, make):
+    pid = make("Honey", uses=3)
+    identity = f"{API}/products/{pid}/food-identity"
+    token = {"restore": {"foodKey": "usda:169640", "datasetVersion": "", "dismissedAt": None},
+             "replacing": {"foodKey": "", "datasetVersion": "", "dismissedAt": None}}
+
+    assert _queue(second_client) == {"available": True, "total": 0, "items": []}
+    assert second_client.get(f"{identity}?suggest=1").status_code == 404
+    assert second_client.post(f"{identity}/dismiss").status_code == 404
+    assert second_client.post(f"{identity}/undo", json=token).status_code == 404
+    assert _stored(app, pid) == ("", "", False)
+    assert _queue(auth_client)["total"] == 1
+
+
+def test_the_new_endpoints_need_a_sign_in(app):
+    anonymous = app.test_client()
+    for url in ("/products/food-queue", "/foods/search?q=butter"):
+        assert anonymous.get(API + url).status_code == 401
+
+
+def test_a_read_only_key_can_look_but_not_answer(auth_client, app, make):
+    pid = make("Honey")
+    key = auth_client.post(f"{API}/tokens", json={
+        "name": "r", "scope": "rest", "access": "read"}).get_json()["token"]
+    reader = app.test_client()
+    reader.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {key}"
+    assert reader.get(f"{API}/products/food-queue").status_code == 200
+    r = reader.post(f"{API}/products/{pid}/food-identity/dismiss")
+    assert r.status_code == 403
+    assert _stored(app, pid) == ("", "", False)

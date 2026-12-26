@@ -6,6 +6,7 @@ from ..models import (Product, StockLot, FoodConcept, ITEM_TYPES, CATEGORIES, UN
                       FRESHNESS_LEVELS, STORAGE_METHODS)
 from ..auth import login_required, owner_required, current_group
 from ..schemas.serializers import product_out, concept_out
+from ..services import food_identity as food_identity_writes
 from ..services.estimation import product_insights
 
 bp = Blueprint("products", __name__)
@@ -241,22 +242,55 @@ def food_identity(product_id):
     `stale`/`unknown` are not errors to hide. A stored identity that silently
     stopped meaning what it said is precisely the failure mode this feature has
     to be honest about, so it is reported rather than smoothed into `none`.
+
+    `available` separates the two meanings of `unknown`: False says no dataset is
+    loaded, so the choice is fine and just cannot be read right now. `dismissed`
+    says a person answered "none of these". `?suggest=1` adds the foods the picker
+    offers first.
     """
-    from ..services.food_reference import identity_for_key, key_is_current
+    from ..services import food_queue, food_reference
     p = _get(product_id)
-    if not p.food_key:
-        return jsonify({"status": "none", "foodKey": "", "datasetVersion": "",
-                        "food": None})
     stored_version = p.food_key_dataset_version or ""
-    resolved = identity_for_key(p.food_key)
-    if resolved is None:
-        status = "unknown"
-    elif not key_is_current(p.food_key, stored_version):
-        status = "stale"
-    else:
-        status = "current"
-    return jsonify({"status": status, "foodKey": p.food_key,
-                    "datasetVersion": stored_version, "food": resolved})
+    out = {
+        "status": "unknown" if p.food_key else "none",
+        "foodKey": p.food_key or "",
+        "datasetVersion": stored_version if p.food_key else "",
+        "food": None,
+        "available": food_reference.is_available(),
+        "dismissed": p.food_match_dismissed_at is not None,
+        # Sent back as `expected` with an answer; see services.food_identity.
+        "state": food_identity_writes.state(p),
+    }
+    suggest = bool(request.args.get("suggest"))
+    if suggest:
+        out.update(suggestions=[], strong=False)
+    try:
+        out["status"] = food_reference.identity_status(p.food_key, stored_version)
+        out["food"] = food_reference.identity_for_key(p.food_key)
+        if suggest:
+            out.update(food_queue.suggestions_for(
+                p.name, p.brand, p.concept.canonical_name if p.concept else "",
+                p.family))
+    except food_reference.ReferenceUnavailable:
+        out["available"] = False
+    return jsonify(out)
+
+
+def _expected():
+    """The state the person was looking at, if the client sent one (optional)."""
+    data = request.get_json(silent=True)
+    expected = data.get("expected") if isinstance(data, dict) else None
+    if expected is not None and not food_identity_writes.valid_state(expected):
+        abort(400)
+    return expected
+
+
+def _answered_already(p):
+    """409: someone answered since this card was drawn. `current` says what holds
+    now, so a client retrying a save whose reply got lost can recognise its own."""
+    return jsonify({"error": "This product was already answered on another device, "
+                             "so it was left as it is.",
+                    "current": food_identity_writes.state(p)}), 409
 
 
 @bp.put("/products/<product_id>/food-identity")
@@ -277,11 +311,14 @@ def set_food_identity(product_id):
     already uses for an ambiguous product, so the client has one pattern.
     """
     from ..services.food_reference import (candidates, identity_for_key,
-                                           resolve_identity)
+                                           is_available, resolve_identity)
     p = _get(product_id)
     data = request.get_json(silent=True) or {}
     key = str(data.get("foodKey") or "").strip()
 
+    if key and not is_available():
+        return jsonify({"error": "The list of foods isn\u2019t loaded, so nothing "
+                                 "was saved."}), 400
     if key:
         chosen = identity_for_key(key)
         if chosen is None:
@@ -300,12 +337,12 @@ def set_food_identity(product_id):
                 "confirmWith": "foodKey",
             }), 409
 
-    p.food_key = chosen["foodKey"]
-    p.food_key_dataset_version = chosen.get("datasetVersion") or ""
-    db.session.commit()
+    token = food_identity_writes.choose(p, chosen, _expected())
+    if token is None:
+        return _answered_already(p)
     return jsonify({"status": "current", "foodKey": p.food_key,
                     "datasetVersion": p.food_key_dataset_version,
-                    "food": chosen})
+                    "food": chosen, "undo": token})
 
 
 @bp.delete("/products/<product_id>/food-identity")
@@ -316,12 +353,68 @@ def clear_food_identity(product_id):
     Always available, and it cannot fail: the recovery path for a wrong identity
     must not itself depend on the dataset that made it wrong.
     """
-    p = _get(product_id)
-    p.food_key = ""
-    p.food_key_dataset_version = ""
-    db.session.commit()
+    token = food_identity_writes.clear(_get(product_id))
     return jsonify({"status": "none", "foodKey": "", "datasetVersion": "",
-                    "food": None})
+                    "food": None, "undo": token})
+
+
+@bp.post("/products/<product_id>/food-identity/dismiss")
+@login_required
+def dismiss_food_identity(product_id):
+    """"None of these": remember that no reference food fits, and stop asking."""
+    p = _get(product_id)
+    token = food_identity_writes.dismiss(p, _expected())
+    if token is None:
+        return _answered_already(p)
+    return jsonify({"status": "none", "dismissed": True, "undo": token})
+
+
+@bp.post("/products/<product_id>/food-identity/undo")
+@login_required
+def undo_food_identity(product_id):
+    """Put back what a write replaced. The body is that write's `undo`, verbatim.
+
+    409 when the product has changed since: undoing then would discard a newer
+    choice, possibly somebody else's.
+    """
+    done = food_identity_writes.undo(_get(product_id), request.get_json(silent=True))
+    if done is None:
+        return jsonify({"error": "That is not something that can be undone."}), 400
+    if not done:
+        return jsonify({"error": "This product\u2019s food was changed again since, "
+                                 "so it was left as it is."}), 409
+    return jsonify({"undone": True})
+
+
+@bp.get("/products/food-queue")
+@login_required
+def food_queue_page():
+    """Products that need a person to say what food they are, a page at a time.
+
+    `limit=0` is the cheap count-only form the prompts use: it scans no names.
+    `available: false` means no dataset is loaded, which is not an empty queue.
+    """
+    from ..services import food_queue
+    return jsonify(food_queue.queue(
+        current_group().id,
+        limit=to_int(request.args.get("limit"), default=5, lo=0, hi=food_queue.PAGE_MAX),
+        offset=to_int(request.args.get("offset"), default=0, lo=0, hi=1_000_000)))
+
+
+@bp.get("/foods/search")
+@login_required
+def search_foods():
+    """Reference foods for words a person typed. Reads the shipped dataset only."""
+    from ..services import food_reference
+    try:
+        items, more = food_reference.search(
+            request.args.get("q") or "",
+            to_int(request.args.get("limit"), default=food_reference.SEARCH_MAX,
+                   lo=1, hi=food_reference.SEARCH_MAX))
+    except food_reference.ReferenceUnavailable:
+        return jsonify({"available": False, "items": [], "more": False})
+    return jsonify({"available": food_reference.is_available(),
+                    "items": items, "more": more})
 
 
 # --------------------------------------------------------------------------- #

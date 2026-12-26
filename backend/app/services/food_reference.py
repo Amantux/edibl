@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -144,6 +145,8 @@ def reset_cache() -> None:
         _food_cache.clear()
         _key_cache.clear()
     _off_allergen_states.cache_clear()
+    _name_cached.cache_clear()
+    _suggest_cached.cache_clear()
 
 
 def _expansion_dir() -> str:
@@ -517,6 +520,151 @@ def key_is_current(key: str, stored_version: str) -> bool:
     # No readable version means no dataset, in which case the lookup refuses
     # anyway — don't invent a mismatch on top of an outage.
     return not current or current == stored
+
+
+def is_available() -> bool:
+    """Whether there is a dataset to choose from. False must be SAID on screen:
+    "no suggestions" and "matching is switched off" look alike and are not."""
+    return _dataset() is not None
+
+
+class ReferenceUnavailable(Exception):
+    """The dataset opened but could not be read. Raised only by the functions that
+    feed the matching screens: there, "could not look" passed off as "no such food"
+    would tell people their good matches had vanished, and invite them to redo them.
+    """
+
+
+def _unreadable(exc) -> ReferenceUnavailable:
+    _LOGGER.warning("the food reference dataset could not be read (%s)",
+                    type(exc).__name__)
+    return ReferenceUnavailable()
+
+
+# The memos below key on the dataset handle, so a reopened dataset cannot serve
+# old answers. An exception propagates out of them and is therefore not cached.
+@lru_cache(maxsize=8192)    # more than the ~7,800 foods in the dataset
+def _name_cached(ds, key: str) -> str | None:
+    row = ds.food(key)
+    return row.name if row is not None else None
+
+
+def food_name(key: str) -> str | None:
+    """The dataset's exact name for a key, or None if it has no such food (or none
+    is loaded). Raises ReferenceUnavailable when it cannot be read.
+
+    `identity_for_key` without the measurements: one primary-key read instead of
+    three, because the queue checks every matched product in the household.
+    """
+    k = (key or "").strip()[:_KEY_MAX]
+    ds = _dataset() if k else None
+    if ds is None:
+        return None
+    try:
+        return _name_cached(ds, k)
+    except Exception as exc:  # noqa: BLE001 - reported as one typed outage
+        raise _unreadable(exc) from None
+
+
+def identity_status(key: str, stored_version: str) -> str:
+    """`none` / `current` / `stale` / `unknown` for a stored identity.
+
+    One function because two surfaces report it, a product's own details and the
+    queue of products to fix, and they must never disagree about the same row.
+    """
+    if not (key or "").strip():
+        return "none"
+    if food_name(key) is None:
+        return "unknown"
+    return "current" if key_is_current(key, stored_version) else "stale"
+
+
+# Text handed to a name lookup is capped: each distinct word becomes a LIKE term
+# in a full scan, and product names are free text up to 255 characters.
+_LOOKUP_TEXT_MAX = 80
+SUGGESTIONS_MAX = 5
+SEARCH_MAX = 20
+
+
+@lru_cache(maxsize=_FOOD_CACHE_MAX)
+def _suggest_cached(ds, name: str) -> tuple[bool, tuple[tuple[str, str], ...]]:
+    match = ds.resolve_food(name)
+    return (bool(match.confident),
+            tuple((rec.key, rec.description)
+                  for rec, _score in match.candidates[:SUGGESTIONS_MAX]))
+
+
+def suggest(text: str) -> tuple[bool, list[dict]]:
+    """(one clear answer?, up to 5 foods) for a product's words. Saves nothing.
+
+    Whole-word matches only. A substring fallback would offer "Graham crackers"
+    for ham, which is noise in a suggestion nobody typed. The flag only labels the
+    list; a person still has to choose. One dataset scan at most.
+    """
+    name = " ".join((text or "").lower().split())[:_LOOKUP_TEXT_MAX]
+    ds = _dataset() if name else None
+    if ds is None:
+        return False, []
+    try:
+        strong, rows = _suggest_cached(ds, name)
+    except Exception as exc:  # noqa: BLE001 - reported as one typed outage
+        raise _unreadable(exc) from None
+    return strong, [{"foodKey": k, "name": n} for k, n in rows]
+
+
+# How many rows a search reads before ranking them. Any one word matches at most a
+# few hundred of the ~7,800 foods; this only stops a two-letter one reading them all.
+_SEARCH_SCAN_MAX = 2000
+
+
+def _singular(word: str) -> str:
+    return word[:-1] if len(word) > 3 and word.endswith("s") else word
+
+
+def _rank(name: str, asked: list[str]) -> int | None:
+    """0: the name's first part IS a word asked for. 1: it begins with one. 2: the
+    words are elsewhere in the name. None: not all of them are there."""
+    words = [_singular(w) for w in re.findall(r"[^\W_]+", name.lower())]
+    if not all(any(w.startswith(q) for w in words) for q in asked):
+        return None
+    head = [_singular(w) for w in re.findall(r"[^\W_]+", name.split(",")[0].lower())]
+    if len(head) != 1:
+        return 2
+    return 0 if head[0] in asked else 1 if head[0].startswith(tuple(asked)) else 2
+
+
+def search(text: str, limit: int = SEARCH_MAX) -> tuple[list[dict], bool]:
+    """(foods for words a person typed, are there more?). Saves nothing.
+
+    Every word has to begin a word of the name, in any order, so "whole milk" finds
+    "Milk, whole, ..." and "butt" finds butter while still being typed. Names whose
+    FIRST part is one of the words come first (USDA puts the food there), then
+    shorter ones. foodcore's own resolver is not enough here: it returns ten
+    candidates at most, and ordinary whole milk is not among them.
+
+    Two dataset scans and SEARCH_MAX rows at most.
+    """
+    name = " ".join((text or "").lower().replace(",", " ").split())[:_LOOKUP_TEXT_MAX]
+    ds = _dataset() if len(name) >= 2 else None
+    if ds is None:
+        return [], False
+    asked = [_singular(w) for w in name.split()]
+    found = []
+    try:
+        for row in ds.search_foods(max(asked, key=len), limit=_SEARCH_SCAN_MAX):
+            rank = _rank(row.name, asked)
+            if rank is not None:
+                found.append((rank, len(row.name), row.name, row.key))
+        found.sort()
+        items = {key: food for _, _, food, key in found}
+        # Spellings only the resolver's own word forms reach ("berries" -> berry).
+        for rec, _score in ds.resolve_food(name).candidates:
+            items.setdefault(rec.key, rec.description)
+    except Exception as exc:  # noqa: BLE001 - reported as one typed outage
+        raise _unreadable(exc) from None
+    limit = max(1, min(int(limit), SEARCH_MAX))
+    return ([{"foodKey": k, "name": n} for k, n in list(items.items())[:limit]],
+            len(items) > limit)
 
 
 def convert_amount_for_key(value: float, from_unit: str, to_unit: str,

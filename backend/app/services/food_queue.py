@@ -1,0 +1,123 @@
+"""Which products still need a person to say what food they are.
+
+The queue only ever SUGGESTS. Nothing here writes, and there is no "accept all":
+one product, one decision, a person present (ADR-0006).
+
+Cost: one SQL query for the household; one memoised primary-key read in the dataset
+per distinct food already chosen; and at most LOOKUPS_PER_PRODUCT dataset scans for
+each product on the requested page. The scans are the expensive part, and PAGE_MAX
+bounds them whatever the catalogue size.
+"""
+import re
+from datetime import timedelta
+
+from sqlalchemy import and_, func, or_
+
+from ..extensions import db
+from ..models import (ConsumptionEvent, FoodConcept, LOSS_OUTCOMES, Product, StockLot,
+                      utcnow)
+from . import food_reference
+from .food_identity import state_of
+
+RECENT_DAYS = 90
+PAGE_MAX = 10
+LOOKUPS_PER_PRODUCT = 3     # its name, then its concept, then its family
+
+
+def without_brand(name: str, brand: str) -> str:
+    """`name` minus the product's OWN brand: "Lurpak Butter" -> "Butter".
+
+    The brand comes from the product, never from a list of brands, so this cannot
+    strip a word that happens to be a food. Whole words only: brand "Ham" must
+    leave "Hamburger" alone. Open Food Facts lists several brands with commas.
+    """
+    text = (name or "").replace("\u2019", "'")
+    for part in (brand or "").replace("\u2019", "'").split(","):
+        part = part.strip()
+        if part:
+            text = re.sub(rf"(?<!\w){re.escape(part)}(?!\w)", " ", text,
+                          flags=re.IGNORECASE)
+    return " ".join(text.split()).strip(" -,'&")
+
+
+def suggestions_for(name, brand, concept, family) -> dict:
+    """Up to five foods for a product, from the first of its names that finds any."""
+    tried = []
+    for text in (without_brand(name, brand), concept, family):
+        text = (text or "").strip()
+        # A bare number is a dataset id to the resolver, not a food's name.
+        if not text or text.isdigit() or text.lower() in tried:
+            continue
+        tried.append(text.lower())
+        strong, foods = food_reference.suggest(text)
+        if foods:
+            return {"suggestions": foods, "strong": strong}
+    return {"suggestions": [], "strong": False}
+
+
+def _in_scope(gid):
+    """Food products in stock or recently used that nobody has answered "none" for."""
+    lots = (db.session.query(StockLot.product_id.label("pid"),
+                             func.count().label("n"))
+            .filter(StockLot.group_id == gid, StockLot.finished.is_(False))
+            .group_by(StockLot.product_id).subquery())
+    since = utcnow() - timedelta(days=RECENT_DAYS)
+    # Thrown away is not used: a product that only ever spoils should not lead.
+    uses = (db.session.query(ConsumptionEvent.product_id.label("pid"),
+                             func.count().label("n"))
+            .filter(ConsumptionEvent.group_id == gid, ConsumptionEvent.at >= since,
+                    ConsumptionEvent.outcome.notin_(LOSS_OUTCOMES))
+            .group_by(ConsumptionEvent.product_id).subquery())
+    return (db.session.query(
+                Product.id, Product.name, Product.brand, Product.family,
+                Product.food_key, Product.food_key_dataset_version,
+                Product.food_match_dismissed_at,
+                FoodConcept.canonical_name.label("concept"),
+                func.coalesce(lots.c.n, 0).label("lots"),
+                func.coalesce(uses.c.n, 0).label("uses"))
+            .outerjoin(lots, lots.c.pid == Product.id)
+            .outerjoin(uses, uses.c.pid == Product.id)
+            .outerjoin(FoodConcept, and_(FoodConcept.id == Product.concept_id,
+                                         FoodConcept.group_id == gid))
+            .filter(Product.group_id == gid,
+                    Product.food_match_dismissed_at.is_(None),
+                    func.coalesce(Product.item_type, "food") != "consumable",
+                    func.coalesce(FoodConcept.item_type, "food") != "consumable",
+                    or_(lots.c.n > 0, uses.c.n > 0))
+            .all())
+
+
+def queue(gid, limit: int, offset: int) -> dict:
+    """One page, most used first; products whose old food needs a second look last."""
+    if food_reference.is_available():
+        try:
+            return _page(gid, limit, offset)
+        except food_reference.ReferenceUnavailable:
+            pass
+    return {"available": False, "total": 0, "items": []}
+
+
+def _page(gid, limit: int, offset: int) -> dict:
+    waiting = []
+    for row in _in_scope(gid):
+        status = food_reference.identity_status(row.food_key,
+                                                row.food_key_dataset_version)
+        if status != "current":
+            waiting.append((row, status))
+    waiting.sort(key=lambda rs: (rs[1] != "none", -rs[0].uses, -rs[0].lots,
+                                 (rs[0].name or "").lower(), rs[0].id))
+    limit = max(0, min(limit, PAGE_MAX))
+    items = []
+    for row, status in waiting[offset:offset + limit]:
+        current = food_reference.food_name(row.food_key) if status == "stale" else None
+        items.append({
+            "product": {"id": row.id, "name": row.name, "brand": row.brand or ""},
+            "status": status, "uses": row.uses, "inStock": row.lots > 0,
+            # What this card shows; sent back with the answer so it cannot land on
+            # a product somebody else has answered meanwhile.
+            "state": state_of(row.food_key, row.food_key_dataset_version,
+                              row.food_match_dismissed_at),
+            "current": {"foodKey": row.food_key, "name": current} if current else None,
+            **suggestions_for(row.name, row.brand, row.concept, row.family),
+        })
+    return {"available": True, "total": len(waiting), "items": items}

@@ -144,6 +144,8 @@ def _from_off(code):
     return {"name": name, "brand": (p.get("brands") or "").split(",")[0].strip(),
             "category": _guess_category(p.get("categories_tags")),
             "barcode": code, "source": "openfoodfacts",
+            # The pack's own weight as printed ("400 g"); see services/food_lookup.
+            "packSize": str(p.get("quantity") or "").strip()[:32],
             "nutrition": _nutrition_from_off(p),
             "allergens": _allergens_from_off(p, code)}
 

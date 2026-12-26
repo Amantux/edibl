@@ -1,0 +1,52 @@
+"""Look a food up: a proposal for a person to check. See services/food_lookup.py."""
+from flask import Blueprint, abort, jsonify, request
+
+from ..auth import current_group, login_required
+from ..extensions import db, limiter
+from ..models import Product
+
+bp = Blueprint("food_lookup", __name__)
+
+_FIELDS = ("name", "brand", "barcode", "category")
+
+
+def _household():
+    return f"food-lookup:{current_group().id}"
+
+
+@bp.post("/products/lookup")
+@login_required
+# Per household, not per address: behind Home Assistant everyone shares one address,
+# and each lookup can cost the household money. Inside login_required, which is what
+# knows the household.
+@limiter.limit("6/minute;60/day", key_func=_household)
+def lookup():
+    """Body: {productId?, name?, brand?, barcode?, category?, image?, web?}.
+
+    With a ``productId`` its saved fields are the starting point and any field sent
+    replaces them. ``image`` is a base64 JPEG or PNG of the label. ``web: false``
+    leaves the web search out. Nothing is saved; docs/food-lookup.md has the
+    response shape."""
+    from ..services import food_lookup
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "a JSON object is required"}), 422
+    if any(not isinstance(data.get(k) or "", str) for k in (*_FIELDS, "productId", "image")):
+        return jsonify({"error": "name, brand, barcode, category, productId and image "
+                                 "must be text"}), 422
+    product = None
+    if data.get("productId"):
+        product = db.session.get(Product, data["productId"])
+        if product is None or product.group_id != current_group().id:
+            abort(404)
+    fields = {k: data[k] if data.get(k) is not None else getattr(product, k, "")
+              for k in _FIELDS}
+    if not (fields["name"].strip() or fields["barcode"].strip()):
+        return jsonify({"error": "a name or a barcode is required"}), 422
+    try:
+        image = food_lookup.clean_image(data["image"]) if data.get("image") else None
+    except food_lookup.BadImage as exc:
+        return jsonify({"error": str(exc)}), 422
+    return jsonify(food_lookup.lookup(current_group().id, fields, product=product,
+                                      image=image, web=data.get("web") is not False))

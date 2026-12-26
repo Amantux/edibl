@@ -574,7 +574,7 @@ def test_a_barcode_is_cleaned_on_every_way_in(auth_client, scan):
     ("0000000123457", True), ("20123451", True), ("02345673", False), ("02212345678901", True),
     ("4000000000011", False), ("5000157024671", False), ("012345678905", False),
     ("312345678901", False), ("0712345678901", False), ("30123457", False),
-    ("04252614", False), ("", False), ("ABC", False), ("X0012345", False)])
+    ("04252614", False), ("", False), ("12345", False), ("2123456789", False), ("ABC", False), ("X0012345", False)])
 def test_numbers_a_shop_gives_out(code, shop):
     assert barcode_lookup.in_shop(code) is shop
 

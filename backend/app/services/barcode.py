@@ -49,6 +49,8 @@ def in_shop(code: str) -> bool:
         return False
     if len(code) == 8:
         return code[0] == "2"
+    if len(code) not in (12, 13, 14):
+        return False                    # none of these, so nothing is known about it
     code = code.removeprefix("0") if len(code) == 14 else code.rjust(13, "0")
     return len(code) == 13 and code.startswith(("02", "04", "2", "0000000"))
 

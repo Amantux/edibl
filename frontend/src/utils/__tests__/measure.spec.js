@@ -33,16 +33,16 @@ describe('the summary line', () => {
 
 describe('the warning', () => {
   it.each([
-    [cup, '1200', 'g', 'That is 1,200 g for 1 cup. Did you mean 120?'],
-    [cup, '2', 'g', 'That is 2 g for 1 cup. Did you mean 2 oz?'],
-    [cup, '250', 'oz', 'That is 250 oz for 1 cup. Did you mean 250 g?'],
-    [tbsp, '150', 'g', 'That is 150 g for 1 tablespoon. Did you mean 15?'],
+    [cup, '1200', 'g', '1,200 g is very heavy for 1 cup. Did you mean 120 g?'],
+    [cup, '2', 'g', '2 g is very light for 1 cup. Did you mean 2 oz?'],
+    [cup, '250', 'oz', '250 oz is very heavy for 1 cup. Did you mean 250 g?'],
+    [tbsp, '150', 'g', '150 g is very heavy for 1 tablespoon. Did you mean 15 g?'],
   ])('names the likely slip', (v, w, u, text) => expect(doubt(v, w, u)).toBe(text))
   it.each([[cup, '125'], [cup, '339'], [cup, '15'], [tbsp, '21']])('leaves real foods alone', (v, w) => {
     expect(doubt(v, w)).toBe('')
   })
   it('still says something when no slip explains it', () => {
-    expect(doubt(cup, '99999999')).toContain('Few foods are that heavy')
+    expect(doubt(cup, '99999999')).toBe('99,999,999 g is very heavy for 1 cup. Check it before you save.')
   })
 })
 

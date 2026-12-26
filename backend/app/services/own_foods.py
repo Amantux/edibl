@@ -328,8 +328,14 @@ def _number(value):
     return None if value is None else float(value)
 
 
+def _said(amount: str, unit: str) -> str:
+    """"1 cup", "⅓ cup"; an amount that is not one of the choices as it is."""
+    label = next((name for name, a, u in VOLUMES if (a, u) == (amount, unit)), None)
+    return f"1 {label}" if label and amount == "1" else label or f"{amount} {unit}"
+
+
 def measure_out(m: OwnFoodMeasure) -> dict:
-    out = {"kind": m.kind, "amount": m.amount, "unit": m.unit,
+    out = {"kind": m.kind, "name": _said(m.amount, m.unit), "amount": m.amount, "unit": m.unit,
            "weight": _number(m.weight), "weightUnit": m.weight_unit, "source": m.source}
     if m.source == "similar":
         out["similarTo"] = m.source_ref

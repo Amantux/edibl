@@ -44,7 +44,7 @@ const lastText = computed(() => {
   const l = last.value
   if (!l) return ''
   const name = l.item.product.name
-  if (l.kind === 'choose') return `${name} is ${l.food.name}.`
+  if (l.kind === 'choose') return `${name} is matched to ${l.food.name}.`
   if (l.kind === 'dismiss') return `${name}: nothing fits. Edibl won’t ask again.`
   if (l.kind === 'skip') return `Skipped ${name}.`
   if (l.kind === 'taken') return `${name} was already answered on another device, so that was kept.`

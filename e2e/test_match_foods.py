@@ -163,6 +163,7 @@ def test_adding_a_food_from_a_search_then_finding_editing_and_deleting_it(
     form = phone.get_by_role("form", name="Add a food")
     assert form.get_by_label("Name").input_value() == "zzgochujang"
     form.get_by_label("Description (optional)").fill("Fermented chilli paste")
+    form.get_by_role("button", name="Add a weight").click()
     weight = form.get_by_role("textbox", name="weighs")
 
     def pressed(group):
@@ -177,8 +178,8 @@ def test_adding_a_food_from_a_search_then_finding_editing_and_deleting_it(
     # ...a typed weight does not.
     form.get_by_role("button", name="cup", exact=True).click()
     weight.fill("2500")
-    form.get_by_text("Did you mean 250?").wait_for()
-    weight.fill("250")
+    form.get_by_text("Did you mean 250 g?").wait_for()
+    form.get_by_role("button", name="Use 250 g").click()
     form.get_by_text("1 cup = 250 g, so 1 tablespoon is about 16 g.").wait_for()
     form.get_by_role("button", name="½ cup").click()
     assert weight.input_value() == "250"
@@ -192,6 +193,7 @@ def test_adding_a_food_from_a_search_then_finding_editing_and_deleting_it(
     phone.get_by_text("Added by you").wait_for()
     _tap(phone, "Edit zzgochujang")
     edit = phone.get_by_role("form", name="Edit your food")
+    edit.get_by_role("button", name="Change the weight").click()
     assert edit.get_by_role("textbox", name="weighs").input_value() == "250"
     edit.get_by_label("Name").fill("Zzssamjang")
     edit.get_by_role("button", name="Save changes").click()
@@ -205,9 +207,9 @@ def test_adding_a_food_from_a_search_then_finding_editing_and_deleting_it(
     phone.locator("tr.grp").first.click()
     phone.locator("tr.lot", has_text="Zz second jar").get_by_role("button", name="⋯").click()
     sheet = phone.get_by_role("dialog", name="Item actions")
-    sheet.get_by_role("button", name="Edit", exact=True).click()
+    sheet.get_by_role("button", name="Edit this food").click()
     sheet.get_by_role("button", name="Delete this food").click()
-    sheet.get_by_text("Zz Chung Jung One paste, Zz second jar will have no food", exact=False).wait_for()
+    sheet.get_by_text("Zz Chung Jung One paste, Zz second jar will no longer be matched", exact=False).wait_for()
     assert _status(app_url, first)[0] == "current"
     sheet.get_by_role("button", name="Delete Zzssamjang").click()
     sheet.get_by_text("Food: not chosen").wait_for()
@@ -225,7 +227,7 @@ def test_adding_a_food_with_only_the_keyboard(app_url, phone, only):
     # The name has the focus; Enter in it saves. "Honey" is in the list already.
     phone.keyboard.type("Honey")
     phone.keyboard.press("Enter")
-    phone.get_by_role("alert").get_by_text("Did you mean Honey?").wait_for()
+    phone.get_by_role("alert").get_by_text("Honey is already in the list").wait_for()
     phone.get_by_role("button", name="Cancel").focus()
     phone.keyboard.press("Enter")
     phone.wait_for_function("document.activeElement.textContent.includes('Add a food')")

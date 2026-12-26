@@ -100,7 +100,7 @@ function use(food) { close(); emit('choose', food) }
     </ul>
     <p v-if="status === 'ready' && more" class="p-status">There are more. Add a word to narrow it down, like “whole milk”.</p>
     <p v-if="trouble" class="f-trouble" role="alert">{{ trouble }}</p>
-    <button ref="addButton" type="button" class="secondary f-add" :disabled="disabled" @click="startAdding">
+    <button ref="addButton" type="button" class="f-add" :class="{ secondary: status !== 'ready' || foods.length }" :disabled="disabled" @click="startAdding">
       {{ typed ? `Add “${typed}”` : 'Add a food' }}</button>
   </div>
 </template>

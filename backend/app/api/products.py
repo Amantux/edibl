@@ -430,7 +430,9 @@ def add_own_food(product_id):
         except food_reference.ReferenceUnavailable:
             clear = False
         if clear:
-            return jsonify({"error": f"Did you mean {foods[0]['name']}?",
+            same = own_foods.name_key(foods[0]["name"]) == own_foods.name_key(values["name"])
+            return jsonify({"error": f"{foods[0]['name']} is already in the list. Use that one?"
+                            if same else f"Did you mean {foods[0]['name']}?",
                             "similar": foods[0]}), 409
     try:
         food = own_foods.add_for(p, values)

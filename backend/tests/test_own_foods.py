@@ -269,7 +269,7 @@ def test_the_persons_own_numbers_come_back(auth_client, make):
     pid = make("Paste")
     _add(auth_client, pid, measures=[_cup("83.5", amount="1/3")])
     assert _identity(auth_client, pid)["food"]["measures"] == [
-        {"kind": "volume", "amount": "1/3", "unit": "cup", "weight": 83.5,
+        {"kind": "volume", "name": "⅓ cup", "amount": "1/3", "unit": "cup", "weight": 83.5,
          "weightUnit": "g", "source": "person"}]
 
 

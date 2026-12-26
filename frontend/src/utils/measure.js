@@ -34,23 +34,31 @@ export function summary({ volume, weight, weightUnit, similar }, options) {
   return `${first}, so 1 ${other.label} is about ${round((n * other.ml) / volume.ml)} ${weightUnit}.`
 }
 
-/**
- * What is probably wrong with a weight no food has, or ''. The other unit is tried
- * first, then a slipped digit.
- */
+function density(n, unit, volume) { return (n * unit.grams) / volume.ml }
+
+/** What was probably meant by a weight no food has: the other unit, or a digit less
+ *  or more. { weight, unit, text } or null. */
+export function slip({ volume, weight, weightUnit }, options) {
+  const n = asWeight(weight)
+  const [least, most] = options.plausible
+  const fits = (m, w) => density(m, w, volume) >= least && density(m, w, volume) <= most
+  const found = [
+    ...options.weights.filter((w) => w.unit !== weightUnit).map((w) => [n, w]),
+    ...[10, 100, 1000].flatMap((f) => [n / f, n * f])
+      .map((m) => [m, options.weights.find((w) => w.unit === weightUnit)]),
+  ].find(([m, w]) => fits(m, w))
+  return found ? { weight: found[0], unit: found[1].unit, text: `${exact(found[0])} ${found[1].unit}` } : null
+}
+
+/** Says so when a weight is one no food has, or ''. It never stops anyone saving. */
 export function warning({ volume, weight, weightUnit }, options) {
   const n = asWeight(weight)
   const unit = options.weights.find((w) => w.unit === weightUnit)
   if (!volume || n === null || !unit) return ''
   const [least, most] = options.plausible
-  const fits = (amount, w) => {
-    const density = (amount * w.grams) / volume.ml
-    return density >= least && density <= most
-  }
-  if (fits(n, unit)) return ''
-  const swapped = options.weights.find((w) => w !== unit && fits(n, w))
-  const slip = [10, 100, 1000].flatMap((f) => [n / f, n * f]).find((m) => fits(m, unit))
-  const guess = swapped ? `${exact(n)} ${swapped.unit}` : slip ? exact(slip) : ''
-  const said = `That is ${exact(n)} ${weightUnit} for ${volumeName(volume.amount, volume.unit, options)}.`
-  return guess ? `${said} Did you mean ${guess}?` : `${said} Few foods are that ${n * unit.grams > volume.ml ? 'heavy' : 'light'}. Check it before you save.`
+  const d = density(n, unit, volume)
+  if (d >= least && d <= most) return ''
+  const meant = slip({ volume, weight, weightUnit }, options)
+  return `${exact(n)} ${weightUnit} is very ${d > most ? 'heavy' : 'light'} for ${volumeName(volume.amount, volume.unit, options)}. ${
+    meant ? `Did you mean ${meant.text}?` : 'Check it before you save.'}`
 }

@@ -119,9 +119,9 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
       <!-- The way out of a wrong choice must not depend on the list that made it. -->
       <button v-if="identity.foodKey" type="button" class="linkbtn quiet" :disabled="busy" @click="clear">Clear</button></p>
     <p v-else class="pf-line">
-      <span class="pf-text">
+      <span class="pf-text" :class="{ wide: identity.food?.own }">
         <template v-if="identity.status === 'current'">Food: <strong>{{ identity.food.name }}</strong>
-          <span v-if="identity.food.own" class="pf-own">Added by you<template v-if="identity.food.description">. {{ identity.food.description }}</template></span></template>
+          <span v-if="identity.food.own" class="pf-own">Added by you<template v-if="identity.food.description">. {{ identity.food.description }}</template><span v-for="m in identity.food.measures" :key="m.kind" class="pf-own">{{ m.name }} {{ m.source === 'similar' ? 'is about' : 'weighs' }} {{ m.weight }} {{ m.weightUnit }}</span></span></template>
         <template v-else-if="identity.status === 'stale'">Food: <strong>{{ identity.food.name }}</strong>.
           <span class="pf-why">The list of foods has changed since this was chosen, so it isn’t used until you confirm it.</span></template>
         <template v-else-if="identity.status === 'unknown'">Food: not chosen.
@@ -133,7 +133,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
                 @click="choose({ foodKey: identity.foodKey, name: identity.food.name })">Confirm again</button>
         <button type="button" class="linkbtn" :disabled="busy" @click="emit('update:picking', true)">
           {{ identity.status === 'none' || identity.status === 'unknown' ? 'Choose' : 'Change' }}</button>
-        <button v-if="identity.food?.own" type="button" class="linkbtn" :disabled="busy" @click="startEditing">Edit</button>
+        <button v-if="identity.food?.own" type="button" class="linkbtn" :disabled="busy" @click="startEditing">Edit this food</button>
         <button v-if="identity.foodKey" type="button" class="linkbtn quiet" :disabled="busy" @click="clear">Clear</button>
       </span>
     </p>
@@ -149,6 +149,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
 .pf-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 0; font-size: .9rem; }
 .pf-text { flex: 1 1 180px; min-width: 0; }
 .pf-why, .pf-own { color: var(--muted); }
+.pf-text.wide { flex-basis: 100%; }
 .pf-own { display: block; overflow-wrap: anywhere; white-space: pre-line; }
 .pf-acts { display: flex; gap: 16px; }
 .pf-line .linkbtn { min-height: 44px; }

@@ -282,6 +282,7 @@ def food_identity(product_id):
         # Sent back as `expected` with an answer; see services.food_identity.
         "state": food_identity_writes.state(p),
         "packWeight": item_weights.pack_out(p),
+        "barcode": p.barcode or "",
     }
     suggest = bool(request.args.get("suggest"))
     if suggest:

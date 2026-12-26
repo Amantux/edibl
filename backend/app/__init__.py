@@ -492,8 +492,8 @@ def _register_errors(app):
     @app.errorhandler(SettingsBusy)
     def settings_busy(e):
         db.session.rollback()
-        return jsonify({"error": "The database is busy, so nothing was saved. "
-                                 "Try again in a moment."}), 503
+        return jsonify({"error": "The database is busy, so this may not have been "
+                                 "saved. Try again in a moment."}), 503
 
     @app.errorhandler(Exception)
     def unhandled(e):

@@ -43,6 +43,7 @@ is shared, read-only reference data, so a household's own foods have to live in 
 - **Adding and matching is one transaction**, so a refused match leaves no stray food.
 - **Nothing is inferred from the description.** Allergens stay "not checked", and a food is
   suggested for a "vegan" product only if its *name* says so ("Not vegan" is prose too).
+  Words left out of a name follow the rule of ADR-0006, for these foods and for "Did you mean".
 - **Undoing an add deletes the food** only while nobody has edited it or used it elsewhere.
 - **Two people editing one food: the last save wins.** Accepted for one household.
 - **Deleting is two steps** and names the products that use the food. They return to the

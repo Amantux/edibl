@@ -234,14 +234,42 @@ def test_an_own_food_is_found_and_suggested_and_marked(auth_client, make):
     assert not any(f.get("own") for f in waiting["Paste"]["suggestions"])
 
 
+@pytest.mark.parametrize("name, on", [("Pistachio Milk", None), ("Dairyfree Milk", None),
+                                      ("Zorblax Milk", "Milk"), ("Zorblax Gochujang", "Gochujang")])
+def test_an_own_food_follows_the_same_rule_about_words_left_out(auth_client, make, name, on):
+    for own in ("Milk", "Gochujang"):
+        _add(auth_client, make("Something"), own, anyway=True)
+    make(name)
+    got = _waiting(auth_client)[name]
+    assert [f["name"] for f in got["suggestions"] if f.get("own")] == ([on] if on else [])
+    assert (got["matchedOn"] or None, got["strong"], got["withheld"]) == (on, False, on is None)
+
+
+@pytest.mark.parametrize("name", ["Pistachio Milk", "Dairyfree Honey", "Oat Milk", "Zorblax Honey",
+                                  "169640", "usda:169640"])
+def test_did_you_mean_never_offers_what_the_name_rules_out(auth_client, make, name):
+    r = auth_client.post(f"{API}/products/{make('Thing')}/food-identity/own", json={"name": name})
+    assert r.status_code == 201, r.get_json()
+
+
+@pytest.mark.parametrize("body", ["{", "[" * 50_000, '{"name":' * 50_000])
+def test_a_malformed_body_is_refused(auth_client, make, body):
+    pid = make("Thing")
+    key = _add(auth_client, pid)["foodKey"]
+    for method, path in (("post", f"products/{pid}/food-identity/own"), ("put", f"own-foods/{key}")):
+        r = getattr(auth_client, method)(f"{API}/{path}", data=body,
+                                         content_type="application/json")
+        assert r.status_code == 400
+
+
 def test_an_own_food_must_not_contradict_the_products_name_either(auth_client, make):
     _add(auth_client, make("A"), "Zzspread")
     make("Vegan Zzspread")
     assert _waiting(auth_client)["Vegan Zzspread"]["suggestions"] == []
-    # Not even when it is described so: prose is not read, and "Not vegan" is prose too.
+    # Not even when it is described so: prose is not read, and this is no claim.
     key = _search(auth_client, "zzspread")["items"][0]["foodKey"]
     auth_client.put(f"{API}/own-foods/{key}", json={
-        "name": "Zzspread", "description": "Not vegan. Contains whey."})
+        "name": "Zzspread", "description": "My vegan sister can't have it."})
     assert _waiting(auth_client)["Vegan Zzspread"]["suggestions"] == []
     auth_client.put(f"{API}/own-foods/{key}", json={"name": "Vegan zzspread"})
     got = _waiting(auth_client)["Vegan Zzspread"]

@@ -414,7 +414,7 @@ def add_own_food(product_id):
     add it all the same).
     """
     p = _get(product_id)
-    data = request.get_json(silent=True)
+    data = _body()
     try:
         values = own_foods.clean(data)
     except own_foods.Invalid as e:
@@ -424,12 +424,14 @@ def add_own_food(product_id):
     if expected is not None and not food_identity_writes.holds(p, expected):
         return _answered_already(p)
     if data.get("anyway") is not True:
-        from ..services import food_reference
+        from ..services import food_queue, food_reference
         try:
-            clear, foods = food_reference.suggest(values["name"])
+            # The same rule as every suggestion: "Oat Milk" is not asked "Did you mean Milk?"
+            found = food_queue.suggestions_for(values["name"], "", "", "")
         except food_reference.ReferenceUnavailable:
-            clear = False
-        if clear:
+            found = food_queue.NO_SUGGESTIONS
+        foods = found["suggestions"]
+        if found["strong"]:
             same = own_foods.name_key(foods[0]["name"]) == own_foods.name_key(values["name"])
             return jsonify({"error": f"{foods[0]['name']} is already in the list. Use that one?"
                             if same else f"Did you mean {foods[0]['name']}?",

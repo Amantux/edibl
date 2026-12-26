@@ -3,6 +3,7 @@ from flask import Blueprint, abort, jsonify, request
 
 from ..auth import current_group, login_required
 from ..services import own_foods
+from .products import _body
 
 bp = Blueprint("own_foods", __name__)
 
@@ -40,7 +41,7 @@ def edit_own_food(food_key):
     """Replace the name, description and measures; what is left out is cleared."""
     food = _get(food_key)
     try:
-        own_foods.edit(food, own_foods.clean(request.get_json(silent=True), food))
+        own_foods.edit(food, own_foods.clean(_body(), food))
     except own_foods.Invalid as e:
         return jsonify({"error": str(e)}), 400
     except own_foods.Duplicate as e:

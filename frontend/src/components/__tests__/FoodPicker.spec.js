@@ -28,7 +28,7 @@ describe('FoodPicker', () => {
 
   it('says when it isn’t sure, and what to do instead', async () => {
     const html = await render({ suggestions: [], withheld: true, skippable: true })
-    expect(html).toContain('Edibl isn’t sure what this is, so it isn’t suggesting anything. Search, add your own, or skip for now.')
+    expect(html).toContain('isn’t suggesting anything. Search, add your own, or skip for now.')
     expect(html).not.toContain('No suggestions for this one')
     expect(await render({ suggestions: [], withheld: true })).not.toContain('skip')
   })

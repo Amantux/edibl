@@ -228,6 +228,31 @@ describe('a save whose reply was lost', () => {
     expect(q.last.value.undo).toEqual({ replacing: holds('usda:2'), restore: item('1').state })
   })
 
+  it('is still recognised after two different taps both lost their replies', async () => {
+    const q = await open()
+    const salted = { foodKey: 'usda:2', name: 'Butter, without salt' }
+    await lost(q, holds('usda:1'))
+    api.put.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await act(q, 'choose', salted)
+    expect(q.problem.value).not.toBe('')
+    api.put.mockRejectedValueOnce(refuse(409, 'x', { current: holds('usda:2') }))
+    await act(q, 'choose', salted)
+    expect(q.last.value.undo).toEqual({ replacing: holds('usda:2'), restore: item('1').state })
+  })
+
+  it('an undo whose reply was lost counts as done on the second tap', async () => {
+    const q = await open()
+    const restore = item('1').state
+    api.put.mockResolvedValueOnce({ undo: { restore, replacing: holds('usda:1') } })
+    await act(q, 'choose', BUTTER)
+    api.post.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await act(q, 'undo')
+    api.post.mockRejectedValueOnce(refuse(409, 'changed', { current: restore }))
+    await act(q, 'undo')
+    expect(q.problem.value).toBe('')
+    expect(name(q)).toBe('P1')
+  })
+
   it('is not confused with somebody else’s different answer', async () => {
     const q = await open()
     await lost(q, holds('usda:9'))

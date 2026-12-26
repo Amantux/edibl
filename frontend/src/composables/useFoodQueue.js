@@ -22,6 +22,9 @@ const ARM_MS = 400
 /** Did the server answer? Without one (or with a 5xx) a save may still have landed. */
 const refused = (e) => !!e?.status && e.status < 500
 
+const same = (a, b) => !!a && !!b
+  && ['foodKey', 'datasetVersion', 'dismissedAt'].every((k) => (a[k] ?? null) === (b[k] ?? null))
+
 export function explain(e) {
   return refused(e) && e.message ? e.message
     : 'Couldn’t reach Edibl, so this may not be saved. Check your connection and tap it again.'
@@ -45,7 +48,8 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
   // starts at the first product we have not seen.
   let cursor = 0
   let timer = null
-  // Set when a save got no reply: { item, wants(state) }, to recognise it later.
+  // Set when saves got no reply: { item, wants: [(state) => mine?] }, to recognise
+  // them later.
   let unsure = null
 
   async function fill() {
@@ -97,19 +101,26 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
   /** Save one answer, telling the server what this card shows. */
   async function save(item, send, wants) {
     const url = `/products/${item.product.id}/food-identity`
+    const attempt = async (expected) => {
+      try {
+        return await send(url, expected)
+      } catch (e) {
+        if (!refused(e)) {
+          unsure = { item, wants: [...(unsure?.item === item ? unsure.wants : []), wants] }
+        }
+        throw e
+      }
+    }
     try {
-      return await send(url, item.state)
+      return await attempt(item.state)
     } catch (e) {
       const now = e?.status === 409 && e.data?.current
       // Our own earlier tap did land; only its reply was lost. Carry on from there,
       // but let Undo go back to what the person started from.
       if (now && unsure?.item === item && unsure.wants.some((w) => w(now))) {
         const undo = wants(now)
-          ? { replacing: now } : (await send(url, now)).undo
+          ? { replacing: now } : (await attempt(now)).undo
         return { undo: { ...undo, restore: item.state } }
-      }
-      if (!refused(e)) {
-        unsure = { item, wants: [...(unsure?.item === item ? unsure.wants : []), wants] }
       }
       throw e
     }
@@ -164,9 +175,12 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
       try {
         await api.post(`/products/${was.item.product.id}/food-identity/undo`, was.undo)
       } catch (e) {
-        problem.value = explain(e)
-        if (refused(e)) last.value = null      // asking again cannot help
-        return
+        // Already back as it was: an earlier Undo landed and only its reply was lost.
+        if (!(e?.status === 409 && same(e.data?.current, was.undo.restore))) {
+          problem.value = explain(e)
+          if ([400, 404, 409].includes(e?.status)) last.value = null   // asking again cannot help
+          return
+        }
       } finally {
         busy.value = ''
       }

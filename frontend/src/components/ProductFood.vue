@@ -43,7 +43,7 @@ async function save(send, message) {
     dataChanged()
     ui.toast(message, { action: { label: 'Undo', run: async () => {
       try { await api.post(`${url(id)}/undo`, undo); dataChanged(); await load() }
-      catch (e) { ui.error(explain(e)) }
+      catch (e) { ui.error(explain(e)); await load() }
     } } })
     await load()
   } catch (e) {

@@ -33,7 +33,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import ai_usage, assistant, enrich
+from . import ai_usage, assistant, enrich, openai_models
 from .ai_connections import VENDOR_URLS
 from .food_evidence import label, lines
 from .url_guard import EndpointUnreachable, GuardRejected, same_origin
@@ -138,7 +138,8 @@ def failure_code(exc) -> str:
     if isinstance(exc, SearchUnavailable):
         return exc.code
     if isinstance(exc, GuardRejected):
-        return "key_refused" if exc.code == "credential_withheld" else "server_not_allowed"
+        return {"credential_withheld": "key_refused",
+                "model_not_found": "model_not_found"}.get(exc.code, "server_not_allowed")
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         return {401: "key_refused", 403: "key_refused", 429: "provider_busy",
@@ -315,7 +316,8 @@ def _cited(text) -> str:
 def _openai(cfg, food, budget):
     headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
     data = _post(cfg, "/responses", headers,
-                 {"model": cfg["model"], "instructions": _SYSTEM, "input": json.dumps(food),
+                 {"model": cfg["model"], **openai_models.search_params(cfg["model"]),
+                  "instructions": _SYSTEM, "input": json.dumps(food),
                   "tools": [{"type": "web_search", "search_context_size": "low"}],
                   "tool_choice": "required", "max_tool_calls": MAX_SEARCHES,
                   "max_output_tokens": _SEARCH_TOKENS, "store": False,

@@ -84,7 +84,7 @@ below) — whichever you use is remembered. Pick one:
 # Local Ollama (recommended for Home Assistant / privacy):
 EDIBL_LLM_PROVIDER=ollama  EDIBL_LLM_BASE_URL=http://localhost:11434  EDIBL_LLM_MODEL=llama3.1
 # Any OpenAI-compatible endpoint:
-EDIBL_LLM_PROVIDER=openai  EDIBL_LLM_API_KEY=sk-...  EDIBL_LLM_MODEL=gpt-4o-mini
+EDIBL_LLM_PROVIDER=openai  EDIBL_LLM_API_KEY=sk-...  EDIBL_LLM_MODEL=gpt-6-luna
 # Anthropic:
 EDIBL_LLM_PROVIDER=anthropic  EDIBL_LLM_API_KEY=sk-ant-...  EDIBL_LLM_MODEL=claude-opus-4-8
 # As a Home Assistant add-on, reuse HA's own conversation agent (completion-only):

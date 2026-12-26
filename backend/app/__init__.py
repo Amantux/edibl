@@ -343,11 +343,11 @@ def _run_data_backfills():
         _backfill_acquisition_lots()
     if "products" in existing_tables and "food_concepts" in existing_tables:
         _backfill_food_concepts()
-    # Record which provider each saved AI key and base URL is for, before a changed add-on / env
-    # provider could pick it up.
+    # Turn the AI keys and base URLs of an earlier version into connections, before a
+    # changed add-on / env provider could pick them up.
     if "settings" in existing_tables:
-        from .services.settings import bind_all_saved_slots
-        bind_all_saved_slots()
+        from .services.ai_connections import migrate_all
+        migrate_all()
 
 
 def _backfill_food_concepts():

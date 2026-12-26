@@ -50,6 +50,8 @@ from ..services.inventory import (
     split_lot,
     thaw_lot,
 )
+from .ai_connections import VENDOR_URLS, VENDORS, resolve, server_name
+from .ai_connections import view as connection_view
 from .sanitize import safe_upstream_detail
 from .url_guard import HA_CORE_URL, GuardRejected, same_base_url
 
@@ -1105,33 +1107,35 @@ def apply_undo(gid, undo):
 # --------------------------------------------------------------------------- #
 # Provider config
 # --------------------------------------------------------------------------- #
-_DEFAULTS = {
-    "ollama": ("http://localhost:11434", "llama3.1"),
-    "openai": ("https://api.openai.com/v1", "gpt-4o-mini"),
-    "anthropic": ("https://api.anthropic.com", "claude-opus-4-8"),
-    # Reuse Home Assistant's own configured conversation agent via the Supervisor
-    # API (no separate LLM config). Requires homeassistant_api on the add-on.
-    # Fixed: see _finish_cfg.
-    "homeassistant": (HA_CORE_URL, ""),
-}
+# (base URL, model). Home Assistant reuses its own configured conversation agent via
+# the Supervisor API (no separate LLM config; requires homeassistant_api on the
+# add-on), at a fixed address: see _finish_cfg.
+_DEFAULTS = {p: (VENDOR_URLS[p], model) for p, model in (
+    ("ollama", "llama3.1"), ("openai", "gpt-4o-mini"),
+    ("anthropic", "claude-opus-4-8"), ("homeassistant", ""))}
 
 
-class OperatorKeyWithheld(GuardRejected):
-    """The endpoint refused us because the operator's key was not sent to it.
+class KeyWithheld(GuardRejected):
+    """The endpoint refused us and a key exists that was not sent to it.
     A GuardRejected: like a refused URL it is a configuration problem every
     later call hits too, so a job must fail with it rather than skip the item."""
 
     code = "credential_withheld"
 
 
-_KEY_WITHHELD = (
-    "the endpoint refused the request. The key in the server's configuration is "
-    "only sent to the base URL configured with it; enter a key for this base URL "
-    "next to it in Settings")
-# Same condition, when nothing was refused (or something else went wrong).
-_KEY_NOT_USED = (
-    "The key in the server's configuration is not used for this URL. If this "
-    "server needs a key, enter one next to the base URL")
+def _unused_key(cfg):
+    """Why a key we hold is not used for this request, or ""."""
+    if cfg.get("key_server"):
+        return (f"The saved API key is for {cfg['key_server']}, so it is not sent to "
+                f"{server_name(cfg['base_url'])}. Enter the key for this server in Settings")
+    if cfg.get("key_unconfirmed"):
+        return ("An API key saved by an earlier version is not used until you confirm "
+                "or re-enter it in Settings")
+    if cfg.get("env_key_withheld"):
+        return ("The key in the server's configuration is only sent to the base URL "
+                "configured with it; if this server needs one, enter a key for this base "
+                "URL next to it in Settings")
+    return ""
 
 
 def _operator_base_url(c):
@@ -1149,8 +1153,8 @@ def _finish_cfg(cfg):
     The Home Assistant provider takes no household key: one stored for another
     vendor would reach the Supervisor in place of its token.
 
-    Callers put only a household-saved or per-request key in ``api_key``. The
-    base URL may be one any household owner typed — with open registration, any
+    Callers put only a household-saved or per-request key in ``api_key``
+    (ai_connections.resolve). The base URL may be one any household owner typed — with open registration, any
     registrant — so the operator's secrets are added here, by destination:
 
     - LLM_API_KEY only when the final base URL is the operator's own;
@@ -1173,6 +1177,8 @@ def _finish_cfg(cfg):
             cfg["api_key"] = os.environ.get("SUPERVISOR_TOKEN", "")
         else:
             cfg["env_key_withheld"] = bool(env_key)
+    if cfg["api_key"]:
+        cfg["key_server"], cfg["key_unconfirmed"] = "", False
     return cfg
 
 
@@ -1190,30 +1196,6 @@ def _llm_overrides(gid=None):
             return {}
         gid = g.current_group.id
     return get_llm_overrides(gid)
-
-
-def _saved_key(ov, provider):
-    """The household's own key for a provider: its per-provider key, else the
-    legacy single UI key if it was saved for this provider. Never another
-    vendor's key. Operator credentials are added by _finish_cfg."""
-    if not provider:
-        return ""
-    return (ov.get(f"{provider}_api_key")
-            or (ov.get("llm_api_key_provider") == provider and ov.get("llm_api_key"))
-            or "")
-
-
-def _provider_base_url(ov, provider):
-    """The base URL ``provider`` would use for chat: the UI's if it was saved for
-    this provider, else the operator's LLM_BASE_URL (it belongs to
-    LLM_PROVIDER, or to any provider when that is blank), else the default."""
-    c = current_app.config
-    env_provider = c.get("LLM_PROVIDER") or ""
-    if ov.get("llm_base_url") and ov.get("llm_base_url_provider") == provider:
-        return ov["llm_base_url"]
-    if c.get("LLM_BASE_URL") and env_provider in ("", provider):
-        return c["LLM_BASE_URL"]
-    return _DEFAULTS.get(provider, ("", ""))[0]
 
 
 def _assert_base_url_ok(cfg, base_url=None,
@@ -1305,8 +1287,8 @@ def _llm_client(timeout, cfg):
     from .url_guard import EndpointUnreachable, llm_hop_hook
 
     def _explain_withheld_key(response):
-        if cfg.get("env_key_withheld") and response.status_code in (401, 403):
-            raise OperatorKeyWithheld(_KEY_WITHHELD)
+        if response.status_code in (401, 403) and _unused_key(cfg):
+            raise KeyWithheld(f"the endpoint refused the request. {_unused_key(cfg)}")
 
     with httpx.Client(
         timeout=timeout,
@@ -1342,8 +1324,7 @@ def _cfg(gid=None):
     model = _DEFAULTS.get(provider, ("", ""))[1]
     return _finish_cfg({
         "provider": provider,
-        "base_url": _provider_base_url(ov, provider),
-        "api_key": _saved_key(ov, provider),
+        **resolve(ov, "chat", provider),
         "model": ov.get("llm_model") or c.get("LLM_MODEL") or model,
         "agent_id": ov.get("llm_agent_id") or c.get("LLM_AGENT_ID") or "",
         "timeout": c.get("LLM_TIMEOUT", 60),
@@ -1363,55 +1344,32 @@ def job_cfg(gid, kind, opts=None):
     cluster). Precedence: per-run ``opts`` (provider/model) > the stored async
     preference for the kind > the chat provider.
 
-    An area's own key and base URL are used only for the provider they were saved
-    for, whatever chose the provider in effect. Other keys
-    are stored per-provider, so switching a job to a DIFFERENT vendor uses that
-    vendor's OWN key + default base URL (never the chat provider's key). Local Ollama
-    needs none; Home Assistant uses its Supervisor token. A model-only change (or the
-    same provider) keeps the chat provider's credentials."""
-    opts = opts or {}
+    The server and key are the area's own connection for that provider, else the
+    chat connection for it (ai_connections.resolve); an area set to "same as chat"
+    uses chat's. Local Ollama needs no key; Home Assistant uses its Supervisor
+    token."""
+    from .settings import job_override
+    opts = {k: str(v or "").strip() for k, v in (opts or {}).items()
+            if k in ("provider", "model", "baseUrl", "apiKey")}
     base = _cfg(gid)   # honour this group's UI-configured provider in the worker
-    try:
-        from .settings import job_override
-        # gid is passed explicitly: jobs run in the worker thread, which has an
-        # app context but NO request, so current_group() would raise and the
-        # preference (per-group, no env fallback) would be silently dropped.
-        pref = job_override(gid, kind)
-    except Exception:  # noqa: BLE001 — no app/request context
-        pref = {"provider": None, "model": None, "base_url": None, "api_key": None,
-                "api_key_provider": None, "base_url_provider": None}
-    provider = (opts.get("provider") or pref["provider"] or "").strip()
-    model = (opts.get("model") or pref["model"] or "").strip()
+    # gid is passed explicitly: jobs run in the worker thread, which has an app
+    # context but NO request, so current_group() would raise and the preference
+    # (per-group, no env fallback) would be silently dropped.
+    pref = job_override(gid, kind)
+    provider = opts.get("provider") or pref["provider"] or base["provider"]
     cfg = dict(base)
-    if provider and provider != base["provider"]:
-        d_base, d_model = _DEFAULTS.get(provider, ("", ""))
-        cfg["provider"] = provider
-        cfg["base_url"] = d_base
-        cfg["model"] = d_model
-    if model:
-        cfg["model"] = model
-    # Its own server / key, applied LAST so it wins over the provider defaults
-    # above. This is what lets the slow async work run on a local box while chat
-    # stays on something faster.
-    base_url = (opts.get("baseUrl") or (pref["base_url_provider"] == cfg["provider"]
-                                        and pref["base_url"]) or "").strip()
-    if base_url:
-        # Validated at the point of USE: this can also arrive through per-run
-        # opts, which never pass the settings endpoint's guard. The owner
-        # opt-in comes from the chat cfg (_cfg()), not from the per-run opts.
-        _assert_base_url_ok(cfg, base_url=base_url,
-                            refused="the async AI server URL is not allowed")
-        cfg["base_url"] = base_url
-    # Its own key, if saved for this provider; else, for a different provider or
-    # server than chat's, the household's key for that provider — not the chat
-    # cfg's, which may be another vendor's or the operator's and must not follow a
-    # different base URL.
-    own_key = (opts.get("apiKey") or (pref["api_key_provider"] == cfg["provider"]
-                                      and pref["api_key"]) or "").strip()
-    if own_key:
-        cfg["api_key"] = own_key
-    elif (cfg["provider"], cfg["base_url"]) != (base["provider"], base["base_url"]):
-        cfg["api_key"] = _saved_key(_llm_overrides(gid), cfg["provider"])
+    if provider != base["provider"]:
+        cfg.update(provider=provider, model=_DEFAULTS.get(provider, ("", ""))[1])
+    cfg["model"] = opts.get("model") or pref["model"] or cfg["model"]
+    if not (opts.get("provider") or pref["provider"] or opts.get("baseUrl")
+            or opts.get("apiKey")):
+        return cfg      # same as chat
+    cfg.update(resolve(_llm_overrides(gid), pref["area"] if pref["provider"] else "chat",
+                       provider, opts.get("baseUrl") or None, opts.get("apiKey", "")))
+    # Validated at the point of USE: a URL can also arrive through per-run opts,
+    # which never pass the settings endpoint's guard. The owner opt-in comes from
+    # the chat cfg (_cfg()), not from the per-run opts.
+    _assert_base_url_ok(cfg, refused="the async AI server URL is not allowed")
     return _finish_cfg(cfg)
 
 
@@ -1462,24 +1420,23 @@ def settings_public(gid=None):
     """Editable assistant settings for the UI: what's set here (overrides) plus the
     effective provider and whether an API key is on file. Never returns the key.
     ``gid`` is optional — without one the current request's household is used."""
-    from .settings import (AI_USAGE_KEEP_DAYS_DEFAULT, UNKNOWN_PROVIDER,
-                           get_ai_budget, get_ai_prices, get_ai_usage_keep_days)
+    from .settings import (AI_USAGE_KEEP_DAYS_DEFAULT, get_ai_budget,
+                           get_ai_prices, get_ai_usage_keep_days)
     cfg = _cfg(gid)
     ov = _llm_overrides(gid)
     env_provider = current_app.config.get("LLM_PROVIDER") or ""
     source = "ui" if ov.get("llm_provider") else ("addon" if env_provider else "none")
 
-    def _key_saved(p):
-        # Per-provider key status, so the UI shows the right saved-key state as you
-        # switch the provider dropdown (mirrors how the key resolves at run time).
-        if p == cfg["provider"]:
-            return bool(cfg["api_key"])
-        return bool(_finish_cfg({"provider": p, "base_url": _provider_base_url(ov, p),
-                                 "api_key": _saved_key(ov, p)})["api_key"])
+    # What is saved for every provider, so the form shows the selected one's at once.
+    connections = {}
+    for p in VENDORS:
+        eff = _finish_cfg({"provider": p, **resolve(ov, "chat", p)})
+        connections[p] = {**connection_view(ov, "chat", p), "hasKey": bool(eff["api_key"]),
+                          "envKeyWithheld": eff["env_key_withheld"]}
     return {
         "provider": cfg["provider"] or "",
-        "baseUrl": (ov.get("llm_base_url", "")
-                    if ov.get("llm_base_url_provider") == cfg["provider"] else ""),
+        "baseUrl": connections.get(cfg["provider"], {}).get("baseUrl", ""),
+        "connections": connections,
         # Owner-level opt-in for plain-HTTP LAN base URLs (Data.vue's AI card
         # shows it next to the base URL field). Not a UI-editable setting: it
         # is an env/add-on option, read-only here.
@@ -1491,10 +1448,7 @@ def settings_public(gid=None):
         "hasApiKey": bool(cfg["api_key"]),
         # The server's configuration has a key, but it is not used for this URL.
         "envKeyWithheld": cfg["env_key_withheld"],
-        # An older saved key is not used: its provider was never recorded.
-        "savedKeyUnknownProvider": (bool(ov.get("llm_api_key"))
-                                    and ov["llm_api_key_provider"] == UNKNOWN_PROVIDER),
-        "hasKeys": {p: _key_saved(p) for p in ("openai", "anthropic", "ollama")},
+        "hasKeys": {p: v["hasKey"] for p, v in connections.items()},
         "enabled": cfg["provider"] in _PROVIDERS,
         "tools": cfg["provider"] in _TOOL_PROVIDERS,
         "source": source,
@@ -1523,13 +1477,14 @@ _UNSET = object()
 
 
 def save_settings(gid, provider=None, base_url=None, api_key=None, model=None,
-                  agent_id=None, daily_budget_tokens=_UNSET, token_prices=_UNSET):
+                  agent_id=None, confirm_key=False, daily_budget_tokens=_UNSET,
+                  token_prices=_UNSET):
     """Persist UI overrides for the chat provider, then return the new view.
     ``daily_budget_tokens`` (int; None clears) and ``token_prices`` (dict; {}
     clears) are applied only when the endpoint actually received them."""
     from .settings import set_ai_budget, set_ai_prices, set_llm
     set_llm(gid, provider=provider, base_url=base_url, api_key=api_key,
-            model=model, agent_id=agent_id)
+            model=model, agent_id=agent_id, confirm_key=confirm_key)
     if daily_budget_tokens is not _UNSET:
         set_ai_budget(gid, daily_budget_tokens)
     if token_prices is not _UNSET:
@@ -1576,31 +1531,30 @@ def _fetch_models(cfg):
     return []
 
 
-def _resolve_llm_cfg(provider, base_url, api_key, saved):
-    """Effective config for an explicitly requested provider/base URL/key — the
-    Settings-form resolution shared by list_models and test_connection, so the
-    Test-connection verdict probes exactly what the model picker would reach.
-    Args win; otherwise the provider's own saved key and the base URL it would
-    use, whether or not it is the active one (so listing models for a
-    background-task provider works). ``saved`` is _cfg()."""
-    ov = _llm_overrides()
+def _resolve_llm_cfg(provider, base_url, api_key, saved, area="chat"):
+    """Effective config for the Settings form's values — shared by list_models and
+    test_connection, so the Test-connection verdict probes exactly what the model
+    picker would reach, and both what chat / the job area would use after a save.
+    ``base_url`` None means the saved one, "" the default. ``saved`` is _cfg()."""
     return _finish_cfg({
         "provider": provider,
-        "base_url": base_url or _provider_base_url(ov, provider),
-        "api_key": api_key or _saved_key(ov, provider),
+        **resolve(_llm_overrides(), area, provider, base_url, api_key or ""),
         "timeout": saved["timeout"],
         "allow_insecure_lan": saved.get("allow_insecure_lan", False),
     })
 
 
-def list_models(provider=None, base_url=None, api_key=None):
+def list_models(provider=None, base_url=None, api_key=None, area="chat"):
     """List models available on the (optionally overridden) provider — lets the UI
-    populate a model picker before saving. Returns {models, provider, error?}."""
+    populate a model picker before saving. A job ``area`` with no provider is "same
+    as chat". Returns {models, provider, error?}."""
+    if not provider:
+        area, base_url = "chat", base_url or None
     saved = _cfg()
     provider = provider or saved["provider"]
     if provider not in _PROVIDERS:
         return {"models": [], "provider": provider or "none", "error": "no provider set"}
-    cfg = _resolve_llm_cfg(provider, base_url, api_key, saved)
+    cfg = _resolve_llm_cfg(provider, base_url, api_key, saved, area)
     if provider == "homeassistant":
         return {"models": [], "provider": provider,
                 "error": "Models are managed in Home Assistant's Ollama integration."}
@@ -1650,12 +1604,11 @@ def test_connection(provider=None, base_url=None, api_key=None):
         models = _fetch_models(cfg)
     except Exception as exc:  # noqa: BLE001 — the verdict carries the detail
         verdict["hint"] = safe_upstream_detail(exc)
-        if cfg["env_key_withheld"] and not isinstance(exc, OperatorKeyWithheld):
-            verdict["hint"] += f". {_KEY_NOT_USED}"
+        if _unused_key(cfg) and not isinstance(exc, KeyWithheld):
+            verdict["hint"] += f". {_unused_key(cfg)}"
         return verdict
     # Some servers list their models without a key and refuse the first chat.
-    if cfg["env_key_withheld"]:
-        verdict["hint"] = _KEY_NOT_USED
+    verdict["hint"] = _unused_key(cfg) or None
     verdict["reachable"] = True
     verdict["model_count"] = len(models)
     return verdict

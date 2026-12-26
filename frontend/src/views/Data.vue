@@ -4,7 +4,9 @@ import { api } from '../api'
 import { useJobRunner } from '../composables/useJobRunner'
 import { dataChanged, useLiveRefresh } from '../live'
 import { ui } from '../ui'
+import { importBodies, keyNote, probeBody, saveBody, showConnection } from '../utils/aiConnection'
 import { verdictMessage } from '../utils/testVerdict'
+import AiKeyNote from '../components/AiKeyNote.vue'
 import InsecureLanNotice from '../components/InsecureLanNotice.vue'
 
 const s = ref(null)                       // /assistant/settings view
@@ -40,24 +42,34 @@ const JOB_AREAS = [
   { k: 'enrich', l: 'Enrichment (product descriptions)' },
   { k: 'organize', l: 'Background (auto-categorize + families)' },
 ]
-async function loadJobAi() {
-  try { jobAi.value = await api.get('/assistant/job-settings') } catch (e) { /* keep defaults */ }
+const jobSaved = ref({})                  // the last answer, to tell what was edited
+const jobConn = (area) => jobSaved.value.connections?.[area]?.[jobAi.value[area].provider]
+function setJobAi(v) {
+  jobSaved.value = v
+  jobAi.value = Object.fromEntries(['enrich', 'organize'].map((a) =>
+    [a, { ...blankJobArea(), ...v[a] }]))
 }
-async function saveJobAi() {
+async function loadJobAi() {
+  try { setJobAi(await api.get('/assistant/job-settings')) } catch (e) { /* keep defaults */ }
+}
+function jobProviderChanged(area) {
+  showConnection(jobAi.value[area], jobSaved.value.connections?.[area])
+  jobModels.value[area] = []
+}
+// Saves both areas, or with `confirmArea` accepts that area's older key.
+async function saveJobAi(confirmArea) {
   jobAiSaving.value = true
   try {
-    // Send the typed key only when one was typed: blank means "leave the stored
-    // key alone", so posting '' on every save would wipe it.
     const body = {}
-    for (const a of ['enrich', 'organize']) {
-      const v = jobAi.value[a]
-      // Home Assistant always uses its built-in address; the server refuses any other.
-      body[a] = { provider: v.provider, model: v.model,
-        baseUrl: v.provider === 'homeassistant' ? '' : v.baseUrl }
-      if (v.apiKey) body[a].apiKey = v.apiKey
-      if (v.clearApiKey) body[a].clearApiKey = true
+    for (const a of confirmArea ? [confirmArea] : ['enrich', 'organize']) {
+      body[a] = saveBody(jobAi.value[a], jobSaved.value[a], jobConn(a),
+        confirmArea ? { confirmKey: true } : {})
     }
-    jobAi.value = await api.put('/assistant/job-settings', body)
+    const v = await api.put('/assistant/job-settings', body)
+    const other = confirmArea === 'enrich' ? 'organize' : 'enrich'
+    const unsaved = jobAi.value[other]
+    setJobAi(v)
+    if (confirmArea) jobAi.value[other] = unsaved
     ui.success('Saved background-task AI')
   } catch (e) { ui.error(e.message || 'Could not save') } finally { jobAiSaving.value = false }
 }
@@ -144,16 +156,11 @@ async function applyAiSettings() {
   }
   syncApplying.value = true
   try {
-    // Carry the key only when the string included one (AICFG2); a blank/absent
-    // apiKey is omitted so the endpoint leaves the stored key unchanged.
-    const settings = { provider: cfg.provider || '', baseUrl: cfg.baseUrl || '', model: cfg.model || '' }
-    if (typeof cfg.apiKey === 'string' && cfg.apiKey) settings.apiKey = cfg.apiKey
-    await api.put('/assistant/settings', settings)
+    // The key goes along only when the string included one (AICFG2).
+    const { chat, jobs } = importBodies(cfg)
+    await api.put('/assistant/settings', chat)
     await api.put('/assistant/chat-settings', { stream: !!cfg.stream })
-    await api.put('/assistant/job-settings', {
-      enrich: cfg.jobEnrich || { provider: '', model: '' },
-      organize: cfg.jobOrganize || { provider: '', model: '' },
-    })
+    await api.put('/assistant/job-settings', jobs)
     await Promise.all([loadSettings(), loadChatDefault(), loadJobAi()])
     const hadKey = typeof cfg.apiKey === 'string' && !!cfg.apiKey
     syncPaste.value = ''  // don't leave the secret in the DOM
@@ -169,13 +176,13 @@ async function applyAiSettings() {
 
 // Model picker for the background-task preference: probe the chosen provider
 // (blank = the chat provider) for its models, so you can pick a small/local SLM
-// instead of typing it. Uses that provider's saved config.
+// instead of typing it. Asks the server and key shown for the area.
 const jobModels = ref({ enrich: [], organize: [] })
 const jobModelsLoading = ref({ enrich: false, organize: false })
 async function listJobModels(area) {
   jobModelsLoading.value[area] = true
   try {
-    const r = await api.post('/assistant/models', { provider: jobAi.value[area].provider })
+    const r = await api.post('/assistant/models', probeBody(jobAi.value[area], area))
     jobModels.value[area] = r.models || []
     if (r.error) ui.error('Could not list models: ' + r.error)
     else if (!jobModels.value[area].length) ui.info('No models found — type the model name')
@@ -414,6 +421,8 @@ function setForm(v) {
   form.value = { provider: v.provider, baseUrl: v.baseUrl, model: v.model, apiKey: '', agentId: v.agentId || '' }
 }
 const def = computed(() => (s.value?.defaults || {})[form.value.provider] || {})
+const conn = computed(() => s.value?.connections?.[form.value.provider])
+const chatKeyNote = computed(() => keyNote(form.value, conn.value, providerLabels[form.value.provider]))
 // Owner-level plain-HTTP LAN opt-in, read-only here (env/add-on option). False
 // when the field is absent (older backend, or a failed settings load).
 const allowInsecureLan = computed(() => !!s.value?.allowInsecureLan)
@@ -421,13 +430,10 @@ const needsKey = computed(() => (s.value?.needsKey || {})[form.value.provider])
 const showKey = computed(() => ['ollama', 'openai', 'anthropic'].includes(form.value.provider))
 const canList = computed(() => (s.value?.canListModels || {})[form.value.provider])
 
-watch(() => form.value.provider, (p) => {
+watch(() => form.value.provider, () => {
   models.value = []; modelsMsg.value = ''; testMsg.value = ''
-  // A base URL and a typed key belong to their provider. Reset both before
-  // loadModels, which would otherwise send the new provider's saved key to the old
-  // provider's server, or the typed key to the new one.
-  form.value.baseUrl = p === s.value?.provider ? s.value.baseUrl : ''
-  form.value.apiKey = ''
+  // Before loadModels, which sends the saved key to the URL in the form.
+  showConnection(form.value, s.value?.connections)
   if (canList.value) loadModels()
 })
 
@@ -435,9 +441,7 @@ async function loadModels() {
   if (!canList.value) return
   loadingModels.value = true; modelsMsg.value = ''
   try {
-    const body = { provider: form.value.provider, baseUrl: form.value.baseUrl }
-    if (form.value.apiKey) body.apiKey = form.value.apiKey
-    const r = await api.post('/assistant/models', body)
+    const r = await api.post('/assistant/models', probeBody(form.value))
     models.value = r.models || []
     if (r.error) modelsMsg.value = 'Could not list models: ' + r.error
     else if (!models.value.length) modelsMsg.value = 'No models found on this server.'
@@ -445,16 +449,10 @@ async function loadModels() {
   } catch (e) { modelsMsg.value = 'Could not reach the server.' } finally { loadingModels.value = false }
 }
 
-async function save() {
+async function save(extra = {}) {
   saving.value = true; saved.value = ''
   try {
-    // The Base URL field is hidden for Home Assistant (it always uses the built-in
-    // Supervisor address and the server refuses any other), so don't send a value
-    // left over from another provider.
-    const body = { provider: form.value.provider,
-      baseUrl: form.value.provider === 'homeassistant' ? '' : form.value.baseUrl,
-      model: form.value.model, agentId: form.value.agentId }
-    if (form.value.apiKey) body.apiKey = form.value.apiKey
+    const body = saveBody(form.value, s.value, conn.value, extra)
     s.value = await api.put('/assistant/settings', body)
     setForm(s.value)
     saved.value = '✓ Saved — the chat assistant will use this.'
@@ -472,9 +470,7 @@ const testOk = ref(false)
 async function testConnection() {
   testing.value = true; testOk.value = false; testMsg.value = 'Testing…'
   try {
-    const body = { provider: form.value.provider, baseUrl: form.value.baseUrl }
-    if (form.value.apiKey) body.apiKey = form.value.apiKey
-    const m = verdictMessage(await api.post('/assistant/test', body))
+    const m = verdictMessage(await api.post('/assistant/test', probeBody(form.value)))
     testOk.value = m.ok
     testMsg.value = m.text
     if (m.ok) ui.success(m.text); else ui.error(m.text)
@@ -700,15 +696,13 @@ async function eraseUsage() {
 
       <template v-if="form.provider && form.provider !== 'homeassistant'">
         <label class="field"><span>Base URL</span>
-          <input v-model="form.baseUrl" :placeholder="def.baseUrl || ''" @change="canList && loadModels()" /></label>
+          <input v-model="form.baseUrl" :placeholder="conn?.defaultUrl || ''" @change="canList && loadModels()" /></label>
 
         <label v-if="showKey" class="field">
           <span>API key {{ needsKey ? '' : '(optional)' }} {{ s.hasKeys?.[form.provider] ? '— saved, leave blank to keep' : '' }}</span>
           <input v-model="form.apiKey" type="password" :placeholder="s.hasKeys?.[form.provider] ? '•••••••••• saved' : (needsKey ? 'sk-…' : 'only if your Ollama needs one')" /></label>
-        <p v-if="s.envKeyWithheld && form.provider === s.provider" class="muted" style="font-size:.8rem;margin-top:-6px">
-          The server's configuration has an API key, but it is not used for this URL. Enter one here if the URL needs it.</p>
-        <p v-else-if="s.savedKeyUnknownProvider && !s.hasKeys?.[form.provider]" class="muted" style="font-size:.8rem;margin-top:-6px">
-          An API key saved by an older version is not used, because its provider was not recorded. If it is for {{ providerLabels[form.provider] }}, enter it here again.</p>
+        <AiKeyNote :note="chatKeyNote" :older-url="form.baseUrl ? '' : conn?.olderUrl" :busy="saving"
+          @confirm="save({ confirmKey: true })" @use-url="form.baseUrl = conn.olderUrl" />
 
         <label class="field"><span>Model
             <button v-if="canList" class="ghost sm" type="button" style="float:right;padding:0 6px"
@@ -732,7 +726,7 @@ async function eraseUsage() {
           :disabled="testing" @click="testConnection">{{ testing ? 'Testing…' : 'Test connection' }}</button>
         <button v-if="s.source==='ui'" class="ghost sm" :disabled="saving" @click="resetSettings"
           title="Discard the value set here and use the add-on / env config">↩ Reset to add-on default</button>
-        <button :disabled="saving" @click="save">{{ saving ? 'Saving…' : 'Save' }}</button>
+        <button :disabled="saving" @click="save()">{{ saving ? 'Saving…' : 'Save' }}</button>
       </div>
       <p v-if="testMsg" :class="testing ? 'muted' : (testOk ? 'verdict-ok' : 'verdict-err')"
         style="font-size:.85rem;margin:8px 0 0">{{ testMsg }}</p>
@@ -826,7 +820,7 @@ async function eraseUsage() {
       <div class="muted" style="font-size:.85rem;font-weight:600;margin-bottom:4px">{{ area.l }}</div>
       <div class="row" style="gap:8px">
         <select v-model="jobAi[area.k].provider" style="flex:1"
-                @change="Object.assign(jobAi[area.k], { baseUrl: '', apiKey: '' })">
+                @change="jobProviderChanged(area.k)">
           <option value="">Same as chat</option>
           <option v-for="p in ['ollama','openai','anthropic','homeassistant']" :key="p" :value="p">
             {{ providerLabels[p] || p }}
@@ -845,15 +839,21 @@ async function eraseUsage() {
       <!-- Its own server + key. Blank = the same one chat uses. -->
       <div v-if="jobAi[area.k].provider" class="row job-row" style="gap:8px;margin-top:6px">
         <input v-model="jobAi[area.k].baseUrl" style="flex:2"
-               placeholder="server, e.g. http://192.168.1.50:11434 (blank = same as chat)" />
+               :placeholder="jobAi[area.k].apiKey || jobConn(area.k)?.ownKey
+                 ? `server (blank = ${jobConn(area.k)?.defaultUrl})`
+                 : 'server, e.g. http://192.168.1.50:11434 (blank = same as chat)'" />
         <input v-model="jobAi[area.k].apiKey" type="password" style="flex:1"
                :placeholder="jobAi[area.k].apiKeySet
                  ? '•••• (saved — leave blank to keep)' : 'API key (optional)'" />
         <button v-if="jobAi[area.k].apiKeySet" type="button" class="secondary sm"
                 @click="clearJobKey(area.k)">Clear</button>
       </div>
+      <AiKeyNote :note="keyNote(jobAi[area.k], jobConn(area.k), providerLabels[jobAi[area.k].provider])"
+        :older-url="jobAi[area.k].baseUrl ? '' : jobConn(area.k)?.olderUrl" :busy="jobAiSaving"
+        style="margin-top:6px" @confirm="saveJobAi(area.k)"
+        @use-url="jobAi[area.k].baseUrl = jobConn(area.k).olderUrl" />
     </div>
-    <button :disabled="jobAiSaving" @click="saveJobAi">{{ jobAiSaving ? 'Saving…' : 'Save' }}</button>
+    <button :disabled="jobAiSaving" @click="saveJobAi()">{{ jobAiSaving ? 'Saving…' : 'Save' }}</button>
   </div>
 
   <div class="card">

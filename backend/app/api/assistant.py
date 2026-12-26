@@ -10,11 +10,13 @@ from ..auth import (current_group, instance_admin_required, login_required,
                     owner_required)
 from ..extensions import db, limiter
 from ..services import ai_usage, assistant
+from ..services.ai_connections import AREAS, NoProvider
 from ..services.settings import (
     get_ai_budget,
     get_ai_prices,
     get_chat_stream,
     get_job_settings,
+    saving_provider,
     set_ai_usage_keep_days,
     set_chat_stream,
     set_job_settings,
@@ -28,17 +30,22 @@ from ..services.url_guard import llm_url_ok as _llm_url_ok
 
 bp = Blueprint("assistant", __name__)
 
+_NO_PROVIDER_ERROR = "Choose a provider before saving a server or API key for it."
 _HA_BASE_URL_ERROR = ("The Home Assistant provider always uses the built-in "
                       "Supervisor address; leave Base URL blank.")
 
 
-def _ha_custom_base_url(provider, base_url):
-    """True for a base URL other than the built-in one on the Home Assistant
-    provider — it would receive the Supervisor token. Ignored at the point of
-    use as well (assistant._finish_cfg); refused here so the owner sees why."""
+def _base_url_error(area, provider, base_url):
+    """Why a base URL cannot be saved for ``provider``, or None. It is refused here
+    as well as at the point of use, so the mistake is visible while the user is
+    looking at the field. Home Assistant takes none but the built-in one: a custom
+    one would receive the Supervisor token."""
     base_url = (base_url or "").strip()
-    return (provider == "homeassistant" and bool(base_url)
-            and base_url.rstrip("/") != HA_CORE_URL)
+    if (saving_provider(current_group().id, area, provider) == "homeassistant"
+            and base_url and base_url.rstrip("/") != HA_CORE_URL):
+        return _HA_BASE_URL_ERROR
+    return _llm_url_ok(base_url, allow_insecure_lan=current_app.config.get(
+        "LLM_ALLOW_INSECURE_LAN", False))[1]
 
 
 @bp.get("/assistant/config")
@@ -73,10 +80,9 @@ def get_job_settings_endpoint():
 @owner_required
 def put_job_settings_endpoint():
     """Set the async-job AI preference (owner only). Body:
-    {enrich:{provider,model,baseUrl,apiKey?,clearApiKey?}, organize:{...}}.
-    Blank field = same as chat. The key is never returned, only `apiKeySet`."""
-    from ..services.url_guard import llm_url_ok
-
+    {enrich:{provider,model,baseUrl,apiKey?,clearApiKey?,confirmKey?}, organize:{...}}.
+    An omitted field is left alone; blank provider = same as chat. The key is never
+    returned, only `apiKeySet` and what `connections` says about it."""
     data = request.get_json(force=True) or {}
     for area in ("enrich", "organize"):
         blk = data.get(area)
@@ -84,20 +90,15 @@ def put_job_settings_endpoint():
             continue
         if blk.get("provider") and str(blk["provider"]) not in assistant.PROVIDER_CHOICES:
             return jsonify({"error": f"unknown provider {blk['provider']!r}"}), 422
-        # Refused here as well as at the point of use: rejecting on save is what
-        # makes the mistake visible while the user is looking at the field,
-        # rather than days later in a failed job.
-        area_provider = (str(blk.get("provider") or "")
-                         or assistant._cfg(current_group().id)["provider"])
-        if _ha_custom_base_url(area_provider, str(blk.get("baseUrl") or "")):
-            return jsonify({"error": f"{area}: {_HA_BASE_URL_ERROR}"}), 422
-        if blk.get("baseUrl"):
-            ok, err = llm_url_ok(str(blk["baseUrl"]).strip(),
-                                 allow_insecure_lan=current_app.config.get(
-                                     "LLM_ALLOW_INSECURE_LAN", False))
-            if not ok:
-                return jsonify({"error": f"{area}: {err}"}), 422
-    set_job_settings(current_group().id, enrich=data.get("enrich"), organize=data.get("organize"))
+        err = _base_url_error(area, blk.get("provider"), str(blk.get("baseUrl") or ""))
+        if err:
+            return jsonify({"error": f"{area}: {err}"}), 422
+    try:
+        set_job_settings(current_group().id, enrich=data.get("enrich"),
+                         organize=data.get("organize"))
+    except NoProvider:
+        db.session.rollback()
+        return jsonify({"error": _NO_PROVIDER_ERROR}), 422
     return jsonify(get_job_settings(current_group().id))
 
 
@@ -112,11 +113,12 @@ def get_settings():
 @owner_required
 def put_settings():
     """Persist the chat provider from the UI (overrides the add-on/env default).
-    Body: { provider, baseUrl, model, apiKey?, dailyBudgetTokens?, tokenPrices?,
-    aiUsageKeepDays? }.
+    Body: { provider, baseUrl, model, apiKey?, confirmKey?, dailyBudgetTokens?,
+    tokenPrices?, aiUsageKeepDays? }.
     A blank/omitted apiKey is left unchanged; blank provider/baseUrl/model fall
-    back to the add-on default. dailyBudgetTokens: whole tokens >= 0 (empty or 0
-    clears the budget). tokenPrices: {provider: {in, out}} in $/1M tokens —
+    back to the add-on default. baseUrl and apiKey are saved for the provider sent
+    (else the current one); confirmKey accepts an earlier version's key for them.
+    dailyBudgetTokens: whole tokens >= 0 (empty or 0 clears the budget). tokenPrices: {provider: {in, out}} in $/1M tokens —
     numbers only, so a mistyped secret can never be stored in (or served back
     from) this table; empty clears it. A missing rate means unknown, never $0.
     aiUsageKeepDays: whole days >= 0 the usage ledger keeps (blank/0 keeps
@@ -131,13 +133,8 @@ def put_settings():
     if "provider" in data:
         kwargs["provider"] = str(data["provider"] or "")
     if "baseUrl" in data:
-        eff_provider = str(data.get("provider") or "") or assistant._cfg()["provider"]
-        if _ha_custom_base_url(eff_provider, str(data["baseUrl"] or "")):
-            return jsonify({"error": _HA_BASE_URL_ERROR}), 422
-        ok, err = _llm_url_ok(str(data["baseUrl"] or ""),
-                              allow_insecure_lan=current_app.config.get(
-                                  "LLM_ALLOW_INSECURE_LAN", False))
-        if not ok:
+        err = _base_url_error("chat", provider, str(data["baseUrl"] or ""))
+        if err:
             return jsonify({"error": err}), 422
         kwargs["base_url"] = str(data["baseUrl"] or "")
     if "model" in data:
@@ -147,6 +144,7 @@ def put_settings():
     # Only update the key when a non-empty value is supplied (don't clobber it).
     if data.get("apiKey"):
         kwargs["api_key"] = str(data["apiKey"])
+    kwargs["confirm_key"] = bool(data.get("confirmKey"))
     if "dailyBudgetTokens" in data:
         raw = data["dailyBudgetTokens"]
         if raw is None or (isinstance(raw, str) and not raw.strip()):
@@ -194,7 +192,11 @@ def put_settings():
         except ValueError:
             return jsonify({"error": "aiUsageKeepDays must be a whole number "
                                      ">= 0 (blank or 0 keeps forever)"}), 422
-    return jsonify(assistant.save_settings(current_group().id, **kwargs))
+    try:
+        return jsonify(assistant.save_settings(current_group().id, **kwargs))
+    except NoProvider:
+        db.session.rollback()
+        return jsonify({"error": _NO_PROVIDER_ERROR}), 422
 
 
 @bp.delete("/assistant/settings")
@@ -210,8 +212,12 @@ def reset_settings():
 @limiter.limit("30/minute")
 def list_models():
     """List models available on the (optionally overridden) provider — the UI polls
-    this to populate the model picker. Body: { provider?, baseUrl?, apiKey? }."""
+    this to populate the model picker. Body: { provider?, baseUrl?, apiKey?, area? };
+    area is the background-task area asking, and an omitted baseUrl is the saved one."""
     data = request.get_json(silent=True) or {}
+    area = data.get("area") or "chat"
+    if area not in AREAS:
+        return jsonify({"error": "unknown area"}), 422
     provider = data.get("provider")
     if provider is not None and str(provider) not in assistant.PROVIDER_CHOICES:
         return jsonify({"error": "unknown provider"}), 422
@@ -221,7 +227,8 @@ def list_models():
     if not ok:
         return jsonify({"error": err}), 422
     return jsonify(assistant.list_models(
-        provider=provider, base_url=data.get("baseUrl"), api_key=data.get("apiKey")))
+        provider=provider, base_url=data.get("baseUrl"), api_key=data.get("apiKey"),
+        area=area))
 
 
 @bp.post("/assistant/test")

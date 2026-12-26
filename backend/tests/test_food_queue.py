@@ -323,10 +323,20 @@ def test_an_ordinary_brand_or_spelling_is_dropped_in_silence(name, brand, first)
     ("Semi Skimmed Milk 2L", "Milk, reduced fat, fluid, 2%"),
     ("Salmon Fillets", "Fish, salmon"), ("Bacon", "Pork, cured, bacon"),
     ("Bread", "Bread, white"), ("Brown Bread", "Bread, whole-wheat"),
+    ("Free Range Eggs 12", "Egg, whole, raw"), ("Eggs 6", "Egg, whole, raw"),
+    ("Bananas 5", "Bananas, raw"),
 ])
 def test_everyday_british_names_find_the_everyday_food_first(name, first):
     got = food_queue.suggestions_for(name, "", "", "")
     assert got["suggestions"][0]["name"].startswith(first) and got["matchedOn"] == "", got
+
+
+def test_only_a_count_after_a_plural_is_dropped():
+    """A number that belongs to the name decides which food it is."""
+    for name in ("Omega 3", "Sugars 0", "Eggs 100", "Egg 12 Style", "Type 55"):
+        assert food_queue._PACK_SIZE.sub(" ", name) == name
+    names = [f["name"] for f in food_queue.suggestions_for("Omega 3", "", "", "")["suggestions"]]
+    assert names and all("omega-3" in n.lower() for n in names)
 
 
 def test_an_unknown_word_beside_a_clear_family_is_not_a_clear_match():

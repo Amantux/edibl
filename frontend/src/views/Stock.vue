@@ -42,9 +42,10 @@ const route = useRoute()
 // Every active lot flattened out of the grouped payload (for focused lists).
 const allLots = computed(() => groups.value.flatMap((g) => g.lots || []))
 const q = computed(() => omniQuery.value.trim().toLowerCase())
+const calledSo = (s) => (s.product?.otherNames || []).some((n) => n.toLowerCase().includes(q.value))
 function lotMatchesQuery(s) {
   if (!q.value) return true
-  return (s.product?.name || '').toLowerCase().includes(q.value) ||
+  return calledSo(s) || (s.product?.name || '').toLowerCase().includes(q.value) ||
     (s.groupKey || '').toLowerCase().includes(q.value)
 }
 const expiringLots = computed(() =>
@@ -91,7 +92,7 @@ const displayGroups = computed(() => {
 const groupsFiltered = computed(() =>
   !q.value ? displayGroups.value
     : displayGroups.value.filter((g) => g.group.toLowerCase().includes(q.value) ||
-      (g.products || []).some((n) => n.toLowerCase().includes(q.value))))
+      (g.products || []).some((n) => n.toLowerCase().includes(q.value)) || (g.lots || []).some(calledSo)))
 
 // Freshness split for the mini distribution bar (fresh = the remainder).
 function freshBar(g) {

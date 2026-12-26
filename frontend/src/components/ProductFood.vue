@@ -10,6 +10,7 @@ import { explain, resume } from '../composables/useFoodQueue'
 import FoodPicker from './FoodPicker.vue'
 import FoundFrom from './FoundFrom.vue'
 import { itemLine, packLine } from '../utils/measure'
+import OtherNames from './OtherNames.vue'
 import OwnFoodForm from './OwnFoodForm.vue'
 import WeightForm from './WeightForm.vue'
 
@@ -25,7 +26,7 @@ const failed = ref(false)
 const busy = ref(false)
 const saving = ref('')
 const form = ref(false)           // the picker is showing its add or edit form
-const panel = ref('')             // 'food', 'items' or 'pack': the form open instead of the picker
+const panel = ref('')             // 'food', 'items', 'names' or 'pack': the form open instead of the picker
 watch(() => props.picking, (open) => { if (!open) { form.value = false; panel.value = '' } })
 
 // What "Look it up" is about, for the forms here.
@@ -99,6 +100,7 @@ async function changed() {
   if (panel.value) emit('update:picking', false)
   dataChanged()
 }
+const named = () => { load(); dataChanged() }
 async function saveItems(body) {
   await api.put(`/foods/${encodeURIComponent(identity.value.foodKey)}/item-weights`, body)
   await changed()
@@ -124,9 +126,10 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
 
 <template>
   <section class="pf" aria-label="Matched food">
-    <h3 class="pf-title">{{ panel === 'pack' ? 'Pack weight' : 'Matched food' }}</h3>
+    <h3 class="pf-title">{{ panel === 'pack' ? 'Pack weight' : panel === 'names' ? 'Other names' : 'Matched food' }}</h3>
     <WeightForm v-if="panel === 'items'" kind="items" :food="identity.food" :subject="subject" :save="saveItems" @cancel="emit('update:picking', false)" />
     <WeightForm v-else-if="panel === 'pack'" kind="pack" :pack="identity?.packWeight" :second="identity?.remembered?.pack === 'otherBarcode'" :subject="subject" :unit="unit" :save="savePack" @cancel="emit('update:picking', false)" />
+    <OtherNames v-else-if="panel === 'names'" :food="identity.food" :changed="named" @done="emit('update:picking', false)" />
     <OwnFoodForm v-else-if="panel === 'food'" :food="identity.food" :subject="subject" :save="edit"
                  @cancel="emit('update:picking', false)" @deleted="changed" />
     <template v-else-if="picking">
@@ -153,6 +156,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
       <span class="pf-text" :class="{ wide: identity.food?.own }">
         <template v-if="identity.status === 'current'">Food: <strong>{{ identity.food.name }}</strong>
           <span v-if="identity.food.own" class="pf-own">Added by you<template v-if="identity.food.description">. {{ identity.food.description }}</template><span v-for="m in identity.food.measures" :key="m.kind" class="pf-own">{{ m.name }} {{ m.source === 'person' ? 'weighs' : 'is about' }} {{ m.weight }} {{ m.weightUnit }}<FoundFrom v-if="m.found" :found="m.found" /></span></span>
+          <span v-if="identity.food.otherNames?.length" class="pf-own">You also call it {{ identity.food.otherNames.map((n) => `“${n.name}”`).join(', ') }}</span>
           <span v-for="i in identity.food.items" :key="i.item" class="pf-own">{{ itemLine(i) }}<FoundFrom v-if="i.found" :found="i.found" /></span></template>
         <template v-else-if="identity.status === 'stale'">Food: <strong>{{ identity.food.name }}</strong>.
           <span class="pf-why">The list of foods has changed since this was chosen, so it isn’t used until you confirm it.</span></template>
@@ -168,6 +172,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
           {{ identity.status === 'none' || identity.status === 'unknown' ? 'Choose' : 'Change food' }}</button>
         <button v-if="identity.food?.own" type="button" class="linkbtn" :disabled="busy" @click="openPanel('food')">Edit this food</button>
         <button v-else-if="identity.status === 'current'" type="button" class="linkbtn" :disabled="busy" @click="openPanel('items')">{{ identity.food.items.length ? 'Change item weights' : 'Add item weight' }}</button>
+        <button v-if="identity.status === 'current'" type="button" class="linkbtn" :disabled="busy" @click="openPanel('names')">{{ identity.food.otherNames?.length ? 'Change other names' : 'Add another name' }}</button>
         <button v-if="identity.foodKey" type="button" class="linkbtn quiet" :disabled="busy" @click="clear">Clear</button>
       </span>
     </p>

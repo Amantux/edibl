@@ -5,6 +5,14 @@ CI** on every release push, so Home Assistant always sees an update.
 
 ## Unreleased
 
+**A barcode remembers what you told Edibl.** Scan it again and the matched food, the pack
+weight and the item weights come back, also after you deleted the product. One product can
+have several barcodes. Allergens are never remembered this way: each pack's label counts for
+itself, and the page says how many labels were not read.
+
+**The add form is steadier.** It keeps what you typed, waits until it knows the unit, adds
+once when you tap twice, and its buttons no longer move while it fills in details.
+
 **Give the weight of one item or one pack.** Tell Edibl what one clove or one tin weighs,
 and it can use that when a recipe asks for grams and you count pieces, or the other way round.
 

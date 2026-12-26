@@ -150,6 +150,12 @@ llm_model:    llama3.1
 model name it knows; blank = `gpt-4o-mini`). OpenAI shuts down
 `gpt-4o-mini`, `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` on 14 January 2027.
 
+**Does your own gateway pass requests on to OpenAI?** Edibl cannot see that, so it shows no
+warning. A blank model or a saved `gpt-4o-mini` stops working there on 14 January 2027 too.
+Before that date, set the model to one that your gateway offers. If you choose `gpt-6-luna`,
+chat may be refused unless the gateway adds `reasoning_effort: none`, because chat uses
+tools. That last point comes from OpenAI's documentation; we have not tried it.
+
 **Anthropic** — `llm_provider: anthropic`, set `llm_api_key`, `llm_model`
 (`claude-opus-4-8`).
 

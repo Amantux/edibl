@@ -5,6 +5,10 @@ CI** on every release push, so Home Assistant always sees an update.
 
 ## Unreleased
 
+**Food names in any alphabet are now told apart.** Edibl compared only the letters a to z, so using up
+"хлеб 500" (bread) could take "молоко 500" (milk). Accents can be left out now: "creme fraiche" finds
+"crème fraîche".
+
 **OpenAI shuts down `gpt-4o-mini` on 14 January 2027, so Edibl now uses `gpt-6-luna`.**
 OpenAI also shuts down `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` that day.
 

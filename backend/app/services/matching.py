@@ -8,20 +8,44 @@ See docs/stock-redesign/adr/0003-matching-service.md.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from ..extensions import db
 from ..models import Product, StockLot
 
 
 def normalize(s: str) -> str:
-    s = (s or "").strip().lower()
-    s = re.sub(r"[^a-z0-9 ]+", " ", s)
+    """Words without case or punctuation. Letters of every alphabet stay, with their
+    marks: without them "молоко 500" and "хлеб 500" were one name."""
+    s = unicodedata.normalize("NFC", (s or "").casefold())
+    s = "".join(c if c.isalpha() or c in "0123456789" or unicodedata.category(c)[0] == "M"
+                else " " for c in s)
     s = re.sub(r"\s+", " ", s).strip()
     # crude singularization so "eggs" ~ "egg", "scallions" ~ "scallion"
     if len(s) > 3 and s.endswith("s") and not s.endswith("ss"):
         s = s[:-1]
     return s
+
+
+@lru_cache(maxsize=4096)
+def _plain(s: str) -> str:
+    """Without accents. Marks of other scripts stay: there they are letters."""
+    return "".join(c for c in unicodedata.normalize("NFD", s) if not "\u0300" <= c <= "\u036f")
+
+
+def _within(part: str, whole: str) -> bool:
+    """`part in whole`, where a letter typed without its accent is that letter too:
+    "cafe" is in "café au lait". Two different accents are two letters: Vietnamese "bơ"
+    is butter and "bò" is beef."""
+    if part in whole:
+        return True
+    if part.isascii() and whole.isascii():
+        return False
+    a, b = (re.findall("[^\u0300-\u036f][\u0300-\u036f]*", s) for s in (part, whole))
+    return any(all(x == y or x == _plain(y) or y == _plain(x) for x, y in zip(a, b[i:]))
+               for i in range(len(b) - len(a) + 1))
 
 
 @dataclass
@@ -59,7 +83,8 @@ SCORE_DESCRIPTION = 0.2
 
 def match_products(gid, query, *, item_types=None, allow_substring=True) -> list[Candidate]:
     """Rank a household's products against `query`. Higher score = better.
-      exact name/barcode 1.0 · alias/concept 0.9 · family 0.8 · substring 0.5
+      exact name/barcode 1.0 · alias/concept, or the name typed without accents 0.9
+      · family 0.8 · substring 0.5
       · brand 0.4/0.3 · category 0.3 · description 0.2.
     The last three are WEAK signals — see MEANINGFUL. They improve ranking and
     surface products a bare name match would miss, but never resolve a mutation
@@ -86,6 +111,8 @@ def match_products(gid, query, *, item_types=None, allow_substring=True) -> list
             score, reasons = SCORE_EXACT, ["barcode"]
         elif np == nq:
             score, reasons = SCORE_EXACT, ["exact name"]
+        elif nq == _plain(np) or np == _plain(nq):
+            score, reasons = SCORE_ALIAS, ["name without accents"]
         elif nq in _concept_terms(p.concept):
             score, reasons = SCORE_ALIAS, ["alias/concept"]
         elif p.family and normalize(p.family) == nq:
@@ -94,17 +121,17 @@ def match_products(gid, query, *, item_types=None, allow_substring=True) -> list
         # "whole milk" find "Milk", but it needs a length floor: a product named
         # "A" is a substring of almost every query, which used to let it outrank
         # genuine matches.
-        elif allow_substring and (nq in np or (len(np) >= 3 and np in nq)):
+        elif allow_substring and (_within(nq, np) or (len(np) >= 3 and _within(np, nq))):
             score, reasons = SCORE_SUBSTRING, ["substring"]
         elif nbrand and nbrand == nq:
             score, reasons = SCORE_BRAND, ["brand"]
-        elif nbrand and nq in nbrand:
+        elif nbrand and _within(nq, nbrand):
             score, reasons = SCORE_BRAND_CONTAINS, ["brand"]
         elif normalize(p.category or "") == nq:
             score, reasons = SCORE_CATEGORY, ["category"]
         # `search_text` is the AI-generated searchable description; `notes` is the
         # household's own. Both are free text, so both are weakest-tier evidence.
-        elif nq in normalize(f"{p.search_text or ''} {p.notes or ''}"):
+        elif _within(nq, normalize(f"{p.search_text or ''} {p.notes or ''}")):
             score, reasons = SCORE_DESCRIPTION, ["description"]
         if score > 0:
             out.append(Candidate(product=p, score=score, reasons=reasons))

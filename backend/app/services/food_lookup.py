@@ -208,9 +208,9 @@ def _packet(out, fields, stored) -> tuple[dict, dict | None]:
     """Serving and pack text for the barcode. ``stored`` is what an earlier scan saved."""
     from flask import current_app
 
-    from .barcode import _from_off
+    from .barcode import _from_off, in_shop
     code, hit, answer = _barcode(fields.get("barcode")), None, {}
-    if code and current_app.config.get("BARCODE_LOOKUP"):
+    if code and not in_shop(code) and current_app.config.get("BARCODE_LOOKUP"):
         try:
             hit = _from_off(code, lambda url: _off_answer(url, answer))
         except Exception as exc:  # noqa: BLE001 - an answer of an unexpected shape

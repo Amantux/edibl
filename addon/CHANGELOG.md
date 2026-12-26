@@ -5,6 +5,12 @@ CI** on every release push, so Home Assistant always sees an update.
 
 ## Unreleased
 
+**Allergy fix: a product could wrongly say that its label declares no allergens.** Barcodes
+that a shop prints itself, as on ham from the counter, are no longer looked up, because the
+answer was about another shop's item. A product that got its allergens that way now says that
+it has not been screened, so please read its label. A label that is saved while Edibl looks
+up the same product is also kept now.
+
 **Allergy fix, for new scans.** If a label's allergen list says "200 grams flour", that is
 now read as wheat and gluten. It was read as "gram flour", which is made of chickpeas.
 Raisins, currants, sultanas and more dried fruit now say "May contain" sulfites. Labels rarely

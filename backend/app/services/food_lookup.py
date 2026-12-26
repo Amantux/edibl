@@ -64,6 +64,7 @@ KINDS = frozenset(
 REASONS = {
     "not_asked": ("skipped", "Not asked for."),
     "no_barcode": ("skipped", "There is no barcode to look up."),
+    "shop_barcode": ("skipped", "This looks like a shop's own barcode, so it can't be looked up."),
     "barcode_lookup_off": ("skipped", "Barcode lookup is switched off on this server."),
     "not_found": ("empty", "Open Food Facts has nothing usable for this barcode."),
     "no_standard_food": ("empty", "No exact match for this name."),
@@ -106,9 +107,12 @@ def _state(code=None) -> dict:
 def _public(fields) -> dict:
     """The ONLY thing about the household's food that leaves for a provider. The form says
     "name, brand and barcode": a category is free text and can be about a person."""
+    from .barcode import in_shop
+    code = _barcode(fields.get("barcode"))
     return {k: plain(fields.get(k), n)
             for k, n in (("name", 120), ("brand", 80))} | {
-        "barcode": _barcode(fields.get("barcode"))}
+        # A shop's own number would find another shop's item.
+        "barcode": "" if in_shop(code) else code}
 
 
 def _barcode(value) -> str:
@@ -239,7 +243,8 @@ def _packet(out, fields, stored) -> tuple[dict, dict | None]:
                 break
         if out.measures or out.weights or out.description:
             return _state(), hit
-    return _state("not_found" if code and current_app.config.get("BARCODE_LOOKUP")
+    return _state("shop_barcode" if in_shop(str(fields.get("barcode") or "")) else
+                  "not_found" if code and current_app.config.get("BARCODE_LOOKUP")
                   else "barcode_lookup_off" if code else "no_barcode"), hit
 
 

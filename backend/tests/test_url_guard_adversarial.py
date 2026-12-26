@@ -53,7 +53,7 @@ def test_complete_refuses_a_file_scheme_base_url_before_any_client_is_built(monk
     cfg = {"provider": "ollama", "base_url": "file:///etc/passwd", "api_key": "k",
            "model": "x", "timeout": 5}
     with pytest.raises(ValueError, match="http or https"):
-        assistant._complete(cfg, "sys", "user")
+        assistant._complete(cfg, "sys", "user", purpose="chat")
     assert opened["n"] == 0, "the guard must refuse a file:// base URL before any client is built"
 
 
@@ -123,7 +123,7 @@ def test_complete_refuses_a_mapped_link_local_base_url(monkeypatch):
     cfg = {"provider": "ollama", "base_url": "http://[::ffff:169.254.169.254]:11434",
            "api_key": "k", "model": "x", "timeout": 5}
     with pytest.raises(ValueError):
-        assistant._complete(cfg, "sys", "user")
+        assistant._complete(cfg, "sys", "user", purpose="chat")
     assert opened["n"] == 0, "the guard must refuse the IPv4-mapped target before any client is built"
 
 
@@ -147,6 +147,6 @@ def test_a_redirect_to_link_local_aborts_the_completion(monkeypatch):
            "api_key": "k", "model": "x", "timeout": 5}
 
     with pytest.raises(ValueError, match="refusing to reach"):
-        assistant._complete(cfg, "sys", "user")
+        assistant._complete(cfg, "sys", "user", purpose="chat")
     assert hops == ["https://api.openai.com/v1/chat/completions"], (
         "the redirect target must never be dialed")

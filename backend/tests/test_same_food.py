@@ -577,3 +577,24 @@ def test_a_very_long_text_does_not_keep_the_server_busy(auth_client, stock):
         r = auth_client.post(f"{API}/plan/check", json=_need(name))
         assert r.get_json()["items"][0]["status"] == "missing"
     assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("name,brand", [
+    ("Pepperoni", "Field Roast"), ("Field Roast Pepperoni", ""), ("Gelatine", "Vegeset"),
+    ("Gelatine", "Vege-Set"), ("Jelly", "Simply Delish"), ("Lard", "Trex"),
+    ("Pepperoni", "Moo"), ("Gelatine", "Moo"), ("Jelly", "Moo"), ("Lard", "Moo"),
+    ("Butter", "Flora"), ("Flora Butter", ""), ("Cream", "Flora")])
+def test_what_is_often_made_without_animals_is_asked_about(name, brand):
+    need = name.replace("Field Roast ", "").replace("Flora ", "")
+    assert same_food.compare(need, name, brand) == same_food.UNSURE
+
+
+@pytest.mark.parametrize("need,name,brand,same", [
+    ("sausages", "Pork Sausages", "", True), ("sunflower oil", "Sunflower Oil", "Flora", True),
+    ("sunflower oil", "Flora Sunflower Oil", "", True),
+    ("vegan butter", "Flora Vegan Butter", "", True), ("butter", "Flora Vegan Butter", "", False),
+    ("pork sausages", "Sausages", "", False), ("beef sausages", "Pork Sausages", "", False),
+    ("halal sausages", "Pork Sausages", "", False), ("vegan sausages", "Pork Sausages", "", False),
+    ("sausages", "Pork and Apple Sausages", "", False), ("olive oil", "Sunflower Oil", "Flora", False)])
+def test_two_questions_that_need_no_person(need, name, brand, same):
+    assert (same_food.compare(need, name, brand) >= same_food.SAME_FOOD) is same

@@ -51,6 +51,9 @@ _ONLY_ASKED = _set("melted softened beaten mashed toasted rinsed drained sifted 
                    "optional room temperature torn roughly lightly plus more serving "
                    "serve dusting greasing garnish needed taste")
 
+# Sausages are of pork unless it says so. Who asks for pork ones does not get any sausage.
+_ONLY_THERE = {"sausage": _set("pork")}
+
 # Harmless elsewhere, but not here: fresh pasta is made with egg.
 _NOT_HARMLESS = {"fresh": _set("pasta noodle lasagne"), "frozen": _set("yogurt"),
                  "tray": _set("milk"), "thin": _set("milk"),
@@ -217,7 +220,7 @@ _IN_FRONT = _FOOD_TOO - _set("cheese pasta spaghetti penne fusilli macaroni ling
 
 # Brands, and the foods that are the ordinary food when it is one of theirs: "Cadbury Eggs"
 # are no eggs, and "Oxo Beef" is no beef. "" is a shop, which sells everything. One that is
-# known for replacing foods (Alpro, Flora) or for a claim (Fairlife) belongs in _MAKERS.
+# known for replacing foods (Alpro) or for a claim (Fairlife) belongs in _MAKERS.
 _DAIRY = """milk butter cream yogurt cheddar parmesan mozzarella feta brie ricotta mascarpone
 gouda halloumi cream_cheese creme_fraiche"""
 _BAKING = "flour sugar cornflour yeast oat baking_powder baking_soda cocoa_powder syrup starch"
@@ -274,6 +277,7 @@ _BRANDS = {_plain(b): _foods(foods) for brands, foods in {
     "illy | lavazza": "coffee", "lea & perrins": "worcestershire_sauce",
     "franks redhot | tabasco | cholula | huy fong": "hot_sauce sriracha",
     "old el paso": "tortilla", "jus rol": "puff_pastry",
+    "flora": "oil",                             # and a maker of vegan spreads: see _MAKERS
 }.items() for b in re.split(r"[|\n]", brands) if b.strip()}
 _BRAND = re.compile(r"\b(?:%s)\b" % "|".join(
     re.escape(b) for b in sorted(_BRANDS, key=len, reverse=True)))
@@ -289,6 +293,7 @@ heura | lightlife | vegenaise | just egg | freee | genius | banza | explore cuis
 vitasoy | sojade | glebe farm | tofurky | squeaky bean | dandies | freedom mallows | udis | clives
 lucky saint | eisberg | seedlip | athletic brewing | big drop | lyres | nozeco
 canderel | truvia | losalt | lo salt
+field roast | vegeset | vege set | simply delish | trex
 """.strip().splitlines() for m in line.split("|")]
 _MAKER = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(m) for m in _MAKERS))
 
@@ -296,7 +301,7 @@ _MAKER = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(m) for m in _MAKERS))
 # caffeine. An unlisted brand on one of them is a question: no list of makers is complete.
 _REPLACED = _set("""milk butter cheese cream creme yogurt custard ghee cheddar parmesan mozzarella
 feta brie ricotta halloumi mascarpone gouda mince beef pork chicken turkey bacon ham sausage burger
-meatball nugget fish tuna salmon prawn shrimp egg mayonnaise honey flour bread roll wrap tortilla
+meatball nugget pepperoni salami chorizo lard suet gelatin gelatine jelly fish tuna salmon prawn shrimp egg mayonnaise honey flour bread roll wrap tortilla
 pasta spaghetti penne fusilli macaroni linguine lasagne noodle couscous cracker biscuit cookie cake
 pastry pizza chocolate oat pesto gravy stock soy
 beer lager ale stout ipa cider wine prosecco cava champagne sangria gin rum vodka whisky whiskey
@@ -449,6 +454,8 @@ def _judge(words, common, head: str, name: str) -> int:
 def maker(name: str, brand: str = "") -> str:
     """Who made it, if they are known for replacing foods and the name says nothing of it."""
     found = _MAKER.search(_plain(f"{brand or ''}, {name}"))
+    if found and found[0] in _BRANDS and _unbranded(name, brand)[1]:
+        return ""                                           # "Sunflower Oil" by Flora
     return found[0] if found and not said_by(name).claims else ""
 
 
@@ -523,7 +530,8 @@ _SHAPES_OF = {"pasta": _set("penne fusilli spaghetti macaroni linguine conchigli
 def _open_question(name: str, brand: str, concept: str, family: str) -> bool:
     """Whether something beside the name leaves open what it is: "Milk" by Oatly, a brand on
     a food it is not known for, or "Milk" in the group "Soy"."""
-    if maker(name, brand) or not _unbranded(name, brand)[1]:
+    says_it = said_by(name).claims and _MAKER.search(_plain(f"{brand}, {name}"))
+    if maker(name, brand) or not (says_it or _unbranded(name, brand)[1]):
         return True
     words = set(_plain(name).split())
     if set(_plain(brand).split()) & _SAYS_MORE - words:
@@ -542,6 +550,14 @@ def _part_of_a_word(one, other) -> bool:
     """"Vollmilch" and "Milch": a language that writes two words as one. Not "eggplant"."""
     return any(len(a) > 2 and a != b and a in b and b not in food_claims.food_words()
                for x, y in ((one, other), (other, one)) for a in x for b in y)
+
+
+def glued(need: str, name: str) -> set[str]:
+    """The words of `name` that only hold a word of the need inside: "erdnussbutter" for
+    "butter". Nobody has read the rest of them."""
+    asked, there = set(_plain(need).split()), set(_plain(name).split())
+    return {w for w in there - asked for a in asked - there
+            if len(a) > 2 and a in w and w not in food_claims.food_words()}
 
 
 def _compare(need: str, name: str, brand: str = "", concept: str = "", family: str = "") -> int:
@@ -566,8 +582,8 @@ def _compare(need: str, name: str, brand: str = "", concept: str = "", family: s
         return UNSURE                                       # "Vollmilch" and "Milch"
     if not foods or _last(need, foods) != _last(name, foods):
         return DIFFERENT
-    asked_only, there_only = one - other - _ONLY_ASKED, other - one
     head = _last(need, foods)
+    asked_only, there_only = one - other - _ONLY_ASKED, other - one - _ONLY_THERE.get(head, set())
     answer = min(_judge(asked_only, common, head, need),
                  _judge(there_only, common, head, name))
     if answer != SAME_FOOD:

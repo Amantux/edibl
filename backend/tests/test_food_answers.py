@@ -142,7 +142,7 @@ def test_what_was_refused_is_no_rival_and_no_offer(auth_client, app, gid, answer
     assert row["status"] == "unmatched" and "candidates" not in row
     # Another "Milk" is taken, without asking which one, also next to a third milk.
     milk = _product(app, gid, "Milk")
-    _product(app, gid, "Whole Milk")
+    _product(app, gid, "Whole Milk", family="Milk")
     with app.app_context():
         found = matching.resolve_for_mutation(gid, "milk")
         assert found.product is not None and found.product.id == milk

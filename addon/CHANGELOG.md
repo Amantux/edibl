@@ -19,6 +19,19 @@ OpenAI also shuts down `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` that day.
 - **When a provider says it has no such model,** Edibl now tells you so, and which setting
   to change. **Update existing data** stops with that message.
 
+**Give the weight of one item or one pack.** Tell Edibl what one clove or one tin weighs,
+and it can use that when a recipe asks for grams and you count pieces, or the other way round.
+
+**"Look it up" finds a weight for you.** It is in the forms where you enter one. It checks
+the packet's text and Edibl's own list of foods first, which is free. If barcode lookup is on,
+that sends the barcode to Open Food Facts.
+
+- **"Search the web" and "Read a label photo" use your AI provider and cost a little each
+  time.** They run only when you press them. The search sends the name, brand and barcode;
+  the photo button sends only the photo.
+- Each number shows where it comes from. Nothing is saved until you choose it and save the
+  form, and it counts as an estimate until you type your own.
+
 **Allergy fix, for new scans.** If a label's allergen list says "200 grams flour", that is
 now read as wheat and gluten. It was read as "gram flour", which is made of chickpeas.
 Raisins, currants, sultanas and more dried fruit now say "May contain" sulfites. Labels rarely

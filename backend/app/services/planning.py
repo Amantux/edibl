@@ -221,7 +221,8 @@ def analyze_demand_phased(gid, demand):
                     if conv is None:
                         continue
                     take = min(conv, remaining_to_deduct)
-                    remaining_in_lot = qty - take
+                    # `take` is in the demanded unit, the lot in its own.
+                    remaining_in_lot = qty - take * (qty / conv) if conv else 0
                     if remaining_in_lot <= 0:
                         lots.remove(lot_info)
                     else:

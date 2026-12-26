@@ -150,6 +150,12 @@ def test_a_key_typed_for_home_assistant_is_not_shown_as_saved(app, auth_client, 
     assert wire[0][1]["authorization"] == f"Bearer {SUPERVISOR}"
 
 
+def test_an_old_key_row_for_home_assistant_is_not_shown_as_saved(app, auth_client, gid):
+    _env(app)
+    _store(app, gid, enrich_provider="homeassistant", enrich_api_key=K)
+    assert auth_client.get(JOB).get_json()["enrich"]["apiKeySet"] is False
+
+
 def test_a_new_job_key_replaces_the_recorded_provider(app, auth_client, gid, wire):
     _env(app)
     _put(auth_client, JOB, {"enrich": {"provider": "openai", "apiKey": K}})
@@ -548,9 +554,12 @@ class _History:
             assert r.status_code == 200, r.get_json()
 
     def step(self):
-        op = self.rng.choice(["chat", "chat-provider", "chat-blank", "chat-value", "job",
-                              "job-provider", "job-blank", "job-value", "reset", "restart",
-                              "env"])
+        ops = ["chat", "chat-provider", "chat-blank", "chat-value", "job", "job-provider",
+               "job-blank", "job-value", "reset", "restart", "env"]
+        if len(self.log) == 1 and self.log[0][0] == "old install":
+            # A switch as the first thing after an upgrade: nothing is recorded yet.
+            ops = ["chat-provider", "job-provider", "reset", "env"]
+        op = self.rng.choice(ops)
         a = self.rng.choice(AREAS)
         pick = self.rng.choice(VENDORS + ("homeassistant",))
         body, before = None, (self.ui, dict(self.area))

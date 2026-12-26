@@ -143,6 +143,70 @@ def test_a_brands_page_has_to_be_about_this_food_alone(title):
     assert ev.facts("Net weight 340 g", ev.Subject("Honey", "Rowse", title)) == []
 
 
+# From the third review. Each would be shown as "net weight 340 g" without what it says.
+@pytest.mark.parametrize("text", [
+    "This is not the net weight 340 g.", "The jar no longer has the net weight 340 g",
+    "Do not trust the printed net weight 340 g.", "Until 2019 the jar had a net weight 454 g.",
+    "We could not confirm the net weight 340 g.", "For the family size see net weight 1 kg.",
+    "The Manuka version has a net weight 250 g.", "Our jam has a net weight 370 g.",
+    "Allow for a jar of 200 g on top of the net weight 340 g",
+    "The smaller squeezy bottle has a net weight 250 g", "Minimum drained weight 240 g",
+    "Our larger catering tub for restaurants, net weight 3 kg.",
+    "This family value pack has a net weight 2 kg.", "Never had a net weight 500 g.",
+    "Isn't the net weight 500 g.", "Prior to June the net weight 500 g.",
+    "Discontinued size, net weight 500 g.", "Free sample net weight 50 g.",
+    "Honey per piece serving size 1 tbsp (21 g)",
+    "The low sugar version has a serving size 1 tbsp (15 g)",
+    "Do not confuse this with serving size 1 tbsp (17 g)",
+    "After you add hot tea the serving size 1 cup (240 g)",
+    "With porridge and fruit added serving size 1 cup (240 g)",
+    "This jar does not have the net weight 340 g net weight 340 g",
+    # A line that runs on into the next.
+    "The jar can never have\nnet weight 340 g", "The jar can never have\nNet weight 340 g",
+    "Our new jar is lighter than ever\nNet weight 340 g", "Nobody should ever believe that\n1 cup honey = 240 g",
+    "Including the glass jar and lid\n1 cup honey = 540 g",
+])
+def test_a_quote_is_the_whole_sentence_or_nothing(text):
+    assert _say(text, "Honey") == [] and _say(text, "Honey", "Rowse Honey", "Rowse") == []
+
+
+def test_a_label_on_one_line_is_still_read():
+    for text in ("Honey net weight 340 g", "Rowse Honey, Net weight 340 g",
+                 "Nutrition facts Calories 60 Total Fat 0 g Net weight 340 g",
+                 "The jar can never have dust. Net weight 340 g", "All honey is lovely!\nNet weight 340 g",
+                 "1 cup flour = 120 g\nNet weight 340 g"):
+        assert _say(text, "Honey", "Rowse Honey", "Rowse") == [("net", 340)], text
+
+
+@pytest.mark.parametrize("size", [
+    "1 cup = 225 ml", "A cup is 225 ml", "1 cup = 300 ml", "1 cup = 2.5 dl", "1 cup = 1/4 litre",
+    "1 cup = 25 cl", "1 cup holds 0.25 l", "1 tbsp = 17.7 ml", "1 tbsp = 18 ml", "2 tbsp (40 ml)",
+    "1/2 cup (125 ml)", "We use a 225 ml cup", "Our 225-ml measuring cup", "1 teaspoon is 6 millilitres",
+    "All our cups hold 250 ml", "250 ml metric cup"])
+def test_a_cup_or_spoon_of_another_size_withdraws_them_all(size):
+    for text in (f"{size}. {GOOD}", f"{GOOD}. {size}."):
+        assert _say(text, "Honey") == []
+
+
+@pytest.mark.parametrize("size", [
+    "1 cup = 240 ml", "1 cup = 236.6 ml", "1/2 cup (120 ml)", "1/3 cup (80 ml)", "2 tbsp (30 ml)",
+    "1 tbsp = 15 ml", "1 tsp (5 ml)", "2 cups = 480 ml"])
+def test_the_us_sizes_do_not(size):
+    assert _say(f"{size}. {GOOD}", "Honey") == [(1, "cup", 340)]
+
+
+def test_a_us_cup_in_other_metric_units_is_one():
+    for size, other in (("24 cl", False), ("2.4 dl", False), ("0.24 litres", False), ("24 dl", True)):
+        assert ev._other_cup(f"1 cup = {size}") is other
+
+
+@pytest.mark.parametrize("more", ["To 360 g", "to 360 g", "+ 20 g", "+20 g", "-360 g", "\u2013 360 g",
+                                  "Or 360 g", "or 12 oz", "To 360 g."])
+def test_a_figure_that_goes_on_in_the_next_line_is_dropped(more):
+    for text in (GOOD, "Net weight 340 g", "Serving size 1 cup (340 g)"):
+        assert _say(f"{text}\n{more}", "Honey") == []
+
+
 def test_a_label_counts_only_under_this_food():
     label = "Nutrition facts\nServing size 1 tbsp (21 g)\nCalories 60\nNet weight 340 g"
     assert _say(label, "Honey") == [(1, "tbsp", 21), ("net", 340)]

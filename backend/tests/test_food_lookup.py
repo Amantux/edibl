@@ -20,6 +20,7 @@ from app.config import Config
 from app.extensions import db, limiter
 from app.models import AiUsageDaily, Group, Location, Product, StockLot, User
 from app.services import barcode, food_lookup, food_reference, food_web_search
+from app.services.food_evidence import TEXT_MAX, lines
 from app.services.settings import set_ai_budget
 
 URL = "/api/v1/products/lookup"
@@ -180,7 +181,7 @@ def test_each_search_ends_in_the_same_proposal(auth_client, wire, use, provider,
     assert out["status"]["web"] == {"status": "ok", "reason": None, "message": None}
     m, = from_web(out)
     assert (m["amount"], m["unit"], m["grams"], m["gramsPerMl"]) == (1, "tbsp", 15, 1.014)
-    assert m["caution"] is None and m["quote"] == "Serving size 1 tbsp (15 g)"
+    assert m["caution"] == [] and m["quote"] == "Serving size 1 tbsp (15 g)"
     assert {"id": m["sources"][0], "kind": "web", "title": "Sunita Tahini",
             "url": PAGE} in out["sources"]
     assert [(w["per"], w["kind"], w["grams"]) for w in out["weights"]] == [("pack", "net", 280)]
@@ -226,6 +227,45 @@ def test_the_web_is_searched_only_when_asked(auth_client, wire, use):
         out = auth_client.post(URL, json={"name": "Tahini", **body}).get_json()
         assert out["status"]["web"]["reason"] == "not_asked"
     assert wire.requests == [] and out["usage"] == {"aiCalls": 0, "searches": 0}
+
+
+def test_the_lookup_itself_leaves_the_web_out_unless_told(app, wire, use, auth_client, gid):
+    use("anthropic")
+    with app.app_context():
+        out = food_lookup.lookup(gid, {"name": "Tahini"})
+    assert out["status"]["web"]["reason"] == "not_asked" and wire.requests == []
+
+
+@pytest.mark.parametrize("pad", [" ", "\n", "Tahini. "])
+def test_a_page_cut_after_a_number_offers_nothing(auth_client, wire, use, pad):
+    """The cut is at a number of characters of the raw page, before spaces collapse."""
+    use("ollama", search_key="sk")
+    text = "Net weight 280 g"
+    room = TEXT_MAX - len(text)
+    if pad == "\n":
+        room = room // 3 + 1          # each becomes a sign and two spaces
+    before = (pad * (room // len(pad))).ljust(room)
+    wire.reply = {"weights": [{"per": "pack", "grams": 280, "excerpt": 1, "quote": text}]}
+    wire.pages = [(PAGE, "Sunita Tahini", before + text)]
+    assert ask(auth_client)["weights"]
+    wire.pages = [(PAGE, "Sunita Tahini", (before + text).rjust(TEXT_MAX) + " with the jar")]
+    assert ask(auth_client)["weights"] == []
+
+
+def test_a_page_that_grows_past_the_limit_is_marked_as_cut():
+    page = "Tahini.\n" * 2_300          # a line end becomes three characters
+    assert len(page) < TEXT_MAX and lines(page).endswith(" ...")
+    assert not lines("Tahini.\n" * 1_000).endswith("...")
+
+
+def test_every_caution_that_applies_is_given(auth_client, wire, use):
+    use("ollama", search_key="sk")
+    wire.pages = [(PAGE, "Rowse Runny Honey", "Serving size 1 cup (450 g)")]
+    wire.reply = {"measures": [{"amount": 1, "unit": "cup", "grams": 450, "excerpt": 1,
+                                "quote": "Serving size 1 cup (450 g)"}]}
+    m, = from_web(ask(auth_client, name="Honey", brand="Rowse"))
+    assert m["caution"] == ["may be another variety", "far from the usual weight",
+                            "sources disagree"]
 
 
 # --- no search available ----------------------------------------------------------
@@ -375,11 +415,24 @@ def test_a_page_cannot_reach_through_the_reader(auth_client, wire, use, attack, 
 
 @pytest.mark.parametrize("url", ["javascript:alert(1)", "data:text/html,x", "ftp://a.example/x",
                                  "https://user:pw@a.example/", "https://a.example/\"><b>",
-                                 "//a.example", "", None, "https://a.example/" + "x" * 600])
+                                 "//a.example", "", None, "https://a.example/" + "x" * 600,
+                                 *(f"http://{h}/x" for h in (
+                                     "localhost", "localhost.", "app.localhost", "127.0.0.1", "127.1",
+                                     "2130706433", "0x7f.1", "0x7f.0.0.0x1", "[::1]", "[fd00::1]", "10.0.0.8",
+                                     "192.168.1.1:8123", "169.254.169.254", "93.184.216.34", "supervisor",
+                                     "homeassistant.local", "nas.lan", "x.internal", "x.home.arpa",
+                                     "%6cocalhost", "a.%6cocal", "a.loc%61l", "x.a\u3002localhost", "127\u30020\u30020\u30021",
+                                     "a.local\uff48ost", "a\u3002localhost"))])
 def test_only_plain_web_links_become_sources(auth_client, wire, use, url):
     use("ollama", search_key="sk")
     wire.pages = [(url, "Tahini", TEXT)]
     assert ask(auth_client)["status"]["web"]["reason"] == "no_results"
+
+
+def test_an_ordinary_public_address_is_a_link():
+    for url in ("https://www.shop.co.uk/a?b=1", "http://shop.example:8080/", "https://b\u00fccher.example/",
+                "https://xn--bcher-kva.example/", "https://local.example/", "https://1-2-3.example/"):
+        assert food_web_search._link(url) == url
 
 
 def test_a_link_the_search_did_not_return_is_not_a_source(auth_client, wire, use):
@@ -436,7 +489,7 @@ def test_a_page_about_a_variety_of_it_says_so(auth_client, wire, use):
     use("ollama", search_key="sk")
     wire.pages = [(PAGE, "Sunita Smooth Tahini", TEXT)]
     out = ask(auth_client)
-    assert [r["caution"] for r in from_web(out) + out["weights"]] == ["may be another variety"] * 2
+    assert [r["caution"] for r in from_web(out) + out["weights"]] == [["may be another variety"]] * 2
     wire.pages = [(PAGE, "Smooth Tahini", TEXT)]
     assert from_web(ask(auth_client)) == []
 
@@ -492,11 +545,11 @@ def test_sources_that_disagree_are_both_shown_and_flagged(auth_client, wire, use
          "quote": "1 cup mystery spread = 160 g"}]}
     out = ask(auth_client, name="Mystery spread", brand="")
     assert [(m["grams"], m["caution"]) for m in out["measures"]] == [
-        (15, "sources disagree"), (160, "sources disagree")]
+        (15, ["sources disagree"]), (160, ["sources disagree"])]
     wire.pages[1] = ("https://b.example/", "Mystery spread", "1 cup mystery spread = 245 g")
     wire.reply["measures"][1].update(grams=245, quote="1 cup mystery spread = 245 g")
     out = ask(auth_client, name="Mystery spread", brand="")
-    assert [m["caution"] for m in out["measures"]] == [None, None]
+    assert [m["caution"] for m in out["measures"]] == [[], []]
 
 
 def test_pack_weights_that_disagree_are_flagged_too(app, auth_client, wire, use):
@@ -505,7 +558,7 @@ def test_pack_weights_that_disagree_are_flagged_too(app, auth_client, wire, use)
     wire.off = {"status": 1, "product": {"product_name": "Tahini", "quantity": "500 g"}}
     out = ask(auth_client, barcode="5000000000001")
     assert [(w["grams"], w["caution"]) for w in out["weights"]] == [
-        (500, "sources disagree"), (280, "sources disagree")]
+        (500, ["sources disagree"]), (280, ["sources disagree"])]
 
 
 def test_every_conflicting_row_is_shown(auth_client, wire, use):
@@ -519,7 +572,7 @@ def test_every_conflicting_row_is_shown(auth_client, wire, use):
                       "quote": "1 cup tahini = 90 g"}]}
     out = ask(auth_client)
     assert len(out["measures"]) == 10 and all(
-        m["caution"] == "sources disagree" for m in out["measures"])
+        "sources disagree" in m["caution"] for m in out["measures"])
 
 
 def test_a_photo_row_says_so_until_a_page_says_the_same(auth_client, wire, use):
@@ -527,10 +580,10 @@ def test_a_photo_row_says_so_until_a_page_says_the_same(auth_client, wire, use):
     wire.photo = {"servingSize": "1 tablespoon (15 g)"}
     raw = _b64(_jpeg((0xDB, b"t")))
     m, = ask(auth_client, image=raw, web=False)["measures"]
-    assert (m["quote"], m["caution"]) == ("1 tablespoon (15 g)", "read from a photo")
+    assert (m["quote"], m["caution"]) == ("1 tablespoon (15 g)", ["read from a photo"])
     m, = ask(auth_client, image=raw)["measures"]
     assert (m["quote"], m["caution"], len(m["sources"])) == (
-        "Serving size 1 tbsp (15 g)", None, 2)
+        "Serving size 1 tbsp (15 g)", [], 2)
 
 
 def test_a_row_foodcore_also_has_shows_the_pages_sentence_and_its_link(auth_client, wire, use):
@@ -545,12 +598,13 @@ def test_a_row_foodcore_also_has_shows_the_pages_sentence_and_its_link(auth_clie
     assert [kinds[i] for i in m["sources"]] == ["web", "foodcore"]
     wire.photo = {"servingSize": "1 cup (339 g)"}
     m = ask(auth_client, name="Honey", brand="", web=False, image=_b64(_jpeg()))["measures"][0]
-    assert (m["quote"], m["caution"]) == ("1 cup (339 g)", "read from a photo")
+    assert (m["quote"], m["caution"]) == ("1 cup (339 g)", ["read from a photo"])
 
 
 @pytest.mark.parametrize("grams,caution", [
-    (430, "far from the usual weight"), (240, "far from the usual weight"),
-    (400, "sources disagree"), (345, None)])
+    (430, ["far from the usual weight", "sources disagree"]),
+    (240, ["far from the usual weight", "sources disagree"]),
+    (400, ["sources disagree"]), (345, [])])
 def test_a_weight_far_from_foodcores_says_so(auth_client, wire, use, grams, caution):
     """FoodCore: a cup of honey is 339 g."""
     use("ollama", search_key="sk")
@@ -624,7 +678,7 @@ def test_a_label_photo_is_read_without_its_metadata(auth_client, wire, use):
     assert out["status"]["photo"]["status"] == "ok"
     assert [m["grams"] for m in out["measures"]] == [15]
     assert [(w["kind"], w["grams"]) for w in out["weights"]] == [("net", 300), ("drained", 180)]
-    assert {r["caution"] for r in out["measures"] + out["weights"]} == {"read from a photo"}
+    assert [r["caution"] for r in out["measures"] + out["weights"]] == [["read from a photo"]] * 3
     assert "gluten" not in json.dumps(out)
     sent = json.loads(wire.sent_to("gateway")[0][2])["messages"][1]["content"][1]
     image = base64.b64decode(sent["image_url"]["url"].split(",", 1)[1])

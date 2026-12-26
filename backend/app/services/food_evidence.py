@@ -119,6 +119,7 @@ _FIELD = re.compile(rf"{_WEIGHT}(?:\s?(?:℮|e))?(?:\s?\((?:drained\s(?:weight\s
                     rf"(?P<drained>{_N}\s?{_G})(?:\sdrained)?\))?", re.I)
 
 _SOME_WEIGHT = re.compile(rf"{_N}\s?(?:{_WT})", re.I)
+_GOES_ON = re.compile(r"(?:to|or|[-+±−–—])\s?[0-9]", re.I)
 
 # --- what withdraws them ---------------------------------------------------------------
 
@@ -130,7 +131,12 @@ _PER_100 = re.compile(r"\bcalori|\bk?cal\b|\bnutrition|\bper\s100\s?(?:g|ml)", r
 # A cup or spoon that is not the US one.
 _OTHER_CUP = re.compile(
     r"\b(?:metric|imperial|uk|british|britain|aussie|australian?|au|nz|zealand|canad\w+|japan\w*|"
-    r"teacup|rice\scooker|(?:20|180|200|250|284)\s?-?ml)\b", re.I)
+    r"teacup|rice\scooker)\b", re.I)
+# "1 cup = 250 ml", "2 tbsp (40 ml)", "a 250 ml cup".
+_SPOONS = r"(?P<unit>cup|tablespoon|tbsp|tbs|teaspoon|tsp)s?\b\.?"
+_MILLILITRES = rf"(?P<size>{_N})\s?-?(?P<metric>millilit(?:er|re)s?|ml|cl|dl|lit(?:er|re)s?|l)\b"
+_CUP_SIZES = (re.compile(rf"(?:(?P<n>{_N})\s?)?\b{_SPOONS}[^0-9.;•]{{0,40}}{_MILLILITRES}", re.I),
+              re.compile(rf"{_MILLILITRES}[ -]+(?:[a-z]{{1,12}}[ -]+){{0,2}}{_SPOONS}", re.I))
 # The food in another state, or a figure the page itself doubts.
 _CHANGED = re.compile(
     r"\b(?:cooked|cooking|boil\w*|steamed|grilled|toast\w*|prepared|melted|whipped|wilted|sifted|"
@@ -273,30 +279,36 @@ def _close(a, b, by=0.01) -> bool:
 
 
 # Where a statement can end, and where a printed label starts a new line.
+# (Only a place to look: ``_leads_in`` sees to it that the sentence did begin there.)
 _END = re.compile(
     r"[;•]|[!?]+(?=\s|$)|\.(?=\s|$)|\s?[,/|]?\s(?=(?:serving\ssize|(?:net|drained)\s(?:weight|wt))\b)", re.I)
 _ABBREVIATED = re.compile(r"(?:^|[\s(0-9])(?:no|wt|vol|approx|tbsps?|tsps?|tbs|fl|lbs?|ca)$|^\s*$", re.I)
 
 
-def _statements(text) -> list[tuple[int, int, bool]]:
-    """(start, end, is it asked or exclaimed) of every statement, in order."""
-    out, start = [], 0
+def _statements(text) -> list[tuple[int, int, bool, int]]:
+    """(start, end, is it asked or exclaimed, what stands before it) of every statement, in
+    order. Before it: 2 the end of a sentence, 1 the end of a line, 0 more of its sentence."""
+    out, start, before = [], 0, 2
     for m in _END.finditer(text):
         a, b = m.span()
         if m.group() == "." and _ABBREVIATED.search(text[max(start, a - 12):a]):
             continue
-        out.append((start, a, m.group()[0] in "?!"))
-        start = b
-    out.append((start, len(text), False))
-    trimmed = ((a + len(text[a:b]) - len(text[a:b].lstrip()), a + len(text[a:b].rstrip()), q)
-               for a, b, q in out)
-    return [(a, b, q) for a, b, q in trimmed if a < b]
+        out.append((start, a, m.group()[0] in "?!", before))
+        ended = 2 if m.group()[0] in ".;!?" else int(m.group() == "•")
+        # Nothing between two ends: the stronger one counts.
+        before, start = ended if text[start:a].strip() else max(before, ended), b
+    out.append((start, len(text), False, before))
+    trimmed = ((a + len(text[a:b]) - len(text[a:b].lstrip()), a + len(text[a:b].rstrip()), *more)
+               for a, b, *more in out)
+    return [s for s in trimmed if s[0] < s[1]]
 
 
 def lines(text) -> str:
-    """``normalise`` for a page: a line that starts afresh starts a new statement."""
-    return normalise(re.sub(r"[ \t]*[\r\n]\s*(?:[-*•]\s)?(?![a-zà-ÿ\s])", " • ",
-                            str(text or "")[:TEXT_MAX]))
+    """``normalise`` for a page: a line that starts afresh starts a new statement. A page
+    that is too long ends in " ...": what stands there may be half a statement."""
+    raw = str(text or "")
+    s = re.sub(r"[ \t]*[\r\n]\s*(?:[-*•]\s)?(?![a-zà-ÿ\s])", " • ", raw[:TEXT_MAX])
+    return normalise(s) + (" ..." if max(len(raw), len(s)) > TEXT_MAX else "")
 
 
 # --- what a text says -------------------------------------------------------------------
@@ -357,6 +369,22 @@ def _aside(s, food, longest=4) -> bool:
     return len(words) <= longest and bool(set(words) - {*food.name, *food.brand, *_LABEL_STEMS})
 
 
+def _other_cup(text) -> bool:
+    """Does the page say a cup or spoon holds anything but the US size?"""
+    for m in (m for pattern in _CUP_SIZES for m in pattern.finditer(text)):
+        n = number(m.groupdict().get("n")) or 1
+        us = millilitres(n, canonical_unit(m["unit"].lower()))
+        size = {"m": 1, "c": 10, "d": 100, "l": 1000}[m["metric"][0].lower()] * (number(m["size"]) or 0)
+        if not _close(size, us, 0.02):
+            return True
+    return bool(_OTHER_CUP.search(text))
+
+
+def _leads_in(s, food) -> bool:
+    """Is this the start of a sentence, and not a line of the label or the food's name?"""
+    return not {*food.name, *food.brand, *_LABEL_LINE}.issuperset(_stems(_NUTRIENT.sub(" ", s)))
+
+
 def facts(text, food) -> list[dict]:
     """Every weight ``text`` offers for ``food``: {per: measure|item|pack, …, grams, span,
     number (the part that has to be quoted), variety (the page may be about another one)}."""
@@ -366,25 +394,33 @@ def facts(text, food) -> list[dict]:
 
 
 def _facts(text, food) -> list[dict]:
-    parts = [(a, b, q, text[a:b]) for a, b, q in _statements(text)]
+    parts = [(a, b, q, before, text[a:b]) for a, b, q, before in _statements(text)]
     plain_rows = [_row(s) or _label_line(s) or bool(_LABELLED.fullmatch(s) or _MARKED.fullmatch(s))
                   for *_, s in parts]
     page = food.without_name(" • ".join(
         [food.title, *(s for (*_, s), row in zip(parts, plain_rows) if not row)]))
     # A cup's size can stand in a row of its own: "1 cup = 250 ml".
-    other_cup, several = food.abroad or _OTHER_CUP.search(
-        food.without_name(f"{food.title} • {text}")), _SEVERAL.search(page)
+    other_cup = food.abroad or _other_cup(food.without_name(f"{food.title} • {text}"))
+    several = _SEVERAL.search(page)
     # "1 egg = 6 g" on a page about nutrition is its protein. A label is one, too.
     nutrition = _PER_100.search(f"{food.title} • {text}")
     changed = _CHANGED.search(page) or _NUTRIENT.search(page)
     out, heading = [], ""
-    for i, (a, b, question, s) in enumerate(parts):
+    unsaid = False              # does its sentence, or a line that runs on, say more before it?
+    for i, (a, b, question, before, s) in enumerate(parts):
+        if before == 0:
+            unsaid = unsaid or _leads_in(parts[i - 1][-1], food)
+        else:
+            unsaid = before == 1 and i > 0 and not plain_rows[i - 1] and _leads_in(
+                parts[i - 1][-1], food)
         above = heading
         if not plain_rows[i] and set(_stems(s) or "x") - _LABEL_STEMS:
             heading = s
         if question or b - a > QUOTE_MAX:
             continue
-        after = "" if i + 1 == len(parts) else parts[i + 1][3]
+        after = "" if i + 1 == len(parts) else parts[i + 1][-1]
+        if unsaid or _GOES_ON.match(after):
+            continue
         if after and plain_rows[i + 1] and not _SOME_WEIGHT.fullmatch(after):
             after = ""              # another line of the label or the table
         named = False

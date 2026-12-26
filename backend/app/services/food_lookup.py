@@ -136,7 +136,7 @@ class _Proposal:
     @staticmethod
     def _add(rows, row, same):
         """Append, or credit the row that already says this to one more source. The first
-        source is the one the quote and the caution are from."""
+        source is the one the quote and the cautions are from."""
         for old in rows:
             if all(old[k] == row[k] for k in same):
                 better = row["quote"] and (not old["quote"] or old["caution"] and not row["caution"])
@@ -147,7 +147,8 @@ class _Proposal:
         rows.append(row)
 
     def add(self, found, source, quote=None, caution=None):
-        row = {"grams": found["grams"], "quote": quote, "caution": caution, "sources": [source]}
+        row = {"grams": found["grams"], "quote": quote, "caution": [caution] if caution else [],
+               "sources": [source]}
         if found["per"] == "measure":
             amount, unit = found["amount"], found["unit"]
             density = found["grams"] / millilitres(amount, unit)
@@ -167,19 +168,18 @@ class _Proposal:
                 self.add(f, source, quoted(text, f), caution)
 
     def warn(self, usual):
-        """Give every row without one its caution. ``usual``: FoodCore's grams per ml."""
+        """Add the cautions that come from comparing. ``usual``: FoodCore's grams per ml."""
         def differ(a, rows, *same, size="grams"):
             return any(_apart(a[size], b[size]) > DISAGREEMENT for b in rows
                        if all(a[k] == b[k] for k in same))
-        # Before any is changed: a row counts whatever its own caution is.
-        far = [a for a in self.measures if usual and a["caution"] != PHOTO and all(
-            abs(a["gramsPerMl"] - u) > FAR * u for u in usual)]
-        apart = [a for a in self.measures if differ(a, self.measures, size="gramsPerMl")]
-        apart += [a for a in self.weights if differ(a, self.weights, "per", "item", "kind")]
-        for a in far:
-            a["caution"] = UNUSUAL
-        for a in apart:
-            a["caution"] = a["caution"] or DISAGREE
+        for a in self.measures:
+            if usual and all(abs(a["gramsPerMl"] - u) > FAR * u for u in usual):
+                a["caution"].append(UNUSUAL)
+            if differ(a, self.measures, size="gramsPerMl"):
+                a["caution"].append(DISAGREE)
+        for a in self.weights:
+            if differ(a, self.weights, "per", "item", "kind"):
+                a["caution"].append(DISAGREE)
 
 
 def _apart(a, b) -> float:

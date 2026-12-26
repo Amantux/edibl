@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from itertools import islice
 from urllib.parse import urlsplit
@@ -34,7 +35,7 @@ import httpx
 
 from . import ai_usage, assistant, enrich
 from .ai_connections import VENDOR_URLS
-from .food_evidence import TEXT_MAX, label, lines
+from .food_evidence import label, lines
 from .url_guard import EndpointUnreachable, GuardRejected, same_origin
 
 PURPOSE = "food-lookup"
@@ -43,6 +44,9 @@ MAX_SOURCES = 5
 MAX_ROWS = 60                # citations or snippets looked at
 MAX_BODY = 2 * 1024 * 1024
 _SEARCH_TOKENS = 4096
+# Endings that only mean something on a private network or this machine.
+_HOME = {"localhost", "local", "localdomain", "internal", "intranet", "private", "lan", "home",
+         "corp"}
 
 
 @dataclass(frozen=True)
@@ -147,14 +151,24 @@ def failure_code(exc) -> str:
     return "provider_error"
 
 
+def _public_name(host) -> bool:
+    """Is this the name of a public site? Not an address in any spelling ("127.1",
+    "0x7f.1", "[::1]"), nor a name for something at home. Names are not resolved."""
+    host = unicodedata.normalize("NFKC", host).replace("\u3002", ".").lower().rstrip(".")
+    last = host.rpartition(".")[2]
+    return ("." in host and not re.search(r"[%:\[\]]", host) and last[:1].isalpha()
+            and last not in _HOME and not host.endswith(".home.arpa"))
+
+
 def _link(url) -> str:
-    """An http(s) address safe to show as a link, or ""."""
+    """An http(s) address of a public site, safe to show as a link, or ""."""
     url = str(url or "")
     if len(url) > 500 or any(c.isspace() or c in "<>\"'`\\" or not c.isprintable() for c in url):
         return ""
     try:
         parts = urlsplit(url)
-        ok = parts.scheme in ("http", "https") and parts.hostname and "@" not in parts.netloc
+        ok = (parts.scheme in ("http", "https") and "@" not in parts.netloc
+              and _public_name(parts.hostname or ""))
     except ValueError:
         return ""
     return url if ok else ""
@@ -169,8 +183,6 @@ def _collect(rows) -> list[Evidence]:
     pages = {}
     for url, title, text in islice(rows, MAX_ROWS):
         url, text = _link(url), lines(text)
-        if len(text) >= TEXT_MAX:
-            text += " ..."          # cut: what stands there may be half a statement
         if not url or not text:
             continue
         old = pages.get(url)

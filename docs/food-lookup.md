@@ -1,9 +1,22 @@
 # Look a food up
 
-`POST /api/v1/products/lookup` gathers what is known about a food and returns a
-**suggestions a person accepts one by one**. Nothing in it is verified. It saves nothing (AI usage is counted) and runs
-only when called. Code: `backend/app/services/food_lookup.py`, `food_evidence.py`
-(numbers and text), `food_web_search.py` (the searches).
+`POST /api/v1/products/lookup` gathers what is known about a food and returns
+**suggestions a person accepts one by one**. Nothing in it is verified. It saves nothing
+(AI usage is counted) and runs only when called. Code: `backend/app/services/food_lookup.py`,
+`food_evidence.py` (numbers and text), `food_web_search.py` (the searches).
+
+## What the screen must do
+
+Some rows are wrong, and only the person can tell. So the form has to:
+
+1. Show the `quote`, the page's title, its link and every `caution` beside each number.
+2. Preselect nothing.
+3. Have no "accept all": each row is accepted on its own.
+4. Show the division for items: "3 cookies (34 g)" is 34 / 3 = 11.33 g each.
+5. Put rows that disagree side by side.
+6. Give the paid search its own button, and never repeat it automatically.
+7. Show each source's `message`, so that a missing answer has its reason.
+8. Bind everything as text, never as HTML.
 
 ## Request
 
@@ -28,13 +41,13 @@ busy.
   "description": {"text": "Tahini", "sources": ["s1"]},
   "measures": [
     {"amount": 1, "unit": "tbsp", "grams": 15, "gramsPerMl": 1.014,
-     "quote": "Serving size 1 tbsp (15 g)", "caution": null, "sources": ["s1"]}
+     "quote": "Serving size 1 tbsp (15 g)", "caution": [], "sources": ["s1"]}
   ],
   "weights": [
     {"per": "pack", "item": null, "kind": "net", "grams": 280,
-     "quote": "Net weight 280 g", "caution": null, "sources": ["s1"]},
+     "quote": "Net weight 280 g", "caution": [], "sources": ["s1"]},
     {"per": "item", "item": "cookies", "kind": null, "grams": 11.33,
-     "quote": "Serving size 3 cookies (34 g)", "caution": null, "sources": ["s1"]}
+     "quote": "Serving size 3 cookies (34 g)", "caution": [], "sources": ["s1"]}
   ],
   "otherNames": [{"name": "Sesame paste", "sources": ["s1"]}],
   "foods": [{"foodKey": "usda:169640", "name": "Honey", "datasetVersion": "SR Legacy 2018-04",
@@ -61,11 +74,10 @@ busy.
 - `per` is `item` (grams for one; `item` is the source's own word, which may be a
   plural) or `pack` (`kind` is `net` or `drained`, never mixed).
 - `quote` is the whole sentence or label line the number was read from, exactly as it
-  stands in the text the source returned. Show it with the link of the first of
-  its `sources`, which it is from, so the person
-  can judge. A web number whose sentence is not in that text is not returned. It is null
+  stands in the text the source returned. It is from the first of the row's `sources`:
+  show that one's title and link with it. A web number whose sentence is not in that text is not returned. It is null
   only for FoodCore's own rows. A photo's quote is what the model copied from it.
-- `caution` is null or one of these, to show as it is. The first that applies is given:
+- `caution` is a list, to show as it is. It is empty, or has every one of these that applies:
 
   | `caution` | |
   |---|---|
@@ -74,14 +86,15 @@ busy.
   | `may be another variety` | The page is about this brand's food, but its title says more. |
   | `sources disagree` | Another row differs by more than 15%. Both are listed, never an average. |
 
-  Null does not mean right: FoodCore has no figure for many foods, and none for the
+  Empty does not mean right: FoodCore has no figure for many foods, and none for the
   weight of one item or a pack.
 - Rows come best source first: packet, photo, FoodCore, web.
 - `foods` has up to three. `basis`: `chosen` (a person matched it before), `name` (it
   fits the typed name) or `suggested` (it fits a generic name the model gave). Keys
   always come from Edibl's own dataset.
 - `sources[].kind` is `packet`, `photo`, `foodcore` or `web`. `url` can be null. A web
-  `url` is always http(s) and one the search returned. Show it: the vendors ask for
+  `url` is always http(s), one the search returned, and has the name of a public site: no
+  address in numbers, nothing on the home network. (Names are not resolved.) Show it: the vendors ask for
   sources to be credited.
 - All text is plain. Bind it as text, never as HTML.
 - There is no allergen information, on purpose. Text that touches on it is left out; a
@@ -97,11 +110,13 @@ A web page's number is offered only when a whole sentence or label line is one o
 
 FOOD is the product's name, no more and no less. The label lines do not name the food, so
 there the page title has to. Words anywhere on the page withdraw a number: a cup or spoon
-that is not the US size, a cooked or otherwise changed state, a nutrient, a pack of
+that is not the US size ("1 cup = 250 ml", "Australian"), a cooked or otherwise changed state, a nutrient, a pack of
 several. So does a next sentence with another weight, a second figure for the same thing,
-or a title about two foods ("vs", "and", "compare").
+or a title about two foods ("vs", "and", "compare"). A label line in the middle of a
+sentence ("This is not the net weight 340 g"), or under a line that runs on into it, is not
+offered either.
 
-So expect more gaps than rows, and some wrong rows: on 1,343 test pages, 11 rows were not
+So expect more gaps than rows, and some wrong rows: on 1,403 test pages, 11 rows were not
 what the page says about that food (see `test_no_statement_is_misread`).
 
 `status.<source>.status` is `ok`, `partial` (the search stopped early; what it found is

@@ -13,7 +13,7 @@ from ..auth import login_required, current_group, current_user
 from ..schemas.serializers import stock_out, expiry_status, to_money
 from ..services.estimation import estimate_expiry, product_insights
 from ..services.settings import get_currency
-from ..services import inventory
+from ..services import inventory, item_weights
 from ..services.stock_loading import stock_load_opts
 from ..services.units import canonical_unit
 
@@ -690,7 +690,10 @@ def consume_by_product():
     the milk in the Garage"); it never spills outside the scope — an amount larger
     than what's there consumes what it can and reports the rest as `shortfall`.
 
-    Returns each lot's resulting event so every draw is independently reversible."""
+    `consumed` and `shortfall` are in the unit asked for, or without one in the lots' own.
+    `draws` has what each lot gave, in that lot's unit, with its resulting event, so every
+    draw is independently reversible. `notKnown` says why some stock could not be used for
+    this unit (nobody said what one clove weighs) and where to put that right, or is null."""
     from ..services.inventory import selection
     gid = current_group().id
     data = request.get_json(force=True) or {}
@@ -773,6 +776,9 @@ def consume_by_product():
     # unchanged. `policy` MUST stay keyword — demand_unit sits before it now.
     picks, shortfall = selection.plan_consumption(
         lots, qty, demand_unit=data.get("unit"), policy=policy)
+    # Asked before anything is taken: a lot that is used up says nothing any more.
+    unknown = (item_weights.not_known(product, str(data["unit"]), lots)
+               if data.get("unit") and shortfall else None)
     results = []
     for p in picks:
         res = inventory.consume_lot(
@@ -780,7 +786,10 @@ def consume_by_product():
             actor_user_id=current_user().id, source_app=data.get("sourceApp", "web"))
         results.append({"lot": stock_out(res.lot), "amount": p.take,
                         "estimated": p.estimated, "eventId": res.event.id if res.event else None})
-    return jsonify({"consumed": round(sum(p.take for p in picks), 4),
+    # Not the sum of the takes: grams and kilos do not add up.
+    unit = str(data.get("unit") or "").strip()
+    return jsonify({"consumed": round(max(qty - shortfall, 0.0), 4), "unit": unit or None,
+                    "notKnown": unknown,
                     "estimated": any(p.estimated for p in picks),
                     "shortfall": shortfall, "policy": policy, "draws": results})
 

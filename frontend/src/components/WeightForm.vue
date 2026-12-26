@@ -1,0 +1,120 @@
+<script setup>
+// Two small forms in a product's details that save weights: what one item of its
+// food weighs, and what one pack of the product holds. `save(body)` stores it.
+import { computed, onMounted, ref, useId } from 'vue'
+import { api } from '../api'
+import { explain } from '../composables/useFoodQueue'
+import { asWeight, itemChanges, packLine, rowProblem, rowsFrom } from '../utils/measure'
+import ItemWeights from './ItemWeights.vue'
+
+const props = defineProps({
+  kind: { type: String, required: true },            // 'items' | 'pack'
+  food: { type: Object, default: null },             // for items: { name, items, listedItems }
+  pack: { type: Object, default: null },
+  unit: { type: String, default: '' },               // what the stock is counted in
+  save: { type: Function, required: true },
+})
+defineEmits(['cancel'])
+
+const id = useId()
+const choices = ref(null)
+const problem = ref('')
+const busy = ref(false)
+const box = ref(null)
+async function load() {
+  problem.value = ''
+  try { choices.value = await api.get('/own-foods/measures') } catch (e) { problem.value = explain(e) }
+}
+onMounted(() => { box.value?.focus(); load() })
+
+const rows = ref(rowsFrom(props.food?.items))
+
+const packs = computed(() => [...(choices.value?.packs || []), 'count']
+  .concat(props.pack && props.pack.unit !== 'count' && !choices.value?.packs.includes(props.pack.unit) ? [props.pack.unit] : []))
+const unit = ref(props.pack?.unit || '')
+const stocked = computed(() => (packs.value.includes(props.unit) ? props.unit : ''))
+const chosen = computed(() => unit.value || stocked.value)
+const net = ref(props.pack?.net == null ? '' : String(props.pack.net))
+const drained = ref(props.pack?.drained == null ? '' : String(props.pack.drained))
+const weightUnit = ref(props.pack?.weightUnit || 'g')
+const packed = computed(() => ({ unit: chosen.value, net: asWeight(net.value), drained: asWeight(drained.value), weightUnit: weightUnit.value }))
+
+function body() {
+  if (props.kind === 'items') {
+    const blank = !rows.value.some((r) => r.item.trim() || r.weight.trim())
+    problem.value = blank && !props.food.items.length ? 'Choose an item first, or cancel.' : rowProblem(rows.value)
+    return { items: itemChanges(props.food.items, rows.value) }
+  }
+  const bad = [net.value, drained.value].some((w) => w.trim() && asWeight(w) === null)
+  if (bad) problem.value = 'A weight has to be a number above zero, or left blank.'
+  else if (!chosen.value && (net.value.trim() || drained.value.trim())) problem.value = 'Choose what you buy it in, like a tin.'
+  else if (packed.value.net && packed.value.drained > packed.value.net) problem.value = 'The drained weight can’t be more than the net weight.'
+  const text = (n) => (n === null ? '' : String(n))
+  return { unit: chosen.value, net: text(packed.value.net), drained: text(packed.value.drained), weightUnit: weightUnit.value }
+}
+async function submit() {
+  if (busy.value) return
+  problem.value = ''
+  const sent = body()
+  if (problem.value) return
+  busy.value = true
+  try { await props.save(sent) } catch (e) { problem.value = explain(e) } finally { busy.value = false }
+}
+</script>
+
+<template>
+  <form ref="box" class="wf" tabindex="-1" novalidate :aria-labelledby="`${id}-t`" @submit.prevent="submit">
+    <h4 :id="`${id}-t`" class="wf-title">{{ kind === 'items' ? 'How much does one item weigh?' : 'How much does one pack weigh?' }}</h4>
+    <template v-if="kind === 'items'">
+      <p class="wf-help wf-food">{{ food.name }}</p>
+      <p class="wf-help">For recipes that count, like “2 cloves” or “1 slice”. It applies to every product that is this food. For a whole tin or packet, use the pack weight instead.</p>
+      <ItemWeights v-if="choices" v-model="rows" start :choices="choices" :listed="food.listedItems" />
+    </template>
+    <template v-else>
+      <p class="wf-help">It’s on the label. This is for this product only: another brand’s tin can differ.</p>
+      <template v-if="choices">
+        <p :id="`${id}-in`" class="wf-label">What do you buy it in?</p>
+        <div class="chips" role="group" :aria-labelledby="`${id}-in`">
+          <button v-for="p in packs" :key="p" type="button" class="pick" :aria-pressed="p === chosen" @click="unit = p">{{ p === 'count' ? 'single item' : p }}</button>
+        </div>
+        <div class="wf-pair">
+          <label class="field"><span>Net weight</span>
+            <input v-model="net" type="text" inputmode="decimal" maxlength="9" autocomplete="off" /></label>
+          <label class="field"><span>Drained weight (optional)</span>
+            <input v-model="drained" type="text" inputmode="decimal" maxlength="9" autocomplete="off" :aria-describedby="`${id}-d`" /></label>
+        </div>
+        <div class="chips" role="group" aria-label="Weight unit">
+          <button v-for="w in choices.weights" :key="w.unit" type="button" class="pick" :aria-pressed="w.unit === weightUnit" @click="weightUnit = w.unit">{{ w.label }}</button>
+        </div>
+        <p :id="`${id}-d`" class="wf-help wf-after">Drained is without the liquid. Recipes in grams use it. A whole one, like “1 tin”, counts as its net weight.</p>
+        <p v-if="packLine(packed)" class="wf-words" role="status"><strong>{{ packLine(packed) }}.</strong></p>
+      </template>
+    </template>
+    <p v-if="problem" class="wf-problem" role="alert">{{ problem }}
+      <button v-if="!choices" type="button" class="linkbtn" @click="load">Try again</button></p>
+    <div class="wf-acts">
+      <button type="submit" :disabled="busy || !choices">{{ busy ? 'Saving…' : 'Save' }}</button>
+      <button type="button" class="secondary" :disabled="busy" @click="$emit('cancel')">Cancel</button>
+    </div>
+  </form>
+</template>
+
+<style scoped>
+.wf { outline: none; }
+.wf-title { margin: 0 0 8px; font-size: 1.05rem; overflow-wrap: anywhere; }
+.wf-help { margin: 0 0 12px; font-size: .85rem; color: var(--muted); }
+.wf-after { margin-top: 12px; }
+.wf-food { margin-top: -4px; font-weight: 600; overflow-wrap: anywhere; }
+.wf-label { margin: 0 0 8px; font-size: .8rem; font-weight: 600; color: var(--muted); }
+.wf input { font-size: 16px; padding: 12px; border-color: var(--muted); }
+.wf-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; margin-top: 16px; align-items: end; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.pick { min-height: 44px; padding: 8px 12px; background: var(--surface); color: var(--text); border: 1px solid var(--border); font-weight: 500; }
+.pick:hover { background: var(--surface); }
+@media (hover: hover) { .pick:hover { background: var(--surface-2); } }
+.pick[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+.wf-words { margin: 0 0 12px; font-size: .9rem; }
+.wf-problem { color: var(--danger-text); margin: 12px 0 0; }
+.wf-acts { display: flex; gap: 8px; margin-top: 16px; }
+.wf-acts button { flex: 1 1 130px; min-height: 48px; }
+</style>

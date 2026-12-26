@@ -222,3 +222,24 @@ def test_satisfied_item_no_note(app):
 
         db.session.delete(g)
         db.session.commit()
+
+
+def test_an_earlier_meal_takes_its_share_in_the_lots_own_unit(app):
+    """500 g out of 2 kg leaves 1.5 kg. It used to subtract 500 from 2, so the next
+    meal found nothing and was put on the shopping list."""
+    with app.app_context():
+        g = Group(name="test-group")
+        db.session.add(g)
+        db.session.commit()
+        p = Product(name="Flour", group_id=g.id, default_unit="kg")
+        db.session.add(p)
+        db.session.commit()
+        db.session.add(StockLot(product_id=p.id, group_id=g.id, quantity=2, unit="kg"))
+        db.session.commit()
+        days = [(date.today() + timedelta(days=n)).isoformat() for n in range(3)]
+        result = analyze_demand_phased(g.id, [
+            {"name": "Flour", "quantity": 500, "unit": "g", "neededBy": days[0]},
+            {"name": "Flour", "quantity": 1500, "unit": "g", "neededBy": days[1]},
+            {"name": "Flour", "quantity": 100, "unit": "g", "neededBy": days[2]}])
+        assert [i["onHand"] for i in result["items"]] == [500, 1500, 0]
+        assert [i["have"] for i in result["items"]] == [True, True, False]

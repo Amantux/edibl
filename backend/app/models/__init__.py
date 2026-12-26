@@ -319,6 +319,19 @@ class Product(IDMixin, TimestampMixin, db.Model):
                     " Product.group_id == OwnFood.group_id)")
 
 
+    # What one tin (or jar, or bag) of this product weighs, as entered: `pack_unit` is
+    # which, "" for not given. Net and drained are different facts and stay apart.
+    pack_unit: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    pack_net: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+    pack_drained: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+    pack_weight_unit: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    # What one clove or slice of its food weighs, in this household only.
+    item_weights = relationship(
+        "FoodItemWeight", viewonly=True, order_by="FoodItemWeight.item",
+        primaryjoin="and_(foreign(FoodItemWeight.food_key) == Product.food_key,"
+                    " FoodItemWeight.group_id == Product.group_id)")
+
+
 OWN_FOOD_PREFIX = "own:"
 
 
@@ -346,9 +359,9 @@ class OwnFood(TimestampMixin, db.Model):
 class OwnFoodMeasure(IDMixin, db.Model):
     """What an amount of an own food weighs, exactly as the person entered it.
 
-    One row per kind ("volume" today) and `item`, so that a clove and a bulb can each
-    have a weight later. What a pack weighs is the product's business. `amount` is text
-    because a third of a cup has no exact decimal."""
+    One row per kind; only "volume" exists. What one clove weighs is in FoodItemWeight,
+    which listed foods have too, so `item` stays "". `amount` is text because a third of
+    a cup has no exact decimal."""
     __tablename__ = "own_food_measures"
     __table_args__ = (UniqueConstraint("food_key", "kind", "item",
                                        name="uq_own_food_measures_kind_item"),)
@@ -362,6 +375,25 @@ class OwnFoodMeasure(IDMixin, db.Model):
     # "person" typed it; "similar" copied it from the dataset food in `source_ref`.
     source: Mapped[str] = mapped_column(String(16))
     source_ref: Mapped[str] = mapped_column(String(128), default="", server_default="")
+
+
+class FoodItemWeight(IDMixin, db.Model):
+    """What one counted item of a food weighs in this household: a clove, a slice.
+
+    `food_key` is what `Product.food_key` holds, a dataset key or an own food's, so
+    there is no foreign key. `item_key` is the item without plural or case. See
+    services.item_weights, the only writer."""
+    __tablename__ = "food_item_weights"
+    __table_args__ = (UniqueConstraint("group_id", "food_key", "item_key",
+                                       name="uq_food_item_weights_item"),)
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
+    food_key: Mapped[str] = mapped_column(String(128))
+    item: Mapped[str] = mapped_column(String(40))
+    item_key: Mapped[str] = mapped_column(String(40))
+    weight: Mapped[Decimal] = mapped_column(Numeric(10, 3))
+    weight_unit: Mapped[str] = mapped_column(String(16))
+    # "person" gave it; "listed" is FoodCore's usual weight, accepted: an estimate.
+    source: Mapped[str] = mapped_column(String(16))
 
 
 # --------------------------------------------------------------------------- #

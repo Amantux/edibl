@@ -16,10 +16,10 @@ progress + partial results survive a worker kill.
 """
 from ..extensions import db
 from ..models import Product, StockLot
-from .assistant import classify_food
+from .assistant import ModelNotFound, classify_food
 from .estimation import estimate_expiry
 from .families import generic_family
-from .jobs import bump
+from .jobs import JobError, bump
 
 _STALE = ("", "other")
 
@@ -43,7 +43,10 @@ def run_reprocess(job) -> dict:
         # 2) category — only when empty/other (never override an explicit category).
         recategorized = False
         if (p.category or "").strip().lower() in _STALE:
-            c = classify_food(p.name, purpose="reprocess", gid=gid)
+            try:
+                c = classify_food(p.name, purpose="reprocess", gid=gid)
+            except ModelNotFound as exc:
+                raise JobError(str(exc)) from exc
             new_cat = (c.get("category") or "").strip()
             if new_cat and new_cat != "other" and new_cat != p.category:
                 p.category = new_cat

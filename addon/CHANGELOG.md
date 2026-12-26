@@ -37,6 +37,20 @@ that often have such a version (milk, butter, mince, bread, beer, wine, sugar, s
 and others) it asks about a brand it does not know. For other foods, such as jam, cereal, tea
 or soup, it does not ask. So write what matters in the name: "Gluten-free cereal".
 
+**OpenAI shuts down `gpt-4o-mini` on 14 January 2027, so Edibl now uses `gpt-6-luna`.**
+OpenAI also shuts down `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` that day.
+
+- **You use OpenAI and never chose a model:** nothing to do. `gpt-6-luna` costs less per
+  token. If you entered token prices under AI usage, they are now $0.10 in and $0.50 out.
+- **You chose one of those models,** in Settings or in the add-on option `llm_model`:
+  Edibl keeps your choice. Settings shows a warning below it. Before that date,
+  select **Use gpt-6-luna** there, then **Save**.
+- **Your base URL is another server,** such as LiteLLM or Azure: nothing changes. Without
+  a chosen model, Edibl still asks it for `gpt-4o-mini`. If that server passes requests
+  on to OpenAI, see the documentation.
+- **When a provider says it has no such model,** Edibl now tells you so, and which setting
+  to change. **Update existing data** stops with that message.
+
 **Give the weight of one item or one pack.** Tell Edibl what one clove or one tin weighs,
 and it can use that when a recipe asks for grams and you count pieces, or the other way round.
 

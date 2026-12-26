@@ -81,6 +81,8 @@ REASONS = {
     "key_refused": ("failed", "The AI provider refused the request: its API key is missing, "
                     "wrong or saved for another server. Check it in Settings, AI."),
     "server_not_allowed": ("failed", "The AI server's address is not allowed."),
+    "model_not_found": ("failed", "The AI provider has no such model. It may have been shut "
+                                  "down. Choose another in Settings → Chat assistant → Model."),
     "request_refused": ("failed", "The AI provider refused the request. The model may not "
                                   "support it, or it may be switched off for the account."),
     "provider_busy": ("failed", "The AI provider is busy or its limit is reached. Try "

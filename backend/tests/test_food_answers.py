@@ -9,7 +9,7 @@ import pytest
 import edibl_mcp
 from app.extensions import db
 from app.models import FoodConcept, Product, SameFoodAnswer
-from app.services import assistant, food_answers, food_reference
+from app.services import assistant, food_answers, food_reference, matching
 
 API = "/api/v1"
 
@@ -106,6 +106,61 @@ def test_a_no_also_beats_the_very_same_name(auth_client, stock, answer):
     assert cow["product"]["id"] != oat["product"]["id"]
     assert _cook(auth_client, "milk")["consumed"] == 100
     assert (_left(auth_client, oat), _left(auth_client, cow)) == (1000, 900)
+
+
+def _product(app, gid, name, **kw):
+    """A product of its own, also when there is one of that name."""
+    with app.app_context():
+        p = Product(name=name, group_id=gid, item_type="food", **kw)
+        db.session.add(p)
+        db.session.commit()
+        return p.id
+
+
+def _state(c, pid):
+    return c.get(f"{API}/products/{pid}/counts-as").get_json()["state"]
+
+
+def test_a_yes_does_not_reach_a_product_that_looks_just_the_same(auth_client, app, gid, answer):
+    one, two = (_product(app, gid, "Moo Whole Milk") for _ in range(2))
+    assert _state(auth_client, one) == _state(auth_client, two)
+    assert answer("milk", True, {"productId": two, "state": _state(auth_client, two)}).status_code == 200
+    with app.app_context():
+        assert {c.product.id: c.same for c in matching.match_products(gid, "milk")} == {
+            one: False, two: True}
+
+
+def test_what_was_refused_is_no_rival_and_no_offer(auth_client, app, gid, answer):
+    refused = _product(app, gid, "Milk")
+    answer("milk", False, {"productId": refused, "state": _state(auth_client, refused)})
+    with app.app_context():
+        [c] = matching.match_products(gid, "milk")
+        assert (c.refused, c.unsure) == (True, False)
+    # Cooking does not offer it, though using it up by its own name would.
+    auth_client.post(f"{API}/stock", json={"productId": refused, "quantity": 1000, "unit": "g"})
+    row = _cook(auth_client, "milk")
+    assert row["status"] == "unmatched" and "candidates" not in row
+    # Another "Milk" is taken, without asking which one, also next to a third milk.
+    milk = _product(app, gid, "Milk")
+    _product(app, gid, "Whole Milk")
+    with app.app_context():
+        found = matching.resolve_for_mutation(gid, "milk")
+        assert found.product is not None and found.product.id == milk
+
+
+def test_what_was_refused_is_not_offered_for_using_up(auth_client, stock, answer):
+    stock("Moo Whole Milk")
+    assert auth_client.post(f"{API}/stock/consume", json={"name": "milk", "quantity": 1}).status_code == 409
+    answer("milk", False)
+    assert auth_client.post(f"{API}/stock/consume", json={"name": "milk", "quantity": 1}).status_code == 404
+
+
+def test_something_that_differs_always_has_a_sentence(app):
+    with app.app_context():
+        said = food_answers.warning("peanut butter", Product(name="Peanut Butter"),
+                                    {"there:x": "peanut butter"})
+    assert said == "By their names, Peanut Butter and peanut butter are two foods. " \
+                   "Count it as peanut butter anyway?"
 
 
 def test_a_yes_reaches_no_other_product_need_or_household(
@@ -357,6 +412,9 @@ QUESTION = {"role": "assistant", "content": "You have Moo Whole Milk. Does it co
     [{"role": "user", "content": "Do I have milk?"}],
     [{"role": "assistant", "content": "You have Moo Whole Milk, bread and milk chocolate."},
      {"role": "user", "content": "Can I make pancakes with milk?"}],
+    [{"role": "assistant", "content": "I put Moo Whole Milk on your list. Now about the drink in "
+                                      "the door of the fridge: does it count as milk?"},
+     {"role": "user", "content": "yes"}],
     [QUESTION],
     [QUESTION, {"role": "user", "content": "Wait."}, {"role": "assistant", "content": "Sure."},
      {"role": "user", "content": "What is expiring?"}]])
@@ -384,7 +442,7 @@ def test_the_assistant_cannot_give_the_second_yes(auth_client, app, gid, monkeyp
     said = [{"role": "user", "content": "Butter counts as vegan butter, I know it is not vegan."}]
     reply, actions = _chat(app, gid, monkeypatch, said,
                            product="Butter", need="vegan butter", counts=True)
-    assert "Nothing was saved" in reply and "doesn’t say it is" in reply
+    assert "doesn’t say it is" in reply and "You cannot answer this for the user" in reply
     assert not actions[0]["undoable"] and _status(auth_client, "vegan butter") == "missing"
 
 

@@ -9,7 +9,7 @@ from ..models import (Product, StockLot, FoodConcept, ITEM_TYPES, CATEGORIES, UN
 from ..auth import login_required, owner_required, current_group
 from ..schemas.serializers import product_out, concept_out
 from ..services import food_identity as food_identity_writes
-from ..services import allergens, barcode_memory, own_foods
+from ..services import allergens, barcode_memory, food_names, own_foods
 from ..services.barcode import BadBarcode, clean
 from ..services.estimation import product_insights
 from ..services.stock_loading import product_load_opts
@@ -89,8 +89,11 @@ def list_products():
     search = request.args.get("q")
     if search:
         like = f"%{search}%"
+        called = {r.food_key for r in food_names.typed(
+            food_names.all_for(current_group().id), search)}
         q = q.filter(db.or_(Product.name.ilike(like), Product.brand.ilike(like),
-                            Product.barcode.ilike(like), Product.search_text.ilike(like)))
+                            Product.barcode.ilike(like), Product.search_text.ilike(like),
+                            Product.food_key.in_(called)))
     if request.args.get("category"):
         q = q.filter(Product.category == request.args["category"])
     rows = q.options(*product_load_opts()).order_by(Product.name.asc()).all()
@@ -199,19 +202,23 @@ def by_barcode(code):
 @login_required
 def autocomplete():
     """Server-side item-name autocomplete for the add form. Ranked via the matching
-    service (exact/alias/family/substring), newest-relevant first. ?q=&limit="""
+    service (exact/alias/family/substring), newest-relevant first. ?q=&limit=
+    `called`: the products whose food the household also calls exactly `q`, to offer
+    instead of adding a second one. Only offered: a person decides."""
     from ..services import matching
     q = (request.args.get("q") or "").strip()
     if not q:
-        return jsonify({"names": []})
+        return jsonify({"names": [], "called": []})
     limit = to_int(request.args.get("limit"), default=8, lo=1, hi=20)
-    names = []
+    names, called = [], []
     for c in matching.match_products(current_group().id, q):
+        if c.reasons == ["other name"] and c.score >= matching.SCORE_ALIAS:
+            called.append(c.product.name)
         if c.product.name not in names:
             names.append(c.product.name)
         if len(names) >= limit:
             break
-    return jsonify({"names": names})
+    return jsonify({"names": names, "called": called[:3]})
 
 
 @bp.post("/products")
@@ -360,7 +367,8 @@ def food_identity(product_id):
         if own_foods.is_own(p.food_key):
             # Readable whatever the dataset does. Gone only if it was deleted.
             food = own_foods.get(p.group_id, p.food_key)
-            out["food"] = own_foods.out(food) if food else None
+            out["food"] = food and {**own_foods.out(food), "otherNames": [
+                food_names.out(n) for n in p.food_names]}
             out["status"] = "current" if food else "unknown"
         # All read before any is reported: half an answer would claim to be current
         # with no food to show.
@@ -369,12 +377,13 @@ def food_identity(product_id):
             "status": food_reference.identity_status(p.food_key, stored_version)}
         if read.get("food"):
             read["food"] = {**read["food"],
+                            "otherNames": [food_names.out(n) for n in p.food_names],
                             "items": [item_weights.out(r) for r in p.item_weights],
                             "listedItems": item_weights.listed(p.food_key)}
         if suggest:
             read.update(food_queue.suggestions_for(
                 p.name, p.brand, p.concept.canonical_name if p.concept else "",
-                p.family, own))
+                p.family, own, food_queue.called_here(p.group_id)))
             if not p.food_key:
                 read = food_queue.with_before(
                     read, food_queue.chosen_before(p.group_id, own), p.name, p.brand)
@@ -627,10 +636,16 @@ def search_foods():
                    lo=1, hi=food_reference.SEARCH_MAX)
     mine = own_foods.search(current_group().id, text, limit)
     try:
+        called = food_names.search(current_group().id, text)
         items, more = food_reference.search(text, limit)
         available = food_reference.is_available()
     except food_reference.ReferenceUnavailable:
-        items, more, available = [], False, False
+        called, items, more, available = [], [], False, False
+    # The household's own words lead, and each food is there once.
+    keys = {f["foodKey"] for f in mine}
+    mine += [f for f in called if f["foodKey"] not in keys]
+    keys |= {f["foodKey"] for f in mine}
+    items = [f for f in items if f["foodKey"] not in keys]
     return jsonify({"available": available, "items": (mine + items)[:limit],
                     "more": more or len(mine) + len(items) > limit})
 

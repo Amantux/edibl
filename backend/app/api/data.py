@@ -14,7 +14,8 @@ from sqlalchemy.orm import selectinload
 
 from ..extensions import db
 from ..models import (FoodItemWeight, Group, Location, OwnFood, Product, ShoppingItem, StockLot, utcnow)
-from ..services import barcode_memory, item_weights, own_foods
+from ..services import (barcode_memory, food_names, food_reference, item_weights,
+                        own_foods)
 from ..services.barcode import BadBarcode, clean
 from ..services.stock_loading import product_load_opts
 from ..auth import (login_required, owner_required, instance_admin_required,
@@ -54,6 +55,7 @@ def export():
         "itemWeights": [{"foodKey": key, **item_weights.out(r)}
                         for key, rows in weights.items() if not own_foods.is_own(key)
                         for r in rows],
+        "foodNames": [{"foodKey": n.food_key, "name": n.name} for n in food_names.all_for(gid)],
         "products": [product_out(p) for p in
                      q(Product).options(*product_load_opts()).all()],
         "stock": [stock_out(s) for s in q(StockLot).filter_by(finished=False)
@@ -201,6 +203,23 @@ def data_import():
                 item_weights.apply(gid, key, changes)
         except own_foods.Invalid as e:
             skip("itemWeight", item, e)
+
+    entries = data.get("foodNames")
+    for entry in entries if isinstance(entries, list) else []:
+        entry = entry if isinstance(entry, dict) else {}
+        key, name = entry.get("foodKey"), entry.get("name")
+        key = key.strip() if isinstance(key, str) else ""
+        key = own_key.get(key, "" if own_foods.is_own(key) else key)
+        try:
+            if not 0 < len(key) <= 128 or not (own_foods.is_own(key)
+                                               or food_reference.food_name(key)):
+                raise own_foods.Invalid("It does not say which food it is for.")
+            with db.session.begin_nested():
+                food_names.add(gid, key, name)
+        except (own_foods.Invalid, food_names.Taken) as e:
+            skip("foodName", name, e)
+        except food_reference.ReferenceUnavailable:
+            skip("foodName", name, "The list of foods isn\u2019t loaded, so it can\u2019t be checked.")
 
     left_out = {}                       # product name -> why
     prod_by_name = {p.name: p for p in

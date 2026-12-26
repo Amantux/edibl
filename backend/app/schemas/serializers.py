@@ -240,6 +240,8 @@ def product_out(p):
         # real cost for a string most callers ignore. `GET /products/<id>/
         # food-identity` resolves it and reports whether it is still current.
         "foodIdentity": _food_identity_out(p),
+        # What else the household calls its food: a name to find it by, no more.
+        "otherNames": [n.name for n in p.food_names],
         "packWeight": item_weights.pack_out(p),
         "unitWeights": item_weights.unit_weights_out(p),
         "createdAt": iso(p.created_at),
@@ -279,6 +281,7 @@ def stock_out(s):
                     # reads stock, not the product catalogue. As stored — no
                     # dataset is opened to serialise a stock list.
                     "foodIdentity": _food_identity_out(s.product),
+                    "otherNames": [n.name for n in s.product.food_names],
                     # What one clove or tin weighs, so a recipe app can compare "2
                     # cloves" or "240 g" with a counted lot. Empty when nobody said.
                     "unitWeights": item_weights.unit_weights_out(s.product)}

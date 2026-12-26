@@ -300,3 +300,35 @@ def test_0020_adds_and_drops_the_memory_and_keeps_the_products(tmp_path):
     made = {r[1]: (bool(r[3]) or bool(r[5]), r[5]) for r in ask("PRAGMA table_info(remembered_barcodes)")}
     assert made == {c.name: (not c.nullable, i + 1 if c.primary_key else 0)
                     for i, c in enumerate(RememberedBarcode.__table__.columns)}
+
+
+# ---- 0021: other names for a food ---- #
+
+def test_0021_adds_and_drops_the_names_and_keeps_the_products(tmp_path):
+    db = _seed_head(tmp_path)
+
+    def ask(sql):
+        c = sqlite3.connect(db)
+        try:
+            return c.execute(sql).fetchall()
+        finally:
+            c.commit()
+            c.close()
+    ask("UPDATE products SET food_key='usda:1'")
+    before = ask("SELECT id, name, food_key FROM products")
+    there = "SELECT count(*) FROM sqlite_master WHERE name = 'food_names'"
+    for step, tables in ((("downgrade", "0020_barcode_memory"), 0), (("upgrade", "head"), 1),
+                         (("stamp", "0020_barcode_memory"), 1), (("upgrade", "head"), 1)):
+        r = _alembic(db, *step)
+        assert r.returncode == 0, f"{step} failed:\n{r.stderr[-800:]}"
+        assert ask(there) == [(tables,)]
+    _assert_clean(db)
+    assert ask("SELECT id, name, food_key FROM products") == before
+    from app.models import FoodName
+    made = {r[1]: (bool(r[3]) or bool(r[5])) for r in ask("PRAGMA table_info(food_names)")}
+    assert made == {c.name: not c.nullable for c in FoodName.__table__.columns}
+    group = ask("SELECT id FROM groups LIMIT 1")[0][0]
+    one = f"INSERT INTO food_names VALUES ('%s', '{group}', 'usda:1', 'A', 'a')"
+    ask(one % 1)
+    with pytest.raises(sqlite3.IntegrityError):
+        ask(one % 2)

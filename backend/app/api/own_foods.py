@@ -2,7 +2,7 @@
 from flask import Blueprint, abort, current_app, jsonify, request
 
 from ..auth import current_group, login_required
-from ..services import food_reference, item_weights, own_foods
+from ..services import food_names, food_reference, item_weights, own_foods
 from .products import _body
 
 bp = Blueprint("own_foods", __name__)
@@ -57,19 +57,69 @@ def edit_own_food(food_key):
     return jsonify(own_foods.out(food))
 
 
-@bp.put("/foods/<food_key>/item-weights")
-@login_required
-def set_item_weights(food_key):
-    """What one clove or slice of a food weighs in this household, for any food in the
-    list. Body: {items: [{item, weight, weightUnit, source?}]}: changes only, and a
-    blank weight removes that one."""
-    gid, food_key = current_group().id, food_key.strip()
+def _any(food_key):
+    """The key of a food in the list or of this household's own, or a 404."""
+    food_key = food_key.strip()
     if len(food_key) > 128:             # the column; a lookup cuts a longer one off
         abort(404)
     if own_foods.is_own(food_key):
         _get(food_key)
     elif food_reference.food_name(food_key) is None:
         abort(404)
+    return food_key
+
+
+def _names(gid, food_key):
+    return jsonify({"names": [food_names.out(n) for n in food_names.of(gid, food_key)]})
+
+
+@bp.get("/foods/<food_key>/names")
+@login_required
+def get_names(food_key):
+    """What else this household calls a food. `ideas`: names FoodCore has for it."""
+    gid, food_key = current_group().id, _any(food_key)
+    try:
+        ideas = food_names.ideas(gid, food_key)
+    except food_reference.ReferenceUnavailable:
+        ideas = []
+    return jsonify({**_names(gid, food_key).get_json(), "ideas": ideas})
+
+
+@bp.post("/foods/<food_key>/names")
+@login_required
+def add_name(food_key):
+    """Body: {name}. 409 when the name already means another food; `error` says which."""
+    gid, food_key = current_group().id, _any(food_key)
+    try:
+        food_names.save(gid, food_key, _body().get("name"))
+    except own_foods.Invalid as e:
+        return jsonify({"error": str(e)}), 400
+    except food_names.Taken as e:
+        return jsonify({"error": str(e)}), 409
+    except own_foods.Gone as e:
+        return jsonify({"error": e.message}), 409
+    except food_reference.ReferenceUnavailable:
+        return jsonify({"error": "The list of foods isn\u2019t loaded, so this name can\u2019t be "
+                                 "checked. Try again later."}), 503
+    return _names(gid, food_key), 201
+
+
+@bp.delete("/foods/<food_key>/names/<name_id>")
+@login_required
+def remove_name(food_key, name_id):
+    """Works without the list of foods, and for a food that is no longer in it."""
+    gid = current_group().id
+    food_names.remove(gid, food_key, name_id)
+    return _names(gid, food_key)
+
+
+@bp.put("/foods/<food_key>/item-weights")
+@login_required
+def set_item_weights(food_key):
+    """What one clove or slice of a food weighs in this household, for any food in the
+    list. Body: {items: [{item, weight, weightUnit, source?}]}: changes only, and a
+    blank weight removes that one."""
+    gid, food_key = current_group().id, _any(food_key)
     try:
         item_weights.save(gid, food_key, item_weights.clean(_body().get("items")))
     except own_foods.Invalid as e:

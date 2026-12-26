@@ -299,6 +299,8 @@ def _fill(food: OwnFood, values: dict) -> None:
     other = _named(food.group_id, name_key(values["name"]), but=food.food_key)
     if other is not None:
         raise Duplicate(other)
+    from . import food_names, item_weights
+    food_names.claim(food, values["name"])
     food.name, food.name_key = values["name"], name_key(values["name"])
     food.description = values["description"]
     if values["measures"] is not None:
@@ -313,7 +315,6 @@ def _fill(food: OwnFood, values: dict) -> None:
         food.measures = rows
     db.session.add(food)
     db.session.flush()
-    from . import item_weights
     item_weights.apply(food.group_id, food.food_key, values["items"])
 
 
@@ -364,9 +365,10 @@ def delete(food: OwnFood) -> None:
 
 def _forget(food: OwnFood) -> None:
     """Raises Gone when somebody edited or deleted it meanwhile."""
-    from . import item_weights
+    from . import food_names, item_weights
     try:
         item_weights.delete_all(food.group_id, food.food_key)
+        food_names.delete_all(food.group_id, food.food_key)
         db.session.delete(food)
         db.session.commit()
     except (StaleDataError, IntegrityError):

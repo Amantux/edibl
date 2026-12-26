@@ -154,7 +154,7 @@ def test_a_retry_after_a_lost_reply_names_the_food_it_made(auth_client, make):
     assert again.get_json()["currentFood"]["name"] == "Gochujang"
 
 
-@pytest.mark.parametrize("name", ["gochujang", " GOCHU  jang "])
+@pytest.mark.parametrize("name", ["gochujang", " GOCHU  jang ", "Gochuja\u0301ng", "gochujäng"])
 def test_the_same_name_offers_the_food_there_is(auth_client, app, make, name):
     first = _add(auth_client, make("Paste"))
     r = _post(auth_client, make("Other"), name)
@@ -169,6 +169,45 @@ def test_a_name_the_dataset_has_is_offered_first_but_not_forced(auth_client, app
     assert r.status_code == 409 and r.get_json()["similar"]["name"] == "Honey"
     assert _foods(app) == []
     assert _post(auth_client, pid, "Honey", anyway=True).status_code == 201
+
+
+@pytest.mark.parametrize("product, brand", [("Lactofree Milk", ""), ("Oat Milk", ""),
+                                            ("Milk", "Lactofree")])
+def test_adding_offers_nothing_that_the_product_rules_out(
+        auth_client, app, make, product, brand):
+    """Typing "Milk" for "Oat Milk" must not lead to one tap on whole milk."""
+    r = _post(auth_client, make("Jar"), "Milk")
+    assert r.status_code == 409 and r.get_json()["similar"]        # it is offered elsewhere
+    first = _add(auth_client, make(product, brand=brand), "Milk")
+    # The household's own "Milk" cannot be added twice, so it says that it may not fit.
+    r = _post(auth_client, make(product + " two", brand=brand), "Milk").get_json()
+    assert r["existing"]["foodKey"] == first["foodKey"] and r["mayNotFit"] is True
+    assert "may not be what" in r["error"]
+    r = _post(auth_client, make("Jar two"), "Milk", anyway=True).get_json()
+    assert r["mayNotFit"] is False and "may not" not in r["error"]
+
+
+def test_family_and_concept_count_for_the_offer_too(auth_client, app, gid, make):
+    assert _post(auth_client, make("Jar", family="Vegan"), "Milk").status_code == 201
+
+
+def test_a_retry_is_told_from_somebody_elses_food_of_the_same_name(auth_client, make):
+    mine = {"name": " Gochujang", "description": "Mine", "measures": [_cup()]}
+    corrected = {**mine, "description": "Mine, hot"}
+    pid = make("Paste")
+    seen = _identity(auth_client, pid)["state"]
+    url = f"{API}/products/{pid}/food-identity/own"
+
+    def yours(body, *earlier):
+        r = auth_client.post(url, json={**body, "expected": seen, "earlier": list(earlier)})
+        assert r.status_code == 409
+        return r.get_json()["yours"]
+    assert auth_client.post(url, json={**mine, "expected": seen}).status_code == 201
+    assert yours(mine) == "this"
+    assert yours(corrected, mine) == "earlier"
+    assert yours(corrected) is None
+    assert yours({**mine, "description": "Theirs"}, {**mine, "measures": []}) is None
+    assert yours(corrected, "junk", None, {"name": 5}) is None
 
 
 def test_two_devices_adding_the_same_name_at_once(auth_client, app, make, monkeypatch):
@@ -194,7 +233,7 @@ def test_two_devices_adding_the_same_name_at_once(auth_client, app, make, monkey
     {"name": "Ok", "measures": [_cup(), _cup()]},
     *({"name": "Ok", "measures": [m]} for m in (
         _cup("0"), _cup("-1"), _cup("nan"), _cup("Infinity"), _cup("lots"), _cup(True),
-        _cup("0.0001"), _cup("1e9"), _cup("1e999999"), _cup(amount="0"), _cup(amount="1/0"),
+        _cup("1_000"), _cup("1e3"), _cup("0x10"), _cup("\u0661\u0662"), _cup("0.0001"), _cup("1e9"), _cup("1e999999"), _cup(amount="0"), _cup(amount="1/0"),
         _cup(amount="-1"), _cup(amount=None), _cup(unit="jar"), _cup(unit="g"),
         _cup(unit=["cup"]), _cup(weight_unit="kg"), _cup(weight_unit="ml"),
         _cup(kind="item"))),
@@ -345,6 +384,39 @@ def _plan(app, pid, amount, unit):
         lots = db.session.query(StockLot).filter_by(product_id=pid).all()
         picks, short = plan_consumption(lots, amount, unit)
         return [round(p.take, 3) for p in picks], short
+
+
+@pytest.mark.parametrize("similar", [True, False])
+def test_an_amount_worked_out_with_an_estimate_says_so(auth_client, app, make, similar):
+    fill = _cup(_flour(auth_client), **({"similarTo": FLOUR} if similar else {}))
+    names = ("Gochujang paste", "Gochujang sauce")
+    for name in names:
+        pid = make(name, unit="g", quantity=5000.0)
+        if name == names[0]:
+            key = _add(auth_client, pid, measures=[fill])["foodKey"]
+        else:
+            auth_client.put(f"{API}/products/{pid}/food-identity", json={"foodKey": key})
+    pid = next(i["product"]["id"] for i in auth_client.get(f"{API}/stock").get_json()["items"]
+               if i["product"]["name"] == names[0])
+    identity = auth_client.get(f"{API}/stock").get_json()["items"][0]["product"]["foodIdentity"]
+    assert identity["estimated"] is similar
+
+    def use(unit, **which):
+        return auth_client.post(f"{API}/stock/consume", json={
+            "quantity": 1, "unit": unit, **which}).get_json()
+    used = use("cup", productId=pid)
+    assert used["estimated"] is similar and used["draws"][0]["estimated"] is similar
+    # Grams to kilos needs no weight per cup, so there is nothing to guess.
+    used = use("kg", productId=pid)
+    assert used["estimated"] is False and used["draws"][0]["estimated"] is False
+    asked = use("cup", name="Gochujang")
+    assert asked["status"] == "needs_confirmation"
+    for row in asked["preview"]:
+        assert row["estimated"] is similar and row["fromLots"][0]["estimated"] is similar
+    rows = [auth_client.post(f"{API}/plan/cook", json={
+        "ingredients": [{"name": names[0], "quantity": 1, "unit": unit}]}).get_json()["cooked"][0]
+        for unit in ("cup", "g")]
+    assert [r["estimated"] for r in rows] == [similar, False]
 
 
 def test_cooking_uses_the_measure_and_refuses_without_one(auth_client, app, make):
@@ -612,6 +684,24 @@ def test_an_edited_import_file_matches_nothing_by_accident(auth_client, app, fil
         assert {p.food_key for p in db.session.query(Product)} == {""}
 
 
+@pytest.mark.parametrize("ref", [None, "usda:0", "", 5])
+def test_an_import_never_makes_an_estimate_look_weighed(auth_client, ref):
+    """The food it was copied from can be missing from the file, or off the list."""
+    entry = {"name": "Paste", "measures": [{**_cup("125"), "source": "similar"}]}
+    if ref is not None:
+        entry["measures"][0]["similarTo"] = ref
+    auth_client.post(f"{API}/import", json={"ownFoods": [entry]})
+    food = auth_client.get(f"{API}/export").get_json()["ownFoods"][0]
+    assert food["measures"][0]["source"] == "similar"
+    # Nor does an edit that leaves the figures alone, unless the person says it is theirs.
+    url = f"{API}/own-foods/{food['foodKey']}"
+    said = auth_client.put(url, json={"name": "Renamed", "measures": [_cup("125")]}).get_json()
+    assert said["measures"][0]["source"] == "similar"
+    said = auth_client.put(url, json={
+        "name": "Renamed", "measures": [_cup("125", source="person")]}).get_json()
+    assert said["measures"][0]["source"] == "person"
+
+
 def test_an_import_keeps_estimates_and_works_at_the_limit(
         auth_client, second_client, app, make, gid, monkeypatch):
     _add(auth_client, make("Paste"), measures=[_cup(_flour(auth_client), similarTo=FLOUR)])
@@ -633,3 +723,41 @@ def test_a_name_that_grows_when_folded_still_fits(auth_client, app, make):
     _add(auth_client, make("A"), "\u0390" * 120)
     with app.app_context():
         assert len(db.session.query(OwnFood).one().name_key) <= 255
+
+
+# ---- names ----
+
+@pytest.mark.parametrize("a, b, same", [
+    ("Jalape\u00f1o", "jalapen\u0303o", True), ("Jalape\u00f1o", "JALAPENO", True),
+    ("Cr\u00e8me fra\u00eeche", "creme fraiche", True),
+    ("\u30ac\u30ad", "\u30ab\u30ad", False),          # a mark that makes another letter
+    ("Kim chi", "Kimchi", True), ("Miso", "Mise", False)])
+def test_accents_and_case_do_not_make_another_food(a, b, same):
+    assert (own_foods.name_key(a) == own_foods.name_key(b)) is same
+
+
+def test_an_accent_does_not_hide_a_food(auth_client, make):
+    _add(auth_client, make("Paste"), "Jalapen\u0303o relish")
+    make("Jalapeno relish")
+    assert _search(auth_client, "jalape\u00f1o")["items"][0]["name"] == "Jalape\u00f1o relish"
+    assert _waiting(auth_client)["Jalapeno relish"]["strong"] is True
+
+
+def test_a_joined_emoji_stays_whole_and_a_name_is_never_invisible(auth_client, make):
+    cook = "\U0001f468\u200d\U0001f373"
+    assert _add(auth_client, make("A"), f"Stew {cook}")["food"]["name"] == f"Stew {cook}"
+    assert _add(auth_client, make("B"), "\u200dPlain\u200d jam \u200d")["food"]["name"] == "Plain jam"
+    assert _post(auth_client, make("C"), "\u200d\u200c \u200d").status_code == 400
+
+
+def test_only_the_foods_a_name_contains_are_judged(app, gid, monkeypatch):
+    """Judging 500 foods for each of 10 products took most of a second."""
+    from app.services import food_claims, food_queue
+    foods = [OwnFood(food_key=f"own:{i}", name=f"Food number {i}", group_id=gid)
+             for i in range(50)] + [OwnFood(food_key="own:x", name="Gochujang", group_id=gid)]
+    judged, real = [], food_claims.unmatched
+    monkeypatch.setattr(food_claims, "unmatched",
+                        lambda asked, on, name: judged.append(name) or real(asked, on, name))
+    monkeypatch.setattr(food_queue.food_reference, "suggest", lambda text: (False, []))
+    got = food_queue.suggestions_for("Hot Gochujang", "", "", "", foods)
+    assert [f["name"] for f in got["suggestions"]] == ["Gochujang"] == judged

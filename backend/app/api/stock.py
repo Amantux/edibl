@@ -779,8 +779,9 @@ def consume_by_product():
             p.lot, amount=p.take, outcome=data.get("outcome"),
             actor_user_id=current_user().id, source_app=data.get("sourceApp", "web"))
         results.append({"lot": stock_out(res.lot), "amount": p.take,
-                        "eventId": res.event.id if res.event else None})
+                        "estimated": p.estimated, "eventId": res.event.id if res.event else None})
     return jsonify({"consumed": round(sum(p.take for p in picks), 4),
+                    "estimated": any(p.estimated for p in picks),
                     "shortfall": shortfall, "policy": policy, "draws": results})
 
 

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { api } from '../api'
+import { aboutLine } from '../utils/measure'
 import { ui } from '../ui'
 import { useLiveRefresh } from '../live'
 const plan = ref(null)
@@ -88,6 +89,7 @@ function reportCook(cooked, suffix = '') {
   const short = rows.filter((c) => c.shortfall > 0 && c.status !== 'needs_confirmation')
   const where = suffix ? ` ${suffix}` : ''
   const parts = [`Deducted ${used} ingredient(s)${where}.`]
+  if (aboutLine(rows)) parts.push(aboutLine(rows))
   if (short.length) parts.push(`Short on: ${short.map((s) => s.name).join(', ')}.`)
   if (ask.length) {
     const detail = ask.map((a) => {

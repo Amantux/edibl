@@ -6,7 +6,7 @@ import { ref, watch } from 'vue'
 import { api } from '../api'
 import { ui } from '../ui'
 import { dataChanged } from '../live'
-import { explain, isOwn, sameName } from '../composables/useFoodQueue'
+import { explain, resume } from '../composables/useFoodQueue'
 import FoodPicker from './FoodPicker.vue'
 import OwnFoodForm from './OwnFoodForm.vue'
 
@@ -24,7 +24,7 @@ const form = ref(false)           // the picker is showing its add or edit form
 const editing = ref(false)        // editing the food this product already is
 watch(() => props.picking, (open) => { if (!open) { form.value = false; editing.value = false } })
 
-let unsure = null                 // the name in an add that got no reply; it may have landed
+let unsure = []                   // the adds that got no reply; one may have landed
 
 const url = (id) => `/products/${id}/food-identity`
 async function load() {
@@ -37,7 +37,7 @@ async function load() {
     if (id === props.product.id) failed.value = true
   }
 }
-watch(() => props.product.id, () => { identity.value = null; unsure = null; load() }, { immediate: true })
+watch(() => props.product.id, () => { identity.value = null; unsure = []; load() }, { immediate: true })
 
 async function save(send, message, inForm = false) {
   if (busy.value) return
@@ -69,14 +69,11 @@ function choose(food) {
 async function sendAdd(u, body) {
   const expected = identity.value.state
   try {
-    return await api.post(`${u}/own`, { ...body, expected })
+    return await api.post(`${u}/own`, { ...body, expected, earlier: unsure })
   } catch (e) {
-    if (!e?.status || e.status >= 500) unsure = body.name
-    const now = e?.data?.current
-    if (!unsure || !isOwn(now?.foodKey) || !sameName(e.data.currentFood?.name, unsure)) throw e
-    // It did. The form may have been corrected since, so send it again.
-    await api.put(`/own-foods/${encodeURIComponent(now.foodKey)}`, body)
-    return { undo: { replacing: now, restore: expected, added: true } }
+    if (!e?.status || e.status >= 500) unsure = [body, ...unsure]
+    if (!unsure.length || !e?.data?.yours) throw e
+    return { undo: { ...await resume(e.data, body), restore: expected } }
   }
 }
 const add = (body) => save((u) => sendAdd(u, body), `${props.product.name} is now ${body.name.trim()}.`, true)

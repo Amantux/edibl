@@ -332,7 +332,7 @@ class OwnFood(TimestampMixin, db.Model):
                                        name="uq_own_foods_group_name"),)
     food_key: Mapped[str] = mapped_column(String(40), primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
-    name_key: Mapped[str] = mapped_column(String(255))    # without case or spaces
+    name_key: Mapped[str] = mapped_column(String(255))    # own_foods.name_key
     description: Mapped[str] = mapped_column(String(500), default="", server_default="")
     group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
     measures = relationship("OwnFoodMeasure", cascade="all, delete-orphan",
@@ -347,7 +347,8 @@ class OwnFoodMeasure(IDMixin, db.Model):
     """What an amount of an own food weighs, exactly as the person entered it.
 
     One row per kind ("volume" today) and `item`, so that a clove and a bulb can each
-    have a weight later. What a pack weighs is the product's business. `amount` is text because a third of a cup has no exact decimal."""
+    have a weight later. What a pack weighs is the product's business. `amount` is text
+    because a third of a cup has no exact decimal."""
     __tablename__ = "own_food_measures"
     __table_args__ = (UniqueConstraint("food_key", "kind", "item",
                                        name="uq_own_food_measures_kind_item"),)

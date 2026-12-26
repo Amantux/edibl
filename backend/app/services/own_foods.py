@@ -15,9 +15,11 @@ one converts, because a person picked that comparison for this food on purpose; 
 stored as `source="similar"` and shown with "about" wherever it appears.
 """
 import re
+import unicodedata
 from contextlib import contextmanager
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from fractions import Fraction
+from functools import lru_cache
 
 from sqlalchemy.exc import IntegrityError
 
@@ -83,9 +85,21 @@ def all_for(gid) -> list[OwnFood]:
 
 # ---- what a person typed ----
 
+# Invisible, and a part of some letters and emoji: a cook is a person joined to a pan.
+_JOINERS = "\u200c\u200d"
+
+
+def _fold(text: str) -> str:
+    """Without case, accents or joiners. Only the marks Latin, Greek and Cyrillic share:
+    in other scripts a mark can be a different letter."""
+    text = unicodedata.normalize("NFD", text.casefold())
+    return unicodedata.normalize("NFC", "".join(
+        c for c in text if not "\u0300" <= c <= "\u036f" and c not in _JOINERS))
+
+
 def name_key(name: str) -> str:
-    """Two spellings that differ only in case or spaces are one food."""
-    return "".join(name.casefold().split())[:255]     # case folding can lengthen it
+    """Spellings that differ only in case, accents or spaces are one food."""
+    return "".join(_fold(name).split())[:255]         # case folding can lengthen it
 
 
 def _text(value, limit: int, what: str, lines: bool = False) -> str:
@@ -94,7 +108,12 @@ def _text(value, limit: int, what: str, lines: bool = False) -> str:
     if not isinstance(value, str):
         raise Invalid(f"The {what} has to be text.")
     keep = "\n" if lines else ""
-    value = "".join(c if c.isprintable() or c in keep else " " for c in value)
+    value = unicodedata.normalize("NFC", value)
+    # A joiner stays between two characters only, so a name is never just invisible.
+    value = re.sub(rf"(?<![^\s{_JOINERS}])[{_JOINERS}]|[{_JOINERS}](?![^\s{_JOINERS}])", " ",
+                   value)
+    value = "".join(c if c.isprintable() or c in keep or c in _JOINERS else " "
+                    for c in value)
     value = value.strip() if lines else " ".join(value.split())
     if len(value) > limit:
         raise Invalid(f"The {what} can be at most {limit} characters.")
@@ -113,21 +132,22 @@ def _amount(text) -> Fraction:
 
 
 def _weight(value) -> Decimal:
-    try:
-        weight = Decimal(str(value).strip())
-    except InvalidOperation:
-        weight = None
-    if (weight is None or isinstance(value, bool) or not weight.is_finite()
-            or not 0 < weight <= WEIGHT_MAX or not round(weight, 3)):
+    # Plain digits: Decimal itself would also take "1_000" and "1e3".
+    text = str(value).strip()
+    weight = (Decimal(text) if re.fullmatch(r"[0-9]{1,20}(\.[0-9]{0,20})?|\.[0-9]{1,20}", text)
+              else Decimal(0))
+    if not 0 < weight <= WEIGHT_MAX or not round(weight, 3):
         raise Invalid("The weight has to be a number above zero, or left blank.")
     return round(weight, 3)
 
 
-def _measure(data, known) -> dict | None:
+def _measure(data, stored: dict, imported: bool) -> dict | None:
     """One volume measure, or None when its weight was left blank.
 
-    `known(measure)` says an estimate was already one, whatever the dataset now says:
-    renaming a food must not turn "about, like flour" into something weighed."""
+    An estimate must never turn into a weighed figure on its own. So one that is stored
+    (`stored`: figures -> its source_ref) stays one while its figures are the same, and
+    one in an import stays one, even when the food it was copied from is missing or no
+    longer listed. Only `source: "person"` or a new weight makes it the person's own."""
     if not isinstance(data, dict):
         raise Invalid("Choose a measure, like 1 cup.")
     if data.get("weight") in (None, ""):
@@ -142,22 +162,27 @@ def _measure(data, known) -> dict | None:
     amount = str(data.get("amount")).strip()
     _amount(amount)
     weight = _weight(data["weight"])
-    # "About the same as flour" is only true while it IS flour's figure.
-    similar = data.get("similarTo")
-    if similar not in [k for _, k in SIMILAR] or not (
-            known((amount, unit, weight, weight_unit, similar))
-            or weight == _similar_weight(similar, amount, unit, weight_unit)):
-        similar = None
+    figures = (amount, unit, weight, weight_unit)
+    ref = data.get("similarTo")
+    if not (isinstance(ref, str) and re.fullmatch(r"[a-z]{1,16}:[\w.-]{1,100}", ref)):
+        ref = ""
+    if imported:
+        estimate = bool(ref) or data.get("source") == "similar"
+    elif figures in stored and data.get("source") != "person":
+        estimate, ref = True, stored[figures]
+    else:
+        # "About the same as flour" is only true while it IS flour's figure.
+        estimate = bool(ref) and weight == _similar_weight(ref, amount, unit, weight_unit)
     return {"kind": "volume", "amount": amount, "unit": unit, "weight": weight,
-            "weight_unit": weight_unit, "source": "similar" if similar else "person",
-            "source_ref": similar or ""}
+            "weight_unit": weight_unit, "source": "similar" if estimate else "person",
+            "source_ref": ref if estimate else ""}
 
 
 def clean(data, food=None, imported=False) -> dict:
     """A request body as {name, description, measures}. Raises Invalid. `food` is the
     one being edited. An import was an estimate where it came from, so it stays one."""
-    stored = [(m.amount, m.unit, m.weight, m.weight_unit, m.source_ref)
-              for m in (food.measures if food else [])]
+    stored = {(m.amount, m.unit, m.weight, m.weight_unit): m.source_ref
+              for m in (food.measures if food else []) if m.source == "similar"}
     if not isinstance(data, dict):
         raise Invalid("Give the food a name.")
     name = _text(data.get("name"), NAME_MAX, "name")
@@ -169,8 +194,21 @@ def clean(data, food=None, imported=False) -> dict:
     return {"name": name,
             "description": _text(data.get("description"), DESCRIPTION_MAX,
                                  "description", lines=True),
-            "measures": [m for m in (_measure(m, lambda key: imported or key in stored)
-                                     for m in measures) if m]}
+            "measures": [m for m in (_measure(m, stored, imported) for m in measures) if m]}
+
+
+def is_described_by(food: OwnFood, data) -> bool:
+    """Whether a request body describes exactly this food: how someone whose reply got
+    lost is told from somebody else who added a food of the same name."""
+    try:
+        values = clean(data)
+    except Invalid:
+        return False
+    return (values["name"], values["description"], values["measures"]) == (
+        food.name, food.description,
+        [{column: getattr(m, column) for column in ("kind", "amount", "unit", "weight",
+                                                    "weight_unit", "source", "source_ref")}
+         for m in food.measures])
 
 
 # ---- writes ----
@@ -316,8 +354,9 @@ def measure_options() -> dict:
 
 # ---- finding one ----
 
-def _tokens(text) -> set[str]:
-    return set(food_reference.words(text or ""))
+@lru_cache(maxsize=8192)
+def _tokens(text) -> frozenset:
+    return frozenset(food_reference.words(_fold(text or "")))
 
 
 def search(gid, text: str, limit: int) -> list[dict]:
@@ -329,14 +368,14 @@ def search(gid, text: str, limit: int) -> list[dict]:
             if all(any(w.startswith(a) for w in _tokens(f.name)) for a in asked)][:limit]
 
 
-def suggest(foods, texts) -> tuple[list[dict], bool]:
-    """(foods whose whole name occurs in one of a product's names, is the first one
-    exactly its name?). "Gochujang" is suggested for "Hot gochujang 500g"."""
+def named_in(foods, texts) -> list[tuple[bool, OwnFood]]:
+    """(is it exactly the product's name?, food) for each food whose whole name occurs in
+    one of its names, best first. "Gochujang" is found for "Hot gochujang 500g"."""
     names = [_tokens(t) for t in texts]
     found = [(own == names[0], f) for f in foods
              if (own := _tokens(f.name)) and any(own <= name for name in names)]
     found.sort(key=lambda hit: (not hit[0], -len(hit[1].name)))
-    return [brief(f) for _, f in found], bool(found) and found[0][0]
+    return found
 
 
 # ---- out ----
@@ -345,12 +384,17 @@ def _number(value):
     return None if value is None else float(value)
 
 
+def is_estimate(food: OwnFood | None) -> bool:
+    """Whether `grams_per_ml` was copied from a similar food, not measured."""
+    return food is not None and any(m.source == "similar" for m in food.measures)
+
+
 def for_other_apps(food: OwnFood) -> dict:
     """What a key only Edibl can look up means. `estimated`: the density was copied from
     a similar food, not measured."""
     density = grams_per_ml(food)
     return {"name": food.name, "gramsPerMl": float(density) if density else None,
-            "estimated": any(m.source == "similar" for m in food.measures)}
+            "estimated": is_estimate(food)}
 
 
 def _said(amount: str, unit: str) -> str:

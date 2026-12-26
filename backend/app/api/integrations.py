@@ -83,7 +83,7 @@ def _map_recipe_ingredients(recipe):
 def cook_ingredients(gid, ingredients, *, source_app="plan", idempotency_key=None):
     """Deduct each ingredient from real stock — match a food/beverage product and
     consume the needed amount across its lots (prefer-open, then first-expiring,
-    spilling). Returns [{name, consumed, shortfall, matched}]. Shared by /plan/cook and
+    spilling). Returns [{name, consumed, shortfall, estimated, matched}]. Shared by /plan/cook and
     the recipe-cook route; never guesses across food types (an unmatched item is
     reported, not consumed).
 
@@ -112,7 +112,7 @@ def cook_ingredients(gid, ingredients, *, source_app="plan", idempotency_key=Non
         )
         demand_unit = (it.get("unit") or "").strip() or None
         product = resolution.product
-        consumed, shortfall = 0.0, qty
+        consumed, shortfall, picks = 0.0, qty, []
         if product:
             lots = [s for s in product.stock if not s.finished]
             # qty is in the recipe's unit; lots are in their own units. Convert
@@ -142,6 +142,7 @@ def cook_ingredients(gid, ingredients, *, source_app="plan", idempotency_key=Non
             "name": name,
             "consumed": round(consumed, 4),
             "shortfall": round(shortfall, 4),
+            "estimated": any(pk.estimated for pk in picks),
             "unit": demand_unit,
             "matched": bool(product),
             "status": "consumed" if product else "unmatched",

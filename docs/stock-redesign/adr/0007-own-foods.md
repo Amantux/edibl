@@ -39,8 +39,18 @@ is shared, read-only reference data, so a household's own foods have to live in 
 - **"About the same as flour" is an estimate that converts.** ADR-0002 refuses foodcore's
   estimates because a float cannot say it is one. Here a person chose the comparison for this
   food, so it is their statement; it is stored as `similar`, shown with "about", and becomes
-  `person` as soon as the weight is changed. The figures come from FoodCore. Brown sugar is
+  `person` only when the weight is changed or the person says so: not in an edit of the name,
+  nor in an import that lost the food it was copied from. The figures come from FoodCore. Brown sugar is
   not offered: the dataset only has it packed or loose, which differ too much to pick one.
+- **An amount worked out with an estimate says so** (`estimated` on the draws, the preview and
+  the cook rows). The lot that remains does not: its amount becomes a plain number, as after
+  any use, and correcting the food later does not change it.
+- **A food is offered only if the product allows it.** Adding "Milk" to "Oat Milk" is not
+  answered with whole milk, and the household's own "Milk" is offered with a warning.
+- **Names differing only in case, accents or spaces are one food.** Marks outside Latin, Greek
+  and Cyrillic count, because there they make a different letter.
+- **After a lost reply** the server says whether the food now there is the one a request
+  described (`yours`). Another person's food of the same name is never written over.
 - **Adding and matching is one transaction**, so a refused match leaves no stray food.
 - **Nothing is inferred from the description.** Allergens stay "not checked", and a food is
   suggested for a "vegan" product only if its *name* says so ("Not vegan" is prose too).

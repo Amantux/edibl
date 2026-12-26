@@ -14,22 +14,24 @@ export function volumeName(amount, unit, options) {
   return /^\d+$/.test(v.amount) ? `${v.amount} ${v.label}` : v.label
 }
 
-/** A blank or impossible weight is null: nothing to say about it yet. */
+/** A blank or impossible weight is null: nothing to say about it yet. Plain digits only,
+ *  like the server: Number() would also take "1e3". */
 export function asWeight(text) {
-  const n = Number(String(text ?? '').trim().replace(',', '.'))
-  return String(text ?? '').trim() && Number.isFinite(n) && n > 0 ? n : null
+  const plain = String(text ?? '').trim().replace(',', '.')
+  return /^(\d+\.?\d*|\.\d+)$/.test(plain) && Number(plain) > 0 ? Number(plain) : null
 }
 
 /**
  * "1 cup = 250 g, so 1 tablespoon is about 16 g." The second half is there because
  * people know what a spoonful weighs better than they know a density.
  */
-export function summary({ volume, weight, weightUnit, similar }, options) {
+export function summary({ volume, weight, weightUnit, similar, estimate }, options) {
   const n = asWeight(weight)
   if (!volume || n === null) return ''
   const other = options.volumes.find((v) => v.unit === (volume.unit === 'cup' ? 'tbsp' : 'cup') && v.amount === '1')
   const name = volumeName(volume.amount, volume.unit, options)
-  const first = similar ? `${name} is about ${exact(n)} ${weightUnit}, like ${similar.toLowerCase()}`
+  const first = similar || estimate
+    ? `${name} is about ${exact(n)} ${weightUnit}${similar ? `, like ${similar.toLowerCase()}` : ''}`
     : `${name} = ${exact(n)} ${weightUnit}`
   return `${first}, so 1 ${other.label} is about ${round((n * other.ml) / volume.ml)} ${weightUnit}.`
 }
@@ -48,6 +50,12 @@ export function slip({ volume, weight, weightUnit }, options) {
       .map((m) => [m, options.weights.find((w) => w.unit === weightUnit)]),
   ].find(([m, w]) => fits(m, w))
   return found ? { weight: found[0], unit: found[1].unit, text: `${exact(found[0])} ${found[1].unit}` } : null
+}
+
+/** For the message after cooking: which amounts leaned on a copied weight. */
+export function aboutLine(rows) {
+  const names = rows.filter((r) => r.consumed > 0 && r.estimated).map((r) => r.name)
+  return names.length ? `Amounts are only about right for: ${names.join(', ')} (weight copied from a similar food).` : ''
 }
 
 /** Says so when a weight is one no food has, or ''. It never stops anyone saving. */

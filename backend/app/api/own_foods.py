@@ -15,10 +15,13 @@ def _get(key):
     return food
 
 
-def taken(food):
-    """409: the household already has a food of that name; offer that one."""
-    return jsonify({"error": f"You already have a food called {food.name}.",
-                    "existing": own_foods.brief(food)}), 409
+def taken(food, product_name="", fits=True):
+    """409: the household already has a food of that name; offer that one, with a
+    warning when the product's own names speak against it."""
+    return jsonify({"error": f"You already have a food called {food.name}." if fits else
+                    f"You already have a food called {food.name}, but it may not be what "
+                    f"{product_name} is. Give this one another name.",
+                    "existing": own_foods.brief(food), "mayNotFit": not fits}), 409
 
 
 @bp.get("/own-foods/measures")

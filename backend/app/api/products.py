@@ -330,15 +330,20 @@ def _expected():
     return expected
 
 
-def _answered_already(p):
+def _answered_already(p, tried=()):
     """409: someone answered since this card was drawn. `current` says what holds
-    now, so a client retrying a save whose reply got lost can recognise its own."""
+    now, so a client retrying a save whose reply got lost can recognise its own.
+    `yours`: the food it is now is the one a body in `tried` describes, "this" (the
+    first, the one just sent) or "earlier"; None when somebody else described it."""
     food = own_foods.get(p.group_id, p.food_key)
     return jsonify({"error": "This product was already answered on another device, "
                              "so it was left as it is.",
                     "current": food_identity_writes.state(p),
                     # A food just added has a key the client has not seen yet.
-                    "currentFood": own_foods.brief(food) if food else None}), 409
+                    "currentFood": own_foods.brief(food) if food else None,
+                    "yours": next(("earlier" if i else "this" for i, body in enumerate(tried)
+                                   if food and own_foods.is_described_by(food, body)),
+                                  None)}), 409
 
 
 @bp.put("/products/<product_id>/food-identity")
@@ -411,7 +416,7 @@ def add_own_food(product_id):
     Three different 409s, told apart by their key: `current` (the product was
     answered meanwhile), `existing` (the household has a food of that name) and
     `similar` (the dataset has one clear food of that name; send `anyway: true` to
-    add it all the same).
+    add it all the same). `earlier`: the bodies of attempts that got no reply.
     """
     p = _get(product_id)
     data = _body()
@@ -420,18 +425,21 @@ def add_own_food(product_id):
     except own_foods.Invalid as e:
         return jsonify({"error": str(e)}), 400
     expected = _expected()
+    earlier = data.get("earlier")
+    tried = [data, *(earlier[:5] if isinstance(earlier, list) else [])]
     # First, so that a retry after a lost reply hears "answered", not "exists".
     if expected is not None and not food_identity_writes.holds(p, expected):
-        return _answered_already(p)
+        return _answered_already(p, tried)
+    from ..services import food_queue, food_reference
     if data.get("anyway") is not True:
-        from ..services import food_queue, food_reference
         try:
             # The same rule as every suggestion: "Oat Milk" is not asked "Did you mean Milk?"
             found = food_queue.suggestions_for(values["name"], "", "", "")
         except food_reference.ReferenceUnavailable:
             found = food_queue.NO_SUGGESTIONS
         foods = found["suggestions"]
-        if found["strong"]:
+        # Typing "Milk" for "Oat Milk" must not lead to one tap on whole milk.
+        if found["strong"] and food_queue.may_fit(p, foods[0]["name"]):
             same = own_foods.name_key(foods[0]["name"]) == own_foods.name_key(values["name"])
             return jsonify({"error": f"{foods[0]['name']} is already in the list. Use that one?"
                             if same else f"Did you mean {foods[0]['name']}?",
@@ -442,11 +450,11 @@ def add_own_food(product_id):
         return jsonify({"error": str(e)}), 400
     except own_foods.Duplicate as e:
         from .own_foods import taken
-        return taken(e.food)
+        return taken(e.food, p.name, food_queue.may_fit(p, e.food.name))
     added = own_foods.out(food)
     token = food_identity_writes.choose(p, {"foodKey": food.food_key}, expected)
     if token is None:
-        return _answered_already(p)
+        return _answered_already(p, tried)
     return jsonify({"status": "current", "foodKey": added["foodKey"],
                     "datasetVersion": "", "food": added,
                     "undo": {**token, "added": True}}), 201

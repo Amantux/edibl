@@ -324,7 +324,7 @@ describe('adding a food of your own', () => {
   it('matches the product, moves on, and can be undone', async () => {
     const q = await open()
     await act(q, 'add', body)
-    expect(api.post).toHaveBeenCalledWith('/products/1/food-identity/own', { ...body, expected: item('1').state })
+    expect(api.post).toHaveBeenCalledWith('/products/1/food-identity/own', { ...body, expected: item('1').state, earlier: [] })
     expect(name(q)).toBe('P2')
     expect(q.last.value).toMatchObject({ kind: 'choose', food: { name: 'Gochujang' } })
     await act(q, 'undo')
@@ -353,12 +353,33 @@ describe('adding a food of your own', () => {
     const q = await open()
     api.post.mockRejectedValueOnce(new Error('network'))
     await expect(q.add(body)).rejects.toThrow('network')
-    api.post.mockRejectedValueOnce(refuse(409, 'x', { current: holds('own:1'), currentFood: { name: 'gochujang' } }))
+    api.post.mockRejectedValueOnce(refuse(409, 'x', { current: holds('own:1'), yours: 'earlier' }))
     const corrected = { ...body, description: 'Hot' }
     await act(q, 'add', corrected)
+    expect(api.post.mock.calls[1][1].earlier).toEqual([body])
     expect(api.put).toHaveBeenCalledWith('/own-foods/own%3A1', corrected)
     expect(q.last.value.kind).toBe('choose')
     expect(q.last.value.undo).toEqual({ replacing: holds('own:1'), added: true, restore: item('1').state })
+  })
+
+  it('sends nothing more when what was saved is what the form says', async () => {
+    const q = await open()
+    api.post.mockRejectedValueOnce(new Error('network'))
+    await expect(q.add(body)).rejects.toThrow('network')
+    api.post.mockRejectedValueOnce(refuse(409, 'x', { current: holds('own:1'), yours: 'this' }))
+    await act(q, 'add', body)
+    expect(api.put).not.toHaveBeenCalled()
+    expect(q.last.value.undo.replacing).toEqual(holds('own:1'))
+  })
+
+  it('never writes over a food somebody else added under the same name', async () => {
+    const q = await open()
+    api.post.mockRejectedValueOnce(new Error('network'))
+    await expect(q.add(body)).rejects.toThrow('network')
+    api.post.mockRejectedValueOnce(refuse(409, 'x', { current: holds('own:2'), currentFood: { name: 'Gochujang' }, yours: null }))
+    await act(q, 'add', body)
+    expect(api.put).not.toHaveBeenCalled()
+    expect(q.last.value.kind).toBe('taken')
   })
 
   it('does not claim a different answer as its own', async () => {

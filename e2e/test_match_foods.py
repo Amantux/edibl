@@ -169,6 +169,7 @@ def test_adding_a_food_from_a_search_then_finding_editing_and_deleting_it(
     def pressed(group):
         return form.get_by_role("group", name=group).locator("[aria-pressed=true]").inner_text()
     assert (pressed("Measure"), pressed("Weight unit")) == ("cup", "grams")
+    form.get_by_text("Cups and spoons are US sizes: 1 cup is 237 ml.").wait_for()
     # A quick fill follows the measure...
     form.get_by_role("button", name="Honey").click()
     assert weight.input_value() == "339"
@@ -216,10 +217,24 @@ def test_adding_a_food_from_a_search_then_finding_editing_and_deleting_it(
     assert {_status(app_url, p)[0] for p in (first, second)} == {"none"}
 
 
-def test_adding_a_food_with_only_the_keyboard(app_url, phone, only):
-    _api(app_url, "POST", "/stock", {"name": "Zz key jar", "quantity": 1, "unit": "count"})
+def test_your_own_food_is_offered_with_a_warning_where_it_may_not_fit(app_url, phone, only):
+    jar = _add(app_url, "Zz jar")
+    _api(app_url, "POST", f"/products/{jar}/food-identity/own", {"name": "Zzdrink"})
+    _add(app_url, "Vegan Zzdrink")
     phone.goto(f"{app_url}/#/match-foods")
-    phone.get_by_role("heading", name="Zz key jar").wait_for()
+    phone.get_by_role("heading", name="Vegan Zzdrink").wait_for()
+    _tap(phone, "Add a food")
+    form = phone.get_by_role("form", name="Add a food")
+    form.get_by_label("Name").fill("Zzdrink")
+    form.get_by_role("button", name="Add and match").click()
+    form.get_by_text("it may not be what Vegan Zzdrink is").wait_for()
+    assert "secondary" in form.get_by_role("button", name="Use Zzdrink").get_attribute("class")
+
+
+def test_adding_a_food_with_only_the_keyboard(app_url, phone, only):
+    _api(app_url, "POST", "/stock", {"name": "Zz typing jar", "quantity": 1, "unit": "count"})
+    phone.goto(f"{app_url}/#/match-foods")
+    phone.get_by_role("heading", name="Zz typing jar").wait_for()
     phone.wait_for_timeout(500)
     add = phone.get_by_role("button", name="Add a food")
     add.focus()
@@ -236,5 +251,5 @@ def test_adding_a_food_with_only_the_keyboard(app_url, phone, only):
     phone.keyboard.press("Enter")
     phone.get_by_role("heading", name="All done").wait_for()
     _tap(phone, "Undo")
-    phone.get_by_role("heading", name="Zz key jar").wait_for()
+    phone.get_by_role("heading", name="Zz typing jar").wait_for()
     assert _api(app_url, "GET", "/foods/search?q=zzkeyboard")["items"] == []

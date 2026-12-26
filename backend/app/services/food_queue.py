@@ -73,6 +73,22 @@ def _lookups(name, brand, concept, family):
 NO_SUGGESTIONS = {"suggestions": [], "strong": False, "withheld": False, "matchedOn": ""}
 
 
+def asked_about(name, brand, concept, family) -> food_claims.Asked:
+    """What a product's names say it is, for judging a food by."""
+    name = _PACK_SIZE.sub(" ", name or "")
+    return food_claims.Asked(name, without_brand(name, brand), brand, family, concept)
+
+
+def may_fit(p, food_name: str) -> bool:
+    """Whether a food may be offered for this product, or its names speak against it."""
+    asked = asked_about(p.name, p.brand, p.concept.canonical_name if p.concept else "",
+                        p.family)
+    try:
+        return food_claims.unmatched(asked, food_name, food_name) is not None
+    except food_reference.ReferenceUnavailable:
+        return False
+
+
 def suggestions_for(name, brand, concept, family, own=()) -> dict:
     """Up to five foods for a product: the household's `own` that its names contain,
     then the dataset's, from the first of its names that finds any.
@@ -81,18 +97,20 @@ def suggestions_for(name, brand, concept, family, own=()) -> dict:
     reason. `matchedOn`: the words they were found by, when some of the rest of the name
     is unknown, so that the screen can say so.
     """
+    asked = asked_about(name, brand, concept, family)
     name = _PACK_SIZE.sub(" ", name or "")
-    asked = food_claims.Asked(name, without_brand(name, brand), brand, family, concept)
     listed = _from_dataset(name, brand, concept, family, asked)
     # By name only: a description is prose ("Not vegan"), and nothing is inferred from it.
-    judged = {f.food_key: food_claims.unmatched(asked, f.name, f.name) for f in own}
-    mine, exact = own_foods.suggest([f for f in own if judged[f.food_key] is not None],
-                                    (without_brand(name, brand), concept, family))
-    if not mine:
+    # Judging is slow, so only the few foods the product's names contain are judged.
+    judged = [(exact, f, food_claims.unmatched(asked, f.name, f.name)) for exact, f in
+              own_foods.named_in(own, (without_brand(name, brand), concept, family))]
+    judged = [hit for hit in judged if hit[2] is not None]
+    if not judged:
         return listed
+    exact, unknown = judged[0][0], any(words for _, _, words in judged)
+    mine = [own_foods.brief(f) for _, f, _ in judged]
     if exact and listed["matchedOn"]:
         listed = NO_SUGGESTIONS         # beside the very food, a match on part of its name
-    unknown = any(judged[f["foodKey"]] for f in mine)
     return {"suggestions": (mine + listed["suggestions"])[:food_reference.SUGGESTIONS_MAX],
             "strong": exact, "withheld": False,
             "matchedOn": listed["matchedOn"] or (mine[0]["name"] if unknown else "")}

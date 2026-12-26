@@ -25,6 +25,8 @@ const unit = ref(measure?.unit || 'cup')
 const weight = ref(measure ? String(measure.weight) : '')
 const weightUnit = ref(measure?.weightUnit || 'g')
 const similarTo = ref(measure?.similarTo || '')      // '' once the weight is their own
+// Can be true without `similarTo`: the food it was copied from may be off the list.
+const estimate = ref(measure?.source === 'similar')
 let typed = ''                    // their own weight, to go back to
 // The weight is optional and takes most of a phone screen, so it opens on request.
 const weighing = ref(false)
@@ -46,23 +48,27 @@ const volumes = computed(() => {
 const volume = computed(() => volumes.value.find((v) => v.amount === amount.value && v.unit === unit.value && v.ml))
 const similar = computed(() => choices.value?.similar.find((s) => s.foodKey === similarTo.value))
 const filled = computed(() => ({
-  volume: volume.value, weight: weight.value, weightUnit: weightUnit.value, similar: similar.value?.label }))
+  volume: volume.value, weight: weight.value, weightUnit: weightUnit.value, similar: similar.value?.label, estimate: estimate.value }))
+const cup = computed(() => choices.value?.volumes.find((v) => v.unit === 'cup' && v.amount === '1'))
 const inWords = computed(() => (choices.value ? summary(filled.value, choices.value) : ''))
 const doubt = computed(() => (choices.value ? warning(filled.value, choices.value) : ''))
 const meant = computed(() => (doubt.value ? slip(filled.value, choices.value) : null))
-function useMeant() { weight.value = String(meant.value.weight); weightUnit.value = meant.value.unit }
+function useMeant() { weight.value = String(meant.value.weight); weightUnit.value = meant.value.unit; own() }
+function own() { similarTo.value = ''; estimate.value = false }
 
 // A copied figure follows the measure; a weight somebody typed is theirs and stays.
 function refill() {
   const by = similar.value?.weights[`${amount.value} ${unit.value}`]
   if (by) weight.value = String(by[weightUnit.value])
+  else if (estimate.value) own()          // the figure was copied for the other measure
 }
 function pickVolume(v) { amount.value = v.amount; unit.value = v.unit; refill() }
 function pickWeightUnit(u) { weightUnit.value = u; refill() }
 function pickSimilar(s) {
-  if (similarTo.value === s.foodKey) { similarTo.value = ''; weight.value = typed; return }
+  if (similarTo.value === s.foodKey) { own(); weight.value = typed; return }
   if (!similarTo.value) typed = weight.value
   similarTo.value = s.foodKey
+  estimate.value = true
   refill()
 }
 
@@ -86,10 +92,11 @@ async function submit(anyway = false) {
       name: name.value, description: description.value, anyway,
       measures: weight.value.trim() ? [{
         kind: 'volume', amount: amount.value, unit: unit.value, weight: String(asWeight(weight.value)),
-        weightUnit: weightUnit.value, similarTo: similarTo.value || undefined }] : [],
+        weightUnit: weightUnit.value, similarTo: similarTo.value || undefined,
+        source: estimate.value ? 'similar' : 'person' }] : [],
     })
   } catch (e) {
-    if (e.data?.existing) offer.value = { food: e.data.existing, text: e.message }
+    if (e.data?.existing) offer.value = { food: e.data.existing, text: e.message, doubt: e.data.mayNotFit }
     else if (e.data?.similar) offer.value = { food: e.data.similar, text: e.message, anyway: true }
     else problem.value = explain(e)
     await nextTick()
@@ -155,6 +162,7 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
         <button v-for="v in volumes" :key="`${v.amount} ${v.unit}`" type="button" class="pick"
                 :aria-pressed="v.amount === amount && v.unit === unit" @click="pickVolume(v)">{{ v.label }}</button>
       </div>
+      <p v-if="cup" class="own-help own-sizes">Cups and spoons are US sizes: 1 cup is {{ Math.round(cup.ml) }} ml.</p>
       <template v-if="choices.similar.length">
         <p :id="`${id}-like`" class="own-label">About the same as</p>
         <div class="chips" role="group" :aria-labelledby="`${id}-like`">
@@ -165,7 +173,7 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
       <label :for="`${id}-w`" class="own-label">{{ volumeName(amount, unit, choices) }} weighs</label>
       <div class="chips own-weight">
         <input :id="`${id}-w`" v-model="weight" type="text" inputmode="decimal" maxlength="9" autocomplete="off"
-               :aria-describedby="`${id}-words`" @input="similarTo = ''" />
+               :aria-describedby="`${id}-words`" @input="own" />
         <div class="chips" role="group" aria-label="Weight unit">
           <button v-for="w in choices.weights" :key="w.unit" type="button" class="pick"
                   :aria-pressed="w.unit === weightUnit" @click="pickWeightUnit(w.unit)">{{ w.label }}</button>
@@ -185,7 +193,7 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
       <div v-if="offer" class="own-offer" role="alert">
         <p>{{ offer.text }}</p>
         <div v-if="!food" class="own-acts">
-          <button type="button" :disabled="busy" @click="emit('use', offer.food)">Use {{ offer.food.name }}</button>
+          <button type="button" :class="{ secondary: offer.doubt }" :disabled="busy" @click="emit('use', offer.food)">Use {{ offer.food.name }}</button>
           <button v-if="offer.anyway" type="button" class="secondary" :disabled="busy" @click="submit(true)">{{ busy ? 'Saving…' : 'Add mine anyway' }}</button>
         </div>
       </div>
@@ -225,6 +233,7 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
 .own-words strong { color: var(--text); font-weight: 600; }
 .own-doubt { display: block; color: var(--warning-text); font-weight: 600; }
 .own-measure .own-help { margin-top: 0; }
+.own-measure .own-sizes { margin: 8px 0 0; }
 .own-problem { color: var(--danger-text); margin: 0 0 12px; }
 .own-offer { margin: 0 0 12px; padding: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .own-offer p { margin: 0 0 8px; overflow-wrap: anywhere; }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asWeight, summary, volumeName, warning } from '../measure'
+import { aboutLine, asWeight, summary, volumeName, warning } from '../measure'
 
 // The shape of GET /own-foods/measures, with the sizes the server sends.
 const cup = { label: 'cup', amount: '1', unit: 'cup', ml: 236.5882365 }
@@ -25,7 +25,7 @@ describe('the summary line', () => {
   it('says "about", and like what, for a copied weight', () => {
     expect(say(cup, '125', 'g', 'Flour')).toBe('1 cup is about 125 g, like flour, so 1 tablespoon is about 7.8 g.')
   })
-  it.each(['', ' ', '0', '-5', 'lots', 'NaN', 'Infinity', null, undefined])('is silent for %s', (w) => {
+  it.each(['', ' ', '0', '-5', 'lots', 'NaN', 'Infinity', '1e3', '1_000', '0x10', null, undefined])('is silent for %s', (w) => {
     expect(say(cup, w)).toBe('')
     expect(doubt(cup, w)).toBe('')
   })
@@ -46,5 +46,14 @@ describe('the warning', () => {
   })
 })
 
+it('still says "about" when the food it was copied from is off the list', () => {
+  expect(summary({ volume: cup, weight: '125', weightUnit: 'g', estimate: true }, options))
+    .toBe('1 cup is about 125 g, so 1 tablespoon is about 7.8 g.')
+})
+it('names the ingredients whose amount leaned on a copied weight', () => {
+  expect(aboutLine([{ name: 'Paste', consumed: 1, estimated: true }, { name: 'Rice', consumed: 1, estimated: false },
+    { name: 'Jam', consumed: 0, estimated: true }])).toMatch(/only about right for: Paste \(/)
+  expect(aboutLine([{ name: 'Rice', consumed: 1, estimated: false }])).toBe('')
+})
 it('reads a comma as a decimal point', () => expect(asWeight('7,5')).toBe(7.5))
 it('names an amount that is not one of the choices', () => expect(volumeName('2', 'cup', options)).toBe('2 cup'))

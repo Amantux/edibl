@@ -333,6 +333,11 @@ class Product(IDMixin, TimestampMixin, db.Model):
         "FoodItemWeight", viewonly=True, order_by="FoodItemWeight.item",
         primaryjoin="and_(foreign(FoodItemWeight.food_key) == Product.food_key,"
                     " FoodItemWeight.group_id == Product.group_id)")
+    # What else this household calls its food.
+    food_names = relationship(
+        "FoodName", viewonly=True, order_by="FoodName.name",
+        primaryjoin="and_(foreign(FoodName.food_key) == Product.food_key,"
+                    " FoodName.group_id == Product.group_id)")
 
 
     # Its other barcodes, and what is still open about them (services.barcode_memory).
@@ -408,6 +413,18 @@ class FoodItemWeight(IDMixin, db.Model):
     # "found" was accepted from a lookup, and `found` is {title, url, quote, caution}.
     source: Mapped[str] = mapped_column(String(16))
     found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+
+
+class FoodName(IDMixin, db.Model):
+    """Another name this household uses for a food. `food_key` as in FoodItemWeight.
+    `name_key` is the name without case, accents, spaces or plural: one name, one food.
+    See services.food_names, the only writer."""
+    __tablename__ = "food_names"
+    __table_args__ = (UniqueConstraint("group_id", "name_key", name="uq_food_names_name"),)
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
+    food_key: Mapped[str] = mapped_column(String(128))
+    name: Mapped[str] = mapped_column(String(60))
+    name_key: Mapped[str] = mapped_column(String(255))
 
 
 class RememberedBarcode(TimestampMixin, db.Model):

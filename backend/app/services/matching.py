@@ -59,14 +59,16 @@ SCORE_DESCRIPTION = 0.2
 
 def match_products(gid, query, *, item_types=None, allow_substring=True) -> list[Candidate]:
     """Rank a household's products against `query`. Higher score = better.
-      exact name/barcode 1.0 · alias/concept 0.9 · family 0.8 · substring 0.5
+      exact name/barcode 1.0 · alias/concept, or another name of its food 0.9
+      · family 0.8 · substring 0.5
       · brand 0.4/0.3 · category 0.3 · description 0.2.
     The last three are WEAK signals — see MEANINGFUL. They improve ranking and
     surface products a bare name match would miss, but never resolve a mutation
     on their own. `item_types` (e.g. {"food","beverage"}) filters out
     non-matching kinds so a recipe never matches a non-food consumable."""
+    from . import food_names, item_weights
     nq = normalize(query)
-    if not nq:
+    if not nq and not food_names.words(query):
         return []
     out: list[Candidate] = []
     # Eager-load the lots (and their locations) every consumer then reads to
@@ -74,7 +76,8 @@ def match_products(gid, query, *, item_types=None, allow_substring=True) -> list
     # candidate, which was a query per product on the machine-called cook path.
     from sqlalchemy.orm import selectinload
     products = (db.session.query(Product).filter_by(group_id=gid)
-                .options(selectinload(Product.stock).selectinload(StockLot.location))
+                .options(selectinload(Product.stock).selectinload(StockLot.location),
+                         selectinload(Product.food_names))
                 .all())
     for p in products:
         if item_types and (p.item_type or "food") not in item_types:
@@ -82,12 +85,19 @@ def match_products(gid, query, *, item_types=None, allow_substring=True) -> list
         np = normalize(p.name)
         nbrand = normalize(p.brand or "")
         score, reasons = 0.0, []
+        named = food_names.score(p.food_names, query) if p.food_names else 0
+        if named and not item_weights.food_is_current(p):
+            named = 0                   # its food may be another one by now
         if (query or "").strip().lower() == (p.barcode or "").strip().lower() and p.barcode:
             score, reasons = SCORE_EXACT, ["barcode"]
         elif np == nq:
             score, reasons = SCORE_EXACT, ["exact name"]
         elif nq in _concept_terms(p.concept):
             score, reasons = SCORE_ALIAS, ["alias/concept"]
+        elif named == 2:
+            score, reasons = SCORE_ALIAS, ["other name"]
+        elif not nq:                    # not in Latin letters: only another name can match
+            pass
         elif p.family and normalize(p.family) == nq:
             score, reasons = SCORE_FAMILY, ["family"]
         # The reverse containment (product name inside the query) is what lets
@@ -96,6 +106,8 @@ def match_products(gid, query, *, item_types=None, allow_substring=True) -> list
         # genuine matches.
         elif allow_substring and (nq in np or (len(np) >= 3 and np in nq)):
             score, reasons = SCORE_SUBSTRING, ["substring"]
+        elif allow_substring and named:
+            score, reasons = SCORE_SUBSTRING, ["other name"]
         elif nbrand and nbrand == nq:
             score, reasons = SCORE_BRAND, ["brand"]
         elif nbrand and nq in nbrand:

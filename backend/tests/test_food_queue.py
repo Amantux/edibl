@@ -248,6 +248,13 @@ CLAIMS = [
     ("Cheese Alternative", "", ""), ("Dairy Alternative Spread", "", ""),
     ("Oat Milk Chocolate", "", ""), ("Plantbased Milk", "", ""), ("Shea Butter", "", ""),
     ("0% Gluten Bread", "", "free"),
+    # Only the brand says it, or names what the food is made of.
+    ("Quorn Mince", "Quorn", ""), ("Quorn Ham", "Quorn", ""), ("Mince", "Quorn", ""),
+    ("Quorn Fillets", "Quorn", ""), ("Milk", "Arla Lactofree", ""),
+    ("White Bread", "Tesco Free From", ""), ("Mince", "Plant Kitchen", ""),
+    ("Spread", "Vegan", ""), ("Yogurt", "Coconut Collaborative", ""),
+    # Food words, and no such food here under that name.
+    ("Dairy Milk", "Cadbury", ""), ("Oat Biscuits", "", ""),
 ]
 
 
@@ -272,6 +279,11 @@ def test_a_word_that_only_looks_like_a_claim_keeps_its_suggestions(name, first):
 
 @pytest.mark.parametrize("name, on", [
     ("Zorblax Milk", "Milk"), ("Semi Skimmed Milk 2L", "Milk"),
+    ("Single Cream", "Cream"), ("Double Cream", "Cream"), ("Greek Style Yogurt", "Yogurt"),
+    ("Essential Milk", "Milk"), ("Irish Butter", "Butter"), ("Welsh Butter", "Butter"),
+    ("Chicken Breast Fillets", "Chicken Breast"), ("Minced Beef", "Beef"),
+    ("Salmon Fillets", "Salmon"), ("Fish Fingers", "Fish"),
+    ("Cheddar Cheese Slices", "Cheddar Cheese"),
 ])
 def test_an_unknown_word_is_admitted_and_the_match_is_not_called_clear(name, on):
     got = food_queue.suggestions_for(name, "", "", "")
@@ -283,6 +295,16 @@ def test_an_unknown_word_is_admitted_and_the_match_is_not_called_clear(name, on)
 def test_a_harmless_word_is_dropped_in_silence(name):
     got = food_queue.suggestions_for(name, "", "", "")
     assert got["suggestions"] and got["matchedOn"] == ""
+
+
+@pytest.mark.parametrize("name, brand, first", [
+    ("Self Raising Flour", "", "Wheat flour, white, all-purpose, self-rising"),
+    ("Lurpak Butter", "Lurpak", "Butter, salted"),
+    ("Heinz Baked Beans", "Heinz", "Beans, baked"),
+    ("Peanut Butter", "Pip & Nut", "Peanut butter")])
+def test_an_ordinary_brand_or_spelling_is_dropped_in_silence(name, brand, first):
+    got = food_queue.suggestions_for(name, brand, "", "")
+    assert got["suggestions"][0]["name"].startswith(first) and got["matchedOn"] == ""
 
 
 def test_an_unknown_word_beside_a_clear_family_is_not_a_clear_match():
@@ -320,9 +342,11 @@ def test_no_food_word_or_claim_is_ever_dropped_in_silence(head):
         if dropped and (got["strong"] or not got["matchedOn"]):
             wrong.append((word, dropped[0]))
     for claim, says in CLAIM_FORMS.items():
-        got = food_queue.suggestions_for(f"{claim} {head}", "", "", "")
-        wrong += [(claim, f["name"]) for f in got["suggestions"]
-                  if not re.search(says + PLANT_MADE, f["name"].lower())]
+        for name, brand in ((f"{claim} {head}", ""), (head, f"{claim} Kitchen"),
+                            (f"{claim} {head}", claim)):
+            got = food_queue.suggestions_for(name, brand, "", "")
+            wrong += [(name, brand, f["name"]) for f in got["suggestions"]
+                      if not re.search(says + PLANT_MADE, f["name"].lower())]
     assert wrong == []
 
 

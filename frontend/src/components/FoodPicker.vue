@@ -43,10 +43,10 @@ const foods = computed(() => ({ idle: props.suggestions, ready: results.value })
         No suggestions for this one. Search for the kind of food, not the brand.</template>
     </div>
 
+    <p v-if="status === 'idle' && foods.length && matchedOn" class="p-note">
+      <strong>Matched on “{{ matchedOn }}” only</strong>, not the rest of the name. Check that it’s the same food.</p>
     <p v-if="foods.length" :id="labelId" class="f-label">
       {{ status === 'idle' ? 'Suggestions' : 'Results' }}: tap one to save it</p>
-    <p v-if="status === 'idle' && foods.length && matchedOn" class="p-status">
-      Matched on “{{ matchedOn }}” only. Check that it’s the same food.</p>
     <ul v-if="foods.length" class="foods" :aria-labelledby="labelId">
       <li v-for="(f, i) in foods" :key="f.foodKey">
         <button type="button" class="food" :disabled="disabled" :title="f.name"
@@ -69,6 +69,9 @@ const foods = computed(() => ({ idle: props.suggestions, ready: results.value })
 .search input:disabled { opacity: .5; }
 .p-status { color: var(--muted); font-size: .9rem; }
 .p-status:not(:empty) { padding: 4px 0 8px; }
+/* Not muted: with an allergy, this is the line that matters most. */
+.p-note { margin: 8px 0; padding: 12px; font-size: .9rem; color: var(--text);
+  background: var(--warn-soft); border: 1px solid var(--border); border-radius: var(--radius); }
 .foods { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .food { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px;
   padding: 8px 12px; text-align: left; white-space: normal; color: var(--text);

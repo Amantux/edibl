@@ -26,35 +26,42 @@ _HARMLESS = frozenset("""
  a an and at by for from in into of on or our per s style the to with de di la le du des
  our your my new one
  pack packet pk multipack bag box tin can jar tub carton bottle tray pot sachet tube block
- bunch loaf bulk size family single double twin triple mini small medium large extra big
- jumbo giant value essential essentials basic basics everyday
+ bunch loaf bulk size family twin small medium large extra big
+ jumbo giant value basic basics everyday
  g kg ml cl l lb lbs oz pint litre liter pcs ct
  best finest classic original traditional authentic genuine real pure natural simply quality
  premium luxury special selection choice favourite favorite deluxe gourmet artisan handmade
- homemade homestyle farmhouse farm country kitchen heritage signature taste tasty delicious
- perfect ultimate superior super great good british english scottish welsh irish italian
- french spanish american european local imported organic bio eco fairtrade sustainable
+ homemade homestyle farm kitchen heritage signature taste tasty delicious
+ perfect ultimate superior super great good
+ local imported organic bio eco fairtrade sustainable
  responsibly sourced outdoor bred reared grown cage range barn assured grade class
  fresh freshly chilled frozen ripe ready prepared washed trimmed
  chopped sliced diced grated shredded cut thick thin fine finely coarse
- mature mild strong tangy medium matured aged vintage plain all purpose ordinary regular standard
- greek total
+ mature mild tangy medium matured aged vintage all purpose ordinary regular standard
 """.split())
+
+# How rich a cream is differs by country, so foodcore's "double cream is heavy whipping
+# cream" is close, not the same: it counts as a word the food does not have.
+_NOT_THE_SAME = frozenset({"single", "double"})
 
 # Rule 2, for foods the reference list does not have.
 _ALSO_FOODS = frozenset("seitan quorn tempeh jackfruit mycoprotein lupin hemp spelt "
                         "ostrich venison cashew sunflower shea".split())
 _SAME = {"soya": "soy", "soja": "soy", "yoghurt": "yogurt", "tinned": "canned",
-         "oatmeal": "oat", "soybean": "soy", "chilli": "chili"}
+         "oatmeal": "oat", "soybean": "soy", "chilli": "chili", "raising": "rising"}
 # A word that stands for several foods, and what counts as one.
 _KINDS = {"nut": frozenset("nut almond hazelnut walnut cashew pecan pistachio macadamia "
                            "peanut".split())}
 # Describes the food, or is too general to be one. Dropped, it is mentioned (rule 4).
 _VAGUE = frozenset("""
- fruit whole fillet filet semi skimmed skim low lower reduced light lite lean less more salted unsalted
+ fruit whole semi skimmed skim low lower reduced light lite lean less more salted unsalted
  sweetened unsweetened smoked roasted dried cooked raw hot spicy boneless skinless
  with without no not non zero added
+ greek essential irish welsh english scottish british italian french spanish american european
+ country farmhouse strong total plain mini single double triple
 """.split())
+# A cut or a shape: "Salmon Fillets" is looked up as "Salmon" too, and says so.
+_SHAPES = frozenset("fillet filet minced slice finger piece chunk strip portion".split())
 
 # Rule 3. "Free of what" in the words packets use; what is not here still counts, as itself.
 _WHAT = {"dairy": "dairy", "milk": "dairy", "lait": "dairy", "latte": "dairy",
@@ -83,6 +90,7 @@ _LESS = re.compile(r"\b(\w+?)s?less\b")
 _PLANTS = ("oat|soy|almond|coconut|rice|cashew|hemp|pea|hazelnut|macadamia|nut|pistachio|"
            "walnut|flax|quinoa|chickpea|potato|peanut|sesame|sunflower|spelt|buckwheat|"
            "millet|barley|tigernut|pecan|lupin|banana|pumpkin")
+_REPLACES = _ALSO_FOODS | {"tofu"} | set(_PLANTS.split("|"))
 _DAIRY = "milk|drink|cream|butter|cheese|yogurt"
 _PLANT_DAIRY = re.compile(rf"\b({_PLANTS}) ?({_DAIRY})\b")
 _AROUND = frozenset("based barista edition unsweetened sweetened creamy whole light "
@@ -203,16 +211,18 @@ class Asked:
     """What a product's names say it is: `claims`, and the `words` of its own name that
     a food must account for."""
 
-    def __init__(self, name: str, without_brand: str, *also: str):
-        # The brand can be the part that says "Free From", so claims are read with it.
+    def __init__(self, name: str, without_brand: str, brand: str = "", *also: str):
         # `also`, its family and concept, count for what they claim and not word by
-        # word: "Dairy" as a family says nothing about what the name left out.
+        # word: "Dairy" as a family says nothing about what the name left out. So does
+        # the brand ("Tesco Free From"), but for the foods made to replace others that
+        # it may name: "Mince" by Quorn.
         self.claims = frozenset()
-        for text in (name, *also):
+        for text in (name, brand, *also):
             claims, rest = _read(_plain(text))
             self.claims |= claims | _ends_in_plant_dairy(rest)
         _, rest = _read(_plain(without_brand))
-        self.words = frozenset(w for w in rest.split() if not w.isdigit())
+        self.words = (frozenset(w for w in rest.split() if not w.isdigit())
+                      | set(_plain(brand).split()) & _REPLACES)
 
 
 def names_only_a_claim(asked: Asked, text: str) -> bool:
@@ -220,6 +230,15 @@ def names_only_a_claim(asked: Asked, text: str) -> bool:
     must not be looked up as "gluten"."""
     words = [w for w in _plain(text).split() if w not in _HARMLESS]
     return all(f"free:{_what(w)}" in asked.claims for w in words)
+
+
+def known_part(text: str, unknown: set) -> str:
+    """What was looked up, less the words the foods turned out not to have."""
+    return " ".join(w for w in text.split() if not set(_plain(w).split()) & unknown) or text
+
+
+def without_shape(text: str) -> str:
+    return " ".join(w for w in text.split() if _plain(w) not in _SHAPES)
 
 
 def food_words() -> frozenset:
@@ -267,14 +286,14 @@ def unmatched(asked: Asked, matched_on: str, food_name: str) -> frozenset | None
         return None
     if _contradicts(asked.claims, name):
         return None
-    have |= set(_plain(matched_on).split())
+    have |= set(_plain(matched_on).split()) - _NOT_THE_SAME
     if plants:
         have.add("drink")
     unknown = set()
     for word in asked.words - have - _HARMLESS:
         if _KINDS.get(word, frozenset()) & have:
             continue
-        if word in food_words() and word not in _VAGUE:
+        if word in food_words() and word not in _VAGUE | _SHAPES:
             return None
         unknown.add(word)
     return frozenset(unknown)

@@ -21,7 +21,7 @@ from .food_identity import state_of
 
 RECENT_DAYS = 90
 PAGE_MAX = 10
-LOOKUPS_PER_PRODUCT = 5     # see _lookups
+LOOKUPS_PER_PRODUCT = 6     # see _lookups
 
 # "350g", "2 L", "4 x 125 g", "12 pack". Not "2%": that is the food.
 _PACK_SIZE = re.compile(
@@ -50,15 +50,18 @@ def _lookups(name, brand, concept, family):
 
     The dataset has to contain EVERY word it is given, so one it does not use
     ("Mature Cheddar", "Tinned Tomatoes") finds nothing. English puts the food last,
-    so the end of the name is tried too. food_claims decides whether what was left out
+    so the end of the name is tried too, and the name without its cut ("Salmon
+    Fillets"). food_claims decides whether what was left out
     allows the food at all.
     """
     # The dataset's own spellings.
     text = re.sub(r"\bsoya?[ -](?:milk|drink)\b", "soymilk", without_brand(name, brand),
                   flags=re.IGNORECASE)
     text = re.sub(r"\btinned\b", "canned", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bself[ -]raising\b", "self-rising", text, flags=re.IGNORECASE)
     words = text.split()
     yield " ".join(words), True
+    yield food_claims.without_shape(" ".join(words)), False
     if len(words) > 2:
         yield " ".join(words[-2:]), False
     yield concept, True
@@ -78,7 +81,7 @@ def suggestions_for(name, brand, concept, family) -> dict:
     is unknown, so that the screen can say so.
     """
     name = _PACK_SIZE.sub(" ", name or "")
-    asked = food_claims.Asked(name, without_brand(name, brand), family, concept)
+    asked = food_claims.Asked(name, without_brand(name, brand), brand, family, concept)
     withheld = bool(asked.claims)
     tried = []
     for text, whole in _lookups(name, brand, concept, family):
@@ -93,11 +96,11 @@ def suggestions_for(name, brand, concept, family) -> dict:
         withheld = withheld or len(foods) < len(found)
         if foods:
             foods = foods[:food_reference.SUGGESTIONS_MAX]
-            unknown = any(words for _, words in foods)
+            unknown = set().union(*(words for _, words in foods))
             return {"suggestions": [f for f, _ in foods],
                     "strong": (strong and whole and not unknown
                                and foods[0][0] == found[0]),
-                    "withheld": False, "matchedOn": text if unknown else ""}
+                    "withheld": False, "matchedOn": food_claims.known_part(text, unknown) if unknown else ""}
     return {**NO_SUGGESTIONS, "withheld": withheld}
 
 

@@ -34,7 +34,7 @@ describe('FoodPicker', () => {
   })
 
   it('says which words it matched on when it did not understand the rest', async () => {
-    expect(await render({ suggestions: FOODS, matchedOn: 'Milk' })).toContain('Matched on “Milk” only')
+    expect(await render({ suggestions: FOODS, matchedOn: 'Milk' })).toContain('Matched on “Milk” only</strong>, not the rest of the name')
     expect(await render({ suggestions: FOODS })).not.toContain('Matched on')
   })
 

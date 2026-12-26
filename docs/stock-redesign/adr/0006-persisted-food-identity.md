@@ -140,7 +140,8 @@ container never serves a request. A branch must be bootable on its own.
   and then chooses the same one again, the values are identical and an older undo still applies.
 - **A suggestion never contradicts the product's name.** A look-up often uses only part of the
   name, and it may leave out only words known to be harmless (`services/food_claims.py`): pack
-  words, numbers, the brand, quality and marketing words. A word left out that is a food in the
+  words, numbers, the brand, quality and marketing words. The brand is still read for claims
+  ("Tesco Free From") and for foods made to replace others ("Quorn"). A word left out that is a food in the
   dataset, or a claim ("dairy free", "sans gluten", "vegan"), withholds the food unless the
   food's name says it too; foodcore's allergen screening is a second check on claims. Any other
   word is unknown: the food is still suggested, never as a clear match, and the screen says which

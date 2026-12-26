@@ -429,3 +429,77 @@ def test_a_rule_softened_verdict_keeps_its_explanation():
     gluten = next(v for v in block_out(p)["verdicts"] if v["allergen"] == "gluten")
     assert gluten["state"] == "may_contain"
     assert gluten.get("note"), "a rule-inferred verdict must explain itself"
+
+
+# ---- foodcore 0.3.2: a unit that is also a food, two foods in one line ------ #
+#: What a label's allergen list says -> the allergens found. The rest is `unknown`.
+SAYS = {
+    "200 grams flour": {"wheat": "contains", "gluten": "contains"},   # was chickpea
+    "gram flour": {},
+    "rice, milk": {}, "rice\tmilk": {}, "rice  milk": {}, "butter, beans": {},
+    "2 eggs, at room temperature": {"egg": "contains"},
+    "dried apricots": {"sulfites": "may_contain"},
+    "raisins": {"sulfites": "may_contain"},                           # new in 0.3.2
+}
+
+
+@pytest.mark.parametrize("text", SAYS)
+def test_a_scan_reads_the_label_as_written_and_never_clears(
+        auth_client, app, add_location, monkeypatch, text):
+    """Through the scan, the save and the next scan of the same product."""
+    import httpx
+
+    class Answer:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"status": 1, "product": {
+                "product_name": "Jar", "allergens_tags": [f"en:{text}"]}}
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: Answer())
+    app.config["BARCODE_LOOKUP"] = True
+    add_location("Pantry")
+
+    url = "/api/v1/products/barcode/9100"
+    scanned = auth_client.get(url).get_json()["suggestion"]["allergens"]
+    assert auth_client.post("/api/v1/stock", json={
+        "productName": "Jar", "barcode": "9100", "location": "Pantry", "quantity": 1,
+        "unit": "count", "allergens": scanned}).status_code in (200, 201)
+    kept = auth_client.get(url).get_json()["product"]["allergens"]
+
+    for block in (scanned, kept):
+        states = {k: v for k, v in _states(block).items() if not k.startswith("off:")}
+        assert len(states) == 12
+        assert {k: v for k, v in states.items() if v != "unknown"} == SAYS[text]
+    # What the label said is shown as it was written, spaces and all.
+    if not SAYS[text]:
+        assert [v["allergen"] for v in kept["verdicts"]
+                if v["allergen"].startswith("off:")] == [f"off:{text}"]
+
+
+#: Every tag of Open Food Facts' allergen list (27, read 2026-12-26) and what foodcore
+#: 0.3.1 made of it. Tags with nothing are shown under their own name.
+OFFICIAL_TAGS = {
+    "crustaceans": {"crustacean_shellfish": "contains"}, "eggs": {"egg": "contains"},
+    "fish": {"fish": "contains"}, "gluten": {"gluten": "contains"},
+    "milk": {"milk": "contains"}, "molluscs": {"molluscs": "contains"},
+    "nuts": {"tree_nuts": "contains", "peanuts": "may_contain"},
+    "peanuts": {"peanuts": "contains"}, "red-caviar": {"fish": "contains"},
+    "sesame-seeds": {"sesame": "contains"}, "soybeans": {"soybeans": "contains"},
+    "sulphur-dioxide-and-sulphites": {"sulfites": "contains"},
+    **{tag: {} for tag in ("apple", "banana", "beef", "celery", "chicken", "gelatin",
+                           "kiwi", "lupin", "matsutake", "mustard", "none", "orange",
+                           "peach", "pork", "yamaimo")},
+}
+
+
+def test_a_stored_screening_still_says_what_the_rules_say():
+    """A product keeps the screening of its first scan, and nothing screens it again
+    (ADR-0005). So a foodcore update that reads an official tag differently leaves old
+    products saying something else than new ones. When this fails, stored screenings
+    have to be redone with that update."""
+    now = {tag: {k: v for k, v in _states(_block([f"en:{tag}"])).items()
+                 if v != "unknown" and not k.startswith("off:")} for tag in OFFICIAL_TAGS}
+    assert len(OFFICIAL_TAGS) == 27
+    assert now == OFFICIAL_TAGS

@@ -12,7 +12,9 @@ reader of that column has to know the prefix. The rules:
 A weight copied from a similar food ("about the same as flour") is an estimate, and
 foodcore's own estimates are refused (ADR-0002: a float cannot say it is one). This
 one converts, because a person picked that comparison for this food on purpose; it is
-stored as `source="similar"` and shown with "about" wherever it appears.
+stored as `source="similar"` and shown with "about" wherever it appears. A weight
+accepted from a lookup (`source="found"`) is an estimate in the same way, and keeps the
+page and the sentence it was read from.
 """
 import re
 import unicodedata
@@ -20,6 +22,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
@@ -33,6 +36,8 @@ NAME_MAX = 120
 DESCRIPTION_MAX = 500
 PER_HOUSEHOLD = 500
 WEIGHT_MAX = Decimal(100_000)
+SOURCE_MAX = 300                    # of a page's title, and of the sentence quoted from it
+LINK_MAX = 2000
 
 # (label, amount, unit). A part of a cup is an amount, not a unit of its own, and
 # stays a fraction: a third has no exact decimal.
@@ -147,11 +152,38 @@ def _weight(value) -> Decimal:
     return round(weight, 3)
 
 
+def _link(url) -> str | None:
+    """An http(s) address, or None: it becomes a link on the screen."""
+    if not isinstance(url, str) or len(url) > LINK_MAX or not url.isprintable() or " " in url:
+        return None
+    try:
+        parts = urlsplit(url)
+        return url if parts.scheme in ("http", "https") and parts.hostname else None
+    except ValueError:
+        return None
+
+
+def found_in(data) -> dict:
+    """Where a looked-up weight was read: {title, url, quote, caution}. The form sends back what
+    the lookup returned, so it is input like any other. Raises Invalid without a title:
+    a number that nobody can check is not kept as a found one."""
+    title, quote = ((data.get(k) if isinstance(data, dict) else None) for k in ("title", "quote"))
+    title = _text(title[:SOURCE_MAX] if isinstance(title, str) else None, SOURCE_MAX, "title")
+    if not title:
+        raise Invalid("Say where this weight was found.")
+    caution = data.get("caution") if isinstance(data.get("caution"), list) else []
+    return {"title": title, "url": _link(data.get("url")),
+            "quote": _text(quote[:SOURCE_MAX] if isinstance(quote, str) else None,
+                           SOURCE_MAX, "quote"),
+            "caution": [_text(c[:60], 60, "caution") for c in caution[:4]
+                        if isinstance(c, str) and c.strip()]}
+
+
 def _measure(data, stored: dict, imported: bool) -> dict | None:
     """One volume measure, or None when its weight was left blank.
 
     An estimate must never turn into a weighed figure on its own. So one that is stored
-    (`stored`: figures -> its source_ref) stays one while its figures are the same, and
+    (`stored`: figures -> its origin) stays one while its figures are the same, and
     one in an import stays one, even when the food it was copied from is missing or no
     longer listed. Only `source: "person"` or a new weight makes it the person's own."""
     if not isinstance(data, dict):
@@ -172,23 +204,27 @@ def _measure(data, stored: dict, imported: bool) -> dict | None:
     ref = data.get("similarTo")
     if not (isinstance(ref, str) and re.fullmatch(r"[a-z]{1,16}:[\w.-]{1,100}", ref)):
         ref = ""
-    if imported:
-        estimate = bool(ref) or data.get("source") != "person"
-    elif figures in stored and data.get("source") != "person":
-        estimate, ref = True, stored[figures]
+    said, similar = data.get("source"), {"source": "similar", "source_ref": ref, "found": None}
+    if figures in stored and said != "person" and not data.get("found"):
+        origin = stored[figures]
+    elif said == "found" and (data.get("found") or not imported):
+        origin = {"source": "found", "source_ref": "", "found": found_in(data.get("found"))}
+    # "About the same as flour" is only true while it IS flour's figure.
+    elif (ref or said != "person" if imported else
+          ref and weight == _similar_weight(ref, amount, unit, weight_unit)):
+        origin = similar
     else:
-        # "About the same as flour" is only true while it IS flour's figure.
-        estimate = bool(ref) and weight == _similar_weight(ref, amount, unit, weight_unit)
+        origin = {"source": "person", "source_ref": "", "found": None}
     return {"kind": "volume", "amount": amount, "unit": unit, "weight": weight,
-            "weight_unit": weight_unit, "source": "similar" if estimate else "person",
-            "source_ref": ref if estimate else ""}
+            "weight_unit": weight_unit, **origin}
 
 
 def clean(data, food=None, imported=False) -> dict:
     """A request body as {name, description, measures}. Raises Invalid. `food` is the
     one being edited. An import was an estimate where it came from, so it stays one."""
-    stored = {(m.amount, m.unit, m.weight, m.weight_unit): m.source_ref
-              for m in (food.measures if food else []) if m.source == "similar"}
+    stored = {(m.amount, m.unit, m.weight, m.weight_unit):
+              {"source": m.source, "source_ref": m.source_ref, "found": m.found}
+              for m in (food.measures if food else []) if m.source != "person"}
     if not isinstance(data, dict):
         raise Invalid("Give the food a name.")
     # Not sent is not the same as none: an edit leaves alone what it does not name.
@@ -222,7 +258,8 @@ def is_described_by(food: OwnFood, data) -> bool:
     return (values["name"], values["description"], values["measures"]) == (
         food.name, food.description,
         [{column: getattr(m, column) for column in ("kind", "amount", "unit", "weight",
-                                                    "weight_unit", "source", "source_ref")}
+                                                    "weight_unit", "source", "source_ref",
+                                                    "found")}
          for m in food.measures])
 
 
@@ -427,13 +464,12 @@ def _number(value):
 
 
 def is_estimate(food: OwnFood | None) -> bool:
-    """Whether `grams_per_ml` was copied from a similar food, not measured."""
-    return food is not None and any(m.source == "similar" for m in food.measures)
+    """Whether `grams_per_ml` was copied from a similar food or looked up, not measured."""
+    return food is not None and any(m.source != "person" for m in food.measures)
 
 
 def for_other_apps(food: OwnFood) -> dict:
-    """What a key only Edibl can look up means. `estimated`: the density was copied from
-    a similar food, not measured."""
+    """What a key only Edibl can look up means. `estimated`: see is_estimate."""
     density = grams_per_ml(food)
     return {"name": food.name, "gramsPerMl": float(density) if density else None,
             "estimated": is_estimate(food)}
@@ -450,6 +486,8 @@ def measure_out(m: OwnFoodMeasure) -> dict:
            "weight": _number(m.weight), "weightUnit": m.weight_unit, "source": m.source}
     if m.source == "similar":
         out["similarTo"] = m.source_ref
+    if m.found:
+        out["found"] = m.found
     return out
 
 

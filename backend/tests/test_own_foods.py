@@ -82,7 +82,7 @@ def test_adding_a_food_saves_it_and_matches_the_product(auth_client, app, make):
                            "description": "Fermented chilli paste.\nSpicy.", "measures": [],
                            "items": []}
     now = _identity(auth_client, pid)
-    assert (now["status"], now["food"]) == ("current", got["food"])
+    assert (now["status"], now["food"]) == ("current", {**got["food"], "otherNames": []})
     assert _waiting(auth_client) == {}
 
 

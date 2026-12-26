@@ -823,3 +823,23 @@ def test_a_read_only_key_can_look_but_not_answer(auth_client, app, make):
     r = reader.post(f"{API}/products/{pid}/food-identity/dismiss")
     assert r.status_code == 403
     assert _stored(app, pid) == ("", "", False)
+
+
+@pytest.mark.parametrize("name,left", [
+    ("Butter 350g", "Butter"), ("Butter 350 g", "Butter"), ("Butter 350  G", "Butter"),
+    ("Milk 2 L", "Milk"), ("Milk 2l", "Milk"), ("Milk 1.5 l", "Milk"), ("Milk 1,5 L", "Milk"),
+    ("Milk 500ml", "Milk"), ("Wine 75 cl", "Wine"), ("Rice 1kg", "Rice"), ("Rice 0.75kg", "Rice"),
+    ("Mince 2 lb", "Mince"), ("Mince 2 lbs", "Mince"), ("Mince 16oz", "Mince"),
+    ("Yoghurt 4 x 125 g", "Yoghurt"), ("Yoghurt 4x125g", "Yoghurt"), ("Yoghurt 4 X 125 G", "Yoghurt"),
+    ("Cola 12 x 330ml", "Cola"), ("Cola 12 pack", "Cola"), ("Cola 12pk", "Cola"),
+    ("Rolls 6 pcs", "Rolls"), ("Rolls 6ct", "Rolls"), ("Rice 100000 g", "Rice"),
+    ("500g Mince", "Mince"), ("Tuna (145g) in Oil", "Tuna ( ) in Oil"),
+    ("Free Range Eggs 12", "Free Range Eggs"), ("Eggs 6 ", "Eggs"),
+    # Not a pack size.
+    ("Milk 2%", "Milk 2%"), ("Omega 3", "Omega 3"), ("7 Up", "7 Up"), ("Eggs 120", "Eggs 120"),
+    ("Eggs 12 Large", "Eggs 12 Large"), ("Vitamin B12", "Vitamin B12"), ("00 Flour", "00 Flour"),
+    ("Milk 2 litres", "Milk 2 litres"), ("5 Grain Bread", "5 Grain Bread"), ("", ""), (None, ""),
+    # Too long for a name: left as it is, and its last word is still there.
+    ("Milk 2 L " + "a" * 250 + " vegan", "Milk 2 L " + "a" * 250 + " vegan")])
+def test_which_pack_sizes_are_taken_out_of_a_name(name, left):
+    assert " ".join(food_queue.without_pack_size(name).split()) == left

@@ -25,10 +25,18 @@ LOOKUPS_PER_PRODUCT = 6     # see _lookups
 
 # "350g", "2 L", "4 x 125 g", "12 pack". Not "2%": that is the food.
 _PACK_SIZE = re.compile(
-    r"(?<!\w)(?:\d+\s*x\s*)?\d+(?:[.,]\d+)?\s*"
+    r"(?<!\w)(?:\d{1,6}\s{0,9}x\s{0,9})?\d{1,6}(?:[.,]\d{1,6})?\s{0,9}"
     r"(?:g|kg|ml|cl|l|lb|lbs|oz|pack|pk|pcs|ct)(?!\w)"
     # "Eggs 12": how many, but only last and after a plural. "Omega 3" is a name.
-    r"|(?<=[a-z]s) [1-9]\d?\s*$", re.IGNORECASE)
+    r"|(?<=[a-z]s) [1-9]\d?\s{0,9}$", re.IGNORECASE)
+_NAME_MAX = 255
+
+
+def without_pack_size(name: str) -> str:
+    """A longer text is no product name. It is left whole, not cut: its last word may be
+    the one that says "vegan"."""
+    name = name or ""
+    return name if len(name) > _NAME_MAX else _PACK_SIZE.sub(" ", name)
 
 
 def without_brand(name: str, brand: str) -> str:
@@ -80,7 +88,7 @@ NO_SUGGESTIONS = {"suggestions": [], "strong": False, "withheld": False, "matche
 
 def asked_about(name, brand, concept, family) -> food_claims.Asked:
     """What a product's names say it is, for judging a food by."""
-    name = _PACK_SIZE.sub(" ", name or "")
+    name = without_pack_size(name)
     return food_claims.Asked(name, without_brand(name, brand), brand, family, concept)
 
 
@@ -103,7 +111,7 @@ def suggestions_for(name, brand, concept, family, own=()) -> dict:
     is unknown, so that the screen can say so.
     """
     asked = asked_about(name, brand, concept, family)
-    name = _PACK_SIZE.sub(" ", name or "")
+    name = without_pack_size(name)
     listed = _from_dataset(name, brand, concept, family, asked)
     # By name only: a description is prose ("Not vegan"), and nothing is inferred from it.
     # Judging is slow, so only the few foods the product's names contain are judged.

@@ -7,7 +7,7 @@
 
 ## What the screen must do
 
-Some rows are wrong, and only the person can tell. So the form has to:
+Some rows are wrong, and only the person can tell. So the form has to (`FoodLookup.vue`, ADR-0009):
 
 1. Show the `quote`, the page's title, its link and every `caution` beside each number.
 2. Preselect nothing.
@@ -44,9 +44,9 @@ busy.
      "quote": "Serving size 1 tbsp (15 g)", "caution": [], "sources": ["s1"]}
   ],
   "weights": [
-    {"per": "pack", "item": null, "kind": "net", "grams": 280,
+    {"per": "pack", "item": null, "kind": "net", "grams": 280, "division": null,
      "quote": "Net weight 280 g", "caution": [], "sources": ["s1"]},
-    {"per": "item", "item": "cookies", "kind": null, "grams": 11.33,
+    {"per": "item", "item": "cookies", "kind": null, "grams": 11.33, "division": {"grams": 34, "count": 3},
      "quote": "Serving size 3 cookies (34 g)", "caution": [], "sources": ["s1"]}
   ],
   "otherNames": [{"name": "Sesame paste", "sources": ["s1"]}],
@@ -73,6 +73,8 @@ busy.
   row is in `ml`: "1 tbsp (20 ml) honey = 28 g" is 20 ml, 28 g.
 - `per` is `item` (grams for one; `item` is the source's own word, which may be a
   plural) or `pack` (`kind` is `net` or `drained`, never mixed).
+- `division` is what the source printed when `grams` was worked out from more than one: 34 g for
+  3 cookies. Null when nothing was divided.
 - `quote` is the whole sentence or label line the number was read from, exactly as it
   stands in the text the source returned. It is from the first of the row's `sources`:
   show that one's title and link with it. A web number whose sentence is not in that text is not returned. It is null

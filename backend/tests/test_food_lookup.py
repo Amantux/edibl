@@ -586,6 +586,15 @@ def test_a_photo_row_says_so_until_a_page_says_the_same(auth_client, wire, use):
         "Serving size 1 tbsp (15 g)", [], 2)
 
 
+@pytest.mark.parametrize("printed, grams, division", [
+    ("3 cookies (34 g)", 11.33, {"grams": 34, "count": 3}), ("1 cookie (11 g)", 11, None)])
+def test_the_weight_of_one_comes_with_its_division(auth_client, wire, use, printed, grams, division):
+    use("ollama")
+    wire.photo = {"servingSize": printed}
+    [w] = ask(auth_client, name="Cookies", brand="", web=False, image=_b64(_jpeg()))["weights"]
+    assert (w["grams"], w["division"]) == (grams, division)
+
+
 def test_a_row_foodcore_also_has_shows_the_pages_sentence_and_its_link(auth_client, wire, use):
     use("ollama", search_key="sk")
     wire.pages = [(PAGE, "Honey", "1 cup honey = 339 g")]

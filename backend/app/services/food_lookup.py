@@ -66,7 +66,7 @@ REASONS = {
     "no_barcode": ("skipped", "There is no barcode to look up."),
     "barcode_lookup_off": ("skipped", "Barcode lookup is switched off on this server."),
     "not_found": ("empty", "Open Food Facts has nothing usable for this barcode."),
-    "no_standard_food": ("empty", "No single standard food has this name."),
+    "no_standard_food": ("empty", "No exact match for this name."),
     "reference_unavailable": ("skipped", "The food reference data is not available."),
     "no_name": ("skipped", "A name is needed to search the web."),
     "no_provider": ("skipped", "No AI provider is set up. Add one in Settings, AI."),
@@ -141,7 +141,7 @@ class _Proposal:
             if all(old[k] == row[k] for k in same):
                 better = row["quote"] and (not old["quote"] or old["caution"] and not row["caution"])
                 a, b = (row, old) if better else (old, row)
-                old.update(quote=a["quote"], caution=a["caution"],
+                old.update(quote=a["quote"], caution=a["caution"], division=a.get("division"),
                            sources=list(dict.fromkeys(a["sources"] + b["sources"])))
                 return
         rows.append(row)
@@ -156,7 +156,10 @@ class _Proposal:
                                       "gramsPerMl": round(density, 3)}, ("amount", "unit", "grams"))
         else:
             self._add(self.weights, {"per": found["per"], "item": found.get("item"),
-                                     "kind": found.get("kind"), **row},
+                                     "kind": found.get("kind"), **row,
+                                     # What the source printed: 34 g for 3 cookies.
+                                     "division": {"grams": found["printed"], "count": found["count"]}
+                                     if found.get("count", 1) != 1 else None},
                       ("per", "item", "kind", "grams"))
 
     def printed(self, serving, pack, source, caution=None, kind_="net"):

@@ -92,6 +92,12 @@ The asymmetry above is fixed; this section records the decisions that fixing it 
 - **The backfill's "already attempted" marker lives on `allergen_source`, not in the verdict
   column.** Nutrition marks a fruitless lookup with a `{}` sentinel; allergens cannot, because
   a record that exists and says nothing renders as a screened product with nothing found.
+- **An update does not screen a stored label again.** The version on the row makes that
+  possible, but nothing does it. *Checked for foodcore 0.3.2:* none of the 27 tags of Open Food
+  Facts' allergen list, nor their 5,203 names in all languages, reads differently from 0.3.1, so
+  no stored screening of one is out of date. A tag outside the list can be: "raisins" now may
+  contain sulfites, and a product scanned before keeps "Raisins" as a line of its own. A test
+  holds the 27 tags and fails when an update has to screen stored labels again.
 - **Still not reconciled with nutrition.** The licence-and-precedence judgement below is
   untouched by this change.
 

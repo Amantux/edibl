@@ -19,6 +19,12 @@ OpenAI also shuts down `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` that day.
 - **When a provider says it has no such model,** Edibl now tells you so, and which setting
   to change. **Update existing data** stops with that message.
 
+**Allergy fix, for new scans.** If a label's allergen list says "200 grams flour", that is
+now read as wheat and gluten. It was read as "gram flour", which is made of chickpeas.
+Raisins, currants, sultanas and more dried fruit now say "May contain" sulfites. Labels rarely
+write their allergens this way, so you will probably notice nothing. Products that you scanned
+before keep what they say, and matched foods and their weights do not change.
+
 **AI keys now stay with the server they were saved for.** Edibl keeps one server and
 key per provider, for chat and for each background task. Switching provider and back
 no longer mixes them up, and a key you save from now on is sent only to the server

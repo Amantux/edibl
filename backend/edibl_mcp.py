@@ -32,7 +32,7 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 
 from app.services.url_guard import assert_url_ok
-from app.settings import load_settings
+from app.settings import load_settings, published_beyond_host
 
 # Resolved through the one registry, not raw os.environ: this is a separate
 # process, and the entrypoint no longer translates options.json into the
@@ -730,12 +730,21 @@ def _expose_external() -> bool:
     return bool(load_settings().MCP_EXPOSE_EXTERNAL)
 
 
-def _should_refuse_to_serve() -> bool:
-    """When the port is exposed outside HA, refuse to bind unless a usable key
-    (scope `mcp` or `full`) exists to authenticate external clients — never open a
-    WAN-reachable MCP with no credential set. Fails CLOSED (any DB error → refuse).
-    A no-op when `mcp_expose_external` is off."""
-    if not _expose_external():
+def _published() -> bool:
+    """docker-compose publishes the port beyond this host (EDIBL_MCP_BIND). Then
+    auth is mandatory, as for `_expose_external`, but the server token counts."""
+    return published_beyond_host(load_settings().MCP_BIND)
+
+
+def _should_refuse_to_serve(server_token: str = "") -> bool:
+    """When the port is exposed outside HA, or published beyond this host with app
+    auth off, refuse to bind unless a usable key (scope `mcp` or `full`) exists to
+    authenticate external clients — never open a WAN-reachable MCP with no
+    credential set. For a published port the server token will do. Fails CLOSED
+    (any DB error → refuse). A no-op otherwise, e.g. on HA's internal network."""
+    published_open = (_published() and load_settings().DISABLE_AUTH
+                      and not server_token)
+    if not (_expose_external() or published_open):
         return False
     try:
         return not _usable_mcp_key_exists()
@@ -747,12 +756,13 @@ def _should_refuse_to_serve() -> bool:
 
 def _auth_required(server_token: str) -> bool:
     """Whether the MCP endpoint requires authentication. Required when: the port is
-    exposed outside HA (`mcp_expose_external`), a legacy server token is set, the app
+    exposed outside HA (`mcp_expose_external`) or published beyond this host
+    (`EDIBL_MCP_BIND`), a legacy server token is set, the app
     runs in hardened mode (`DISABLE_AUTH` off — so a hardened app means a hardened
     MCP), or an `mcp`-scoped key has been minted. Fails CLOSED — any error resolves
     to *required* (unlike the key check, here returning False would serve the request
     unauthenticated)."""
-    if _expose_external():
+    if _expose_external() or _published():
         return True
     if server_token:
         return True
@@ -1112,17 +1122,27 @@ if __name__ == "__main__":
     # Always wrap: the guard itself decides per-request whether auth is required, so
     # minting an MCP key later gates the endpoint without a restart.
     # Fail closed: an externally-exposed endpoint must have a mintable client key.
-    if _should_refuse_to_serve():
-        print("edibl-mcp: mcp_expose_external is ON but no 'mcp'-scoped API key "
-              "exists — mint one in Settings → Access & keys, then restart. Refusing "
-              "to serve an externally-reachable MCP with no client credential.",
-              file=sys.stderr)
+    if _should_refuse_to_serve(server_token):
+        if _expose_external():
+            print("edibl-mcp: mcp_expose_external is ON but no 'mcp'-scoped API key "
+                  "exists — mint one in Settings → Access & keys, then restart. Refusing "
+                  "to serve an externally-reachable MCP with no client credential.",
+                  file=sys.stderr)
+        else:
+            print("edibl-mcp: not starting. EDIBL_MCP_BIND publishes the MCP port "
+                  "beyond this host and EDIBL_DISABLE_AUTH is on, but there is no "
+                  "credential to ask for. Set EDIBL_MCP_SERVER_TOKEN, or create a Full "
+                  "or MCP key in Home Assistant → Access & keys, then restart. Or set "
+                  "EDIBL_MCP_BIND=127.0.0.1.", file=sys.stderr)
         sys.exit(1)
     app = _guard(mcp.sse_app(), server_token)
     if _expose_external():
         print("edibl-mcp: mcp_expose_external ON — every request must carry a Bearer "
               "MCP/Full API key. Map port 7767 in the add-on Network tab to reach it.",
               file=sys.stderr)
+    elif not server_token and _published():
+        print("edibl-mcp: EDIBL_MCP_BIND publishes the MCP port beyond this host — "
+              "every request must carry a Bearer MCP/Full API key.", file=sys.stderr)
     elif not server_token:
         print("edibl-mcp: no EDIBL_MCP_SERVER_TOKEN — MCP is open until you mint an "
               "'mcp'-scoped key in Settings → Access & keys.", file=sys.stderr)

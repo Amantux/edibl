@@ -127,9 +127,8 @@ def test_same_household_keys_pass(households, scope, access):
 # --- debug keys: instance-admin only, no household check, never domain ------
 
 def test_debug_key_works_when_admin_household_is_not_the_acting_one(app, monkeypatch):
-    # Fresh-install order: the token is minted first, into a synthetic household;
-    # the operator registers next (a new household) and is NOT the instance admin.
-    # Make the acting household something else and check the admin's key anyway.
+    # An install split before first registrants adopted the synthetic household:
+    # the sidecar acts on a household that is not the admin's.
     admin = _register(app, "admin@a.test")       # first household ⇒ instance admin
     dbg = _mint(admin, "debug", "read")
     monkeypatch.setattr(edibl_mcp, "_app", app)

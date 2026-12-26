@@ -95,7 +95,8 @@ myMeal to expose `GET /api/v1/plan/ingredients` → `{items:[{name,quantity,unit
 
 ## 3. The Edibl MCP server (AI tooling)
 
-A separate SSE server (`:7767/sse`, `EDIBL_MCP_SERVER_TOKEN` to require auth) with
+A separate SSE server (`:7767/sse`, `EDIBL_MCP_SERVER_TOKEN` to require auth; needed, or an
+API key, when `EDIBL_MCP_BIND` publishes it beyond this host) with
 14 tools an LLM uses to query & act. Point Home Assistant's **MCP Client**, or
 myMeal's agent, at it.
 

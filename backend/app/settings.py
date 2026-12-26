@@ -41,6 +41,7 @@ side effect of importing a module.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -385,6 +386,11 @@ FIELDS: tuple[Field, ...] = (
           ha_option="mcp_enabled"),
     Field("MCP_HOST", as_str, "0.0.0.0", "Bind address for the MCP server."),
     Field("MCP_PORT", int_between(1, 65535), 7767, "Port for the MCP server (SSE)."),
+    Field("MCP_BIND", as_str, "",
+          "Host address the MCP port is published on (docker-compose.yml maps it; "
+          "blank there = 127.0.0.1, this host only). With any other address and "
+          "DISABLE_AUTH on, the MCP server does not start without a credential: set "
+          "EDIBL_MCP_SERVER_TOKEN or create a Full- or MCP-scoped API key."),
     Field("MCP_API", as_str, "",
           "Backend API URL the MCP server calls. Blank = derived from PORT."),
     Field("MCP_API_TOKEN", as_str, "",
@@ -773,6 +779,26 @@ def _validate_semantics(values, sources, in_ha, errors, warnings) -> None:
             "MCP_EXPOSE_EXTERNAL is on but MCP_ENABLED is off, so no MCP server "
             "runs and the setting is inert."
         )
+    if (values["MCP_ENABLED"] and values["DISABLE_AUTH"]
+            and published_beyond_host(values["MCP_BIND"])
+            and not values["MCP_SERVER_TOKEN"]):
+        warnings.append(
+            "EDIBL_MCP_BIND publishes the MCP port beyond this host while "
+            "DISABLE_AUTH is on. The MCP server will not start unless you set "
+            "EDIBL_MCP_SERVER_TOKEN or a Full- or MCP-scoped API key exists."
+        )
+
+
+def published_beyond_host(bind: str) -> bool:
+    """Is a port published on `bind` reachable from other machines? Blank means
+    nobody said it is published. Anything not certainly loopback counts."""
+    host = bind.strip().strip("[]").lower()
+    if not host or host == "localhost":
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True     # a hostname
 
 
 # --------------------------------------------------------------------------

@@ -272,3 +272,32 @@ def test_an_unopenable_dataset_is_reported_not_raised(monkeypatch, tmp_path):
 
     assert food_reference._dataset() is None
     assert convert_for_food(1, "cup", "g", "honey") is None
+
+
+# --------------------------------------------------------------------------- #
+# A published weight read "as is" is kept; any other inference is still refused
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("food, cup, tbsp", [
+    ("powdered sugar", 120.0, 8.0),   # published as unsifted
+    ("heavy cream", 238.0, 15.0),     # published as fluid, not whipped
+])
+def test_a_weight_with_an_assumed_state_is_kept(food, cup, tbsp):
+    """foodcore 0.3.0 relabelled these from "calculated" to "inferred"."""
+    assert food_reference.convert_amount(1, "cup", "g", food) == pytest.approx(cup)
+    assert food_reference.convert_amount(1, "tbsp", "g", food) == pytest.approx(tbsp)
+
+
+@pytest.mark.parametrize("method, source_id, expected", [
+    ("inferred", "usda:1?assumed=unsifted", 5.0),
+    ("inferred", "usda:1", None),
+    ("estimated", "usda:1", None),
+    ("calculated", "usda:1", 5.0),
+])
+def test_only_the_assumed_marker_admits_an_inferred_answer(
+        monkeypatch, method, source_id, expected):
+    from types import SimpleNamespace as NS
+
+    monkeypatch.setattr("foodcore.convert.convert", lambda *a, **k: NS(
+        resolved=True, value=5.0,
+        provenance=NS(method=method, source_id=source_id)))
+    assert food_reference._convert_with_record(1, "cup", "g", object()) == expected

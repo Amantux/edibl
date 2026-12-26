@@ -5,7 +5,7 @@ import pytest
 
 from app.extensions import db
 from app.models import FoodItemWeight, Product
-from app.services import food_reference, item_weights
+from app.services import food_reference, item_weights, own_foods
 from app.services.inventory.selection import factor
 
 API = "/api/v1"
@@ -489,9 +489,12 @@ def test_the_plan_is_never_short_by_nothing(auth_client, stocked):
         {"name": "Rice", "quantity": 1, "unit": "kg", "neededBy": when}]})
     [row] = auth_client.get(f"{API}/plan").get_json()["items"]
     assert (row["have"], row["shortfall"]) == (True, 0) and "firstShortfallDate" not in row
-    from app.services.planning import analyze_demand
+    from app.services.planning import analyze_demand, analyze_demand_phased
     with auth_client.application.app_context():
         gid = db.session.query(Product).one().group_id
+        [row] = analyze_demand_phased(gid, [
+            {"name": "Rice", "quantity": 1, "unit": "kg", "neededBy": when}])["items"]
+        assert row["have"] and "firstShortfallDate" not in row
         [row] = analyze_demand(gid, [{"name": "Rice", "quantity": 1, "unit": "kg"}])["items"]
         assert (row["have"], row["shortfall"]) == (True, 0)
         [row] = analyze_demand(gid, [{"name": "Rice", "quantity": 1.1, "unit": "kg"}])["items"]
@@ -537,6 +540,8 @@ def test_too_many_items_cost_only_their_own_food(auth_client, app):
     assert "Kept" in [p["name"] for p in file["products"]]
     assert "Attic" in [x["name"] for x in file["locations"]]
     assert r.get_json()["imported"]["ownFoods"] == 1
+    with pytest.raises(own_foods.Invalid):
+        item_weights.clean(many)                    # before anything is written
     # An edit is refused with the reason, and one that makes room is not.
     said = weigh(auth_client, GARLIC, many[20], status=400)
     assert "at most 20" in said["error"]
@@ -620,7 +625,6 @@ def test_an_edit_of_a_food_deleted_meanwhile_is_a_409(auth_client, app, stocked,
     " SELECT 'm', food_key, 'volume', '1', 'cup', 270, 'g', 'person' FROM own_foods"])
 @pytest.mark.parametrize("undo", [False, True])
 def test_a_delete_that_meets_an_edit_is_a_409(auth_client, stocked, monkeypatch, meanwhile, undo):
-    from app.services import own_foods
     pid = stocked("Paste", 100, "g")
     added = auth_client.post(f"{API}/products/{pid}/food-identity/own",
                              json={"name": "Gochujang"}).get_json()

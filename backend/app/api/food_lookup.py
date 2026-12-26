@@ -18,15 +18,19 @@ def _only_one():
     """One lookup at a time on this server; yields False when one is running. A lookup
     can hold a gunicorn worker for over a minute, and there are only two."""
     import fcntl
-    free = True
-    with open(os.path.join(current_app.config["DATA_DIR"], ".food-lookup.lock"), "w") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            free = False
-        except OSError as exc:      # some network mounts have no locks: go without
-            current_app.logger.warning("food lookup: no file lock (%s)", type(exc).__name__)
+    free, f = True, None
+    try:
+        f = open(os.path.join(current_app.config["DATA_DIR"], ".food-lookup.lock"), "w")
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        free = False
+    except OSError as exc:      # some network mounts have no locks: go without
+        current_app.logger.warning("food lookup: no file lock (%s)", type(exc).__name__)
+    try:
         yield free
+    finally:
+        if f:
+            f.close()
 
 
 def _household():
@@ -48,7 +52,10 @@ def lookup():
     response shape."""
     from ..services import food_lookup
 
-    data = request.get_json(silent=True)
+    try:
+        data = request.get_json(silent=True)
+    except RecursionError:
+        return jsonify({"error": "the request is nested too deeply"}), 400
     if not isinstance(data, dict):
         return jsonify({"error": "a JSON object is required"}), 422
     if any(not isinstance(data.get(k, ""), (str, type(None))) for k in (*_FIELDS, "productId", "image")):

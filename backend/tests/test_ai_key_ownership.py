@@ -256,7 +256,7 @@ def test_changing_only_the_url_withholds_the_key_and_says_so(
     assert wire.leaked(K) == []
     # Entering it for the new server is what allows it.
     wire.status = 200
-    _save(auth_client, area, provider="openai", apiKey="NEW")
+    _save(auth_client, area, provider="openai", baseUrl=url, apiKey="NEW")
     _drive(app, auth_client, gid, area)
     assert set(wire.leaked("NEW")) == {urlsplit(url).hostname}
 
@@ -451,7 +451,8 @@ def test_the_settings_view_says_the_servers_key_is_unused(app, auth_client):
         return view["envKeyWithheld"]
     assert unused(auth_client.get(CHAT).get_json()) is False
     assert unused(_put(auth_client, CHAT, {"baseUrl": "https://mine.example"})) is True
-    assert unused(_put(auth_client, CHAT, {"apiKey": K})) is False
+    assert unused(_put(auth_client, CHAT, {"baseUrl": "https://mine.example",
+                                           "apiKey": K})) is False
 
 
 # --- upgrade: a household that only ever used one provider notices nothing ---------------

@@ -12,9 +12,10 @@ someone's pantry if they slip:
 1. **A low-confidence match persists NOTHING.** An identity stored from a guess
    is inherited silently by every later conversion, which is worse than no
    identity at all.
-2. **The round-trip is gone.** ADR-0005 claimed foodcore's two directions
-   "invert exactly". That is true of honey and false in general — see
-   `test_foodcore_directions_do_not_always_invert`.
+2. **The round-trip is gone.** Up to foodcore 0.2.4 its two directions did not
+   always invert. 0.3.0 fixed that — see
+   `test_foodcore_directions_invert_for_a_food_with_two_portions` — and Edibl
+   still converts once, in one direction.
 """
 import pytest
 
@@ -27,7 +28,7 @@ from app.services.quantity import convert, convert_for_food_key
 # Two real foods from the shipped USDA snapshot, picked for opposite reasons.
 HONEY = "usda:169640"      # one cup portion -> its directions DO invert
 ALFALFA = "usda:168384"    # publishes 1 cup = 33 g AND 1 tbsp = 3 g, which
-                           # disagree (16 tbsp/cup would be 48 g) -> they do NOT
+                           # disagree (16 tbsp/cup would be 48 g)
 
 
 @pytest.fixture(autouse=True)
@@ -56,28 +57,20 @@ class _Lot:
 
 
 # --------------------------------------------------------------------------- #
-# The evidence: foodcore's two directions do not always invert
+# foodcore's two directions agree since 0.3.0
 # --------------------------------------------------------------------------- #
-def test_foodcore_directions_do_not_always_invert():
-    """The counter-example to ADR-0005's "both come off the same published
-    portion, so they invert".
+def test_foodcore_directions_invert_for_a_food_with_two_portions():
+    """Alfalfa sprouts publish a cup portion AND a tbsp portion that disagree.
 
-    They do for honey, which is the only food the original round-trip test
-    checked. Alfalfa sprouts publish a cup portion AND a tbsp portion that
-    disagree with each other, so foodcore answers tbsp->g from the tbsp row and
-    g->tbsp from the cup-derived density. Round-tripping compounds the gap: a
-    10 g lot reads as 4.85 tbsp, and converting THAT back asks for 14.5 g — 45%
-    more than the lot holds.
-
-    Pinned as a test so the "it inverts" claim cannot be re-generalised from
-    honey. Across the whole shipped dataset 4.7% of mass<->volume round-trips
-    fail this way, 0.5% by more than 5%, the worst (agave syrup, tsp) by 50%.
+    Up to foodcore 0.2.4 each direction read a different one, so 10 g came back
+    as 14.5 g. 0.3.0 answers both from the same row. Edibl still does not
+    round-trip (ADR-0006): this pins the engine, it does not license that.
     """
     as_tbsp = convert_for_food_key(10.0, "g", "tbsp", ALFALFA)
-    assert as_tbsp == pytest.approx(4.8484, abs=1e-3)
+    assert as_tbsp == pytest.approx(10 / 3, abs=1e-3)
 
     back = convert_for_food_key(as_tbsp, "tbsp", "g", ALFALFA)
-    assert back == pytest.approx(14.545, abs=1e-2)   # NOT 10.0
+    assert back == pytest.approx(10.0, abs=1e-6)
 
 
 # --------------------------------------------------------------------------- #

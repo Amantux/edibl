@@ -14,7 +14,7 @@ from sqlalchemy.orm import selectinload
 
 from ..extensions import db
 from ..models import (FoodItemWeight, Group, Location, OwnFood, Product, ShoppingItem, StockLot, utcnow)
-from ..services import item_weights, own_foods
+from ..services import barcode_memory, item_weights, own_foods
 from ..services.stock_loading import product_load_opts
 from ..auth import (login_required, owner_required, instance_admin_required,
                     current_group)
@@ -227,6 +227,7 @@ def data_import():
                      else "The weight could not be read.")
             db.session.add(p)
             db.session.flush()
+            barcode_memory.recall(p, p.barcode)
             prod_by_name[name] = p
             counts["products"] += 1
         return p

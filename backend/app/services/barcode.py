@@ -148,6 +148,9 @@ def _from_off(code, fetch=None):
     return {"name": name, "brand": (p.get("brands") or "").split(",")[0].strip(),
             "category": _guess_category(p.get("categories_tags")),
             "barcode": code, "source": "openfoodfacts",
+            # The label's own text, "400 g". Half of a longer one could say something else.
+            "packSize": pack if isinstance(pack := p.get("quantity"), str)
+            and len(pack) <= 60 else "",
             "nutrition": _nutrition_from_off(p),
             "allergens": _allergens_from_off(p, code)}
 

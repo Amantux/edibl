@@ -148,6 +148,10 @@ def _resolve_product(data):
             if winner is not None:
                 return winner
         raise
+    if barcode:
+        from ..services import barcode_memory
+        # For the reply only, so not a column.
+        p.recalled = barcode_memory.recall(p, barcode, data.get("packSize"))
     return p
 
 
@@ -365,7 +369,9 @@ def create():
         lot, actor_user_id=current_user().id, source_app=data.get("sourceApp", "web"),
         provenance=data.get("provenance") or "manual", confidence=data.get("confidence"),
         idempotency_key=data.get("idempotencyKey"))
-    return jsonify({**stock_out(res.lot), "eventId": res.event.id if res.event else None}), 201
+    return jsonify({**stock_out(res.lot), "eventId": res.event.id if res.event else None,
+                    # What this barcode brought back, to be said to the person.
+                    "remembered": getattr(product, "recalled", None)}), 201
 
 
 # Registered before /stock/<lot_id> for readability; Werkzeug prefers the static

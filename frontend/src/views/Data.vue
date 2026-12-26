@@ -705,6 +705,8 @@ async function eraseUsage() {
           <input v-model="form.apiKey" type="password" :placeholder="s.hasKeys?.[form.provider] ? '•••••••••• saved' : (needsKey ? 'sk-…' : 'only if your Ollama needs one')" /></label>
         <p v-if="s.envKeyWithheld && form.provider === s.provider" class="muted" style="font-size:.8rem;margin-top:-6px">
           The server's configuration has an API key, but it is not used for this URL. Enter one here if the URL needs it.</p>
+        <p v-else-if="s.savedKeyUnknownProvider && !s.hasKeys?.[form.provider]" class="muted" style="font-size:.8rem;margin-top:-6px">
+          An API key saved by an older version is not used, because its provider was not recorded. If it is for {{ providerLabels[form.provider] }}, enter it here again.</p>
 
         <label class="field"><span>Model
             <button v-if="canList" class="ghost sm" type="button" style="float:right;padding:0 6px"

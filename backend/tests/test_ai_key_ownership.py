@@ -227,6 +227,57 @@ def test_a_key_saved_before_any_provider_belongs_to_the_first_one(app, auth_clie
     assert wire.leaked(K) == ["api.openai.com"]
 
 
+def test_a_new_legacy_key_does_not_inherit_the_old_owner(app, auth_client, gid, wire):
+    _env(app, provider="anthropic")
+    _store(app, gid, llm_api_key="ANT")
+    _restart(app)
+    _env(app)
+    _restart(app)
+    _put(auth_client, CHAT, {"apiKey": K})        # no provider in effect
+    _put(auth_client, CHAT, {"provider": "openai"})
+    _run_chat(app, gid)
+    assert wire.leaked(K) == ["api.openai.com"]
+
+
+@pytest.mark.parametrize("active", ["anthropic", "homeassistant"])
+def test_a_legacy_key_of_unknown_owner_is_withheld_and_shown(app, auth_client, gid, wire,
+                                                             active):
+    """The active provider has its own key (or takes none), so the legacy one is
+    some other vendor's. It is sent nowhere, and Settings says so until the owner
+    enters it again."""
+    _env(app)
+    _store(app, gid, llm_api_key=K, llm_provider=active, anthropic_api_key="ANT")
+    _restart(app)
+    assert auth_client.get(CHAT).get_json()["savedKeyUnknownProvider"] is True
+    for provider in ("ollama", "openai", "anthropic"):
+        view = _put(auth_client, CHAT, {"provider": provider})
+        _run_chat(app, gid)
+        assert view["savedKeyUnknownProvider"] is True
+        assert view["hasKeys"] == {"openai": False, "anthropic": True, "ollama": False}
+    assert len(wire) == 3 and wire.leaked(K) == [] and wire.leaked("ANT") == ["api.anthropic.com"]
+    # Replacing a key that was there is not entering the lost one again.
+    assert _put(auth_client, CHAT, {"apiKey": "ANT-2"})["savedKeyUnknownProvider"] is True
+    view = _put(auth_client, CHAT, {"provider": "openai", "apiKey": K})
+    assert view["savedKeyUnknownProvider"] is False
+    _run_chat(app, gid)
+    assert wire.leaked(K) == ["api.openai.com"]
+
+
+def test_no_key_is_stored_for_home_assistant(app, auth_client, gid):
+    _env(app)
+    _store(app, gid, homeassistant_api_key="left by an older version")
+    _put(auth_client, CHAT, {"provider": "homeassistant", "apiKey": K})
+    _put(auth_client, JOB, {"enrich": {"provider": "openai", "apiKey": "JOB-KEY"},
+                            "organize": {"provider": "homeassistant", "apiKey": K}})
+    _put(auth_client, JOB, {"enrich": {"provider": "", "apiKey": K}})   # same as chat
+    with app.app_context():
+        rows = {s.key: s.value for s in db.session.query(Setting).filter_by(group_id=gid)}
+    assert K not in rows.values() and rows["enrich_api_key"] == "JOB-KEY"
+    assert auth_client.delete(CHAT).status_code == 200
+    with app.app_context():
+        assert not db.session.query(Setting).filter_by(key="homeassistant_api_key").count()
+
+
 def test_startup_is_idempotent_and_per_household(app, auth_client, second_client, gid):
     _env(app, provider="openai")
     _store(app, gid, llm_api_key=K)

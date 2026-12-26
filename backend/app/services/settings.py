@@ -46,6 +46,8 @@ def get_llm_overrides(gid):
 # vendor, and a base URL must not either: it would then receive the new
 # provider's key.
 SLOTS = ("api_key", "base_url")
+# Recorded for a legacy key whose provider cannot be known: never sent.
+UNKNOWN_PROVIDER = "unknown"
 
 
 def _chat_provider(d):
@@ -60,8 +62,19 @@ def _area_provider(d, prefix):
 
 def _slot_owner(d, prefix, slot):
     """The provider a slot's value belongs to: the one recorded with it, else — a
-    value stored before that was recorded — the one the area uses now."""
-    return d.get(f"{prefix}_{slot}_provider") or _area_provider(d, prefix)
+    value stored before that was recorded — the one the area uses now.
+
+    Not for a legacy chat key beside that provider's own key (which was the one in
+    use), or under Home Assistant (which takes none): it is another vendor's, and
+    which one cannot be told."""
+    recorded = d.get(f"{prefix}_{slot}_provider")
+    if recorded:
+        return recorded
+    provider = _area_provider(d, prefix)
+    if (prefix, slot) == ("llm", "api_key") and (
+            provider == "homeassistant" or d.get(f"{provider}_api_key")):
+        return UNKNOWN_PROVIDER
+    return provider
 
 
 def _save_base_url(gid, prefix, url, provider=None):
@@ -123,9 +136,21 @@ def set_llm(gid, provider=None, base_url=None, api_key=None, model=None, agent_i
         _set(gid, "llm_agent_id", agent_id.strip())
     if api_key is not None:
         # Store the key under the provider it belongs to, so each vendor's key stays
-        # separate. Fall back to the legacy single slot only when no provider is known.
-        target = _chat_provider(_all(gid))
-        _set(gid, f"{target}_api_key" if target else "llm_api_key", api_key)
+        # separate. Fall back to the legacy single slot only when no provider is known;
+        # that key belongs to the first provider chosen, not to an earlier key's.
+        # Home Assistant takes no key, so there is nothing to store one for.
+        d = _all(gid)
+        target = _chat_provider(d)
+        if not target:
+            _set(gid, "llm_api_key", api_key)
+            _set(gid, "llm_api_key_provider", "")
+        elif target != "homeassistant":
+            if (d.get("llm_api_key_provider") == UNKNOWN_PROVIDER
+                    and not d.get(f"{target}_api_key")):
+                # The owner has entered the key again: drop the unusable copy.
+                _set(gid, "llm_api_key", "")
+                _set(gid, "llm_api_key_provider", "")
+            _set(gid, f"{target}_api_key", api_key)
     db.session.commit()
 
 
@@ -245,7 +270,7 @@ def set_job_settings(gid, enrich=None, organize=None):
                            str(blk.get("provider") or "").strip() if "provider" in blk else None)
         if blk.get("clearApiKey"):
             _set(gid, f"{area}_api_key", "")
-        elif blk.get("apiKey"):
+        elif blk.get("apiKey") and _area_provider(_all(gid), area) != "homeassistant":
             _set(gid, f"{area}_api_key", str(blk["apiKey"]))
             _set(gid, f"{area}_api_key_provider", _area_provider(_all(gid), area))
     db.session.commit()
@@ -256,7 +281,7 @@ def clear_llm(gid):
     env defaults (the 'reset to add-on default' action)."""
     bind_saved_slots(gid)   # "same as chat" job keys and URLs must not follow
     (db.session.query(Setting)
-     .filter(Setting.group_id == gid, Setting.key.in_(LLM_KEYS))
+     .filter(Setting.group_id == gid, Setting.key.in_(LLM_KEYS + ("homeassistant_api_key",)))
      .delete(synchronize_session=False))
     db.session.commit()
 

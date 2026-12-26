@@ -1452,8 +1452,8 @@ def settings_public(gid=None):
     """Editable assistant settings for the UI: what's set here (overrides) plus the
     effective provider and whether an API key is on file. Never returns the key.
     ``gid`` is optional — without one the current request's household is used."""
-    from .settings import (AI_USAGE_KEEP_DAYS_DEFAULT, get_ai_budget,
-                           get_ai_prices, get_ai_usage_keep_days)
+    from .settings import (AI_USAGE_KEEP_DAYS_DEFAULT, UNKNOWN_PROVIDER,
+                           get_ai_budget, get_ai_prices, get_ai_usage_keep_days)
     cfg = _cfg(gid)
     ov = _llm_overrides(gid)
     env_provider = current_app.config.get("LLM_PROVIDER") or ""
@@ -1481,6 +1481,9 @@ def settings_public(gid=None):
         "hasApiKey": bool(cfg["api_key"]),
         # The server's configuration has a key, but it is not used for this URL.
         "envKeyWithheld": cfg["env_key_withheld"],
+        # An older saved key is not used: its provider was never recorded.
+        "savedKeyUnknownProvider": (bool(ov.get("llm_api_key"))
+                                    and ov["llm_api_key_provider"] == UNKNOWN_PROVIDER),
         "hasKeys": {p: _key_saved(p) for p in ("openai", "anthropic", "ollama")},
         "enabled": cfg["provider"] in _PROVIDERS,
         "tools": cfg["provider"] in _TOOL_PROVIDERS,

@@ -70,7 +70,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
     <h3 class="pf-title">Matched food</h3>
     <template v-if="picking">
       <p v-if="identity?.food" class="muted now">Now: {{ identity.food.name }}</p>
-      <FoodPicker :suggestions="identity?.suggestions" :strong="identity?.strong"
+      <FoodPicker :suggestions="identity?.suggestions" :strong="identity?.strong" :withheld="identity?.withheld"
                   :disabled="busy" :saving="saving" @choose="choose" />
       <div class="row back">
         <button type="button" class="secondary" @click="emit('update:picking', false)">Back</button>

@@ -9,6 +9,7 @@ import { useFoodSearch } from '../composables/useFoodSearch'
 const props = defineProps({
   suggestions: { type: Array, default: () => [] },   // [{ foodKey, name }]
   strong: { type: Boolean, default: false },          // the first is the one clear match
+  withheld: { type: Boolean, default: false },        // none, because of what the name says
   disabled: { type: Boolean, default: false },
   offline: { type: Boolean, default: false },
   saving: { type: String, default: '' },              // foodKey being saved
@@ -34,6 +35,8 @@ const foods = computed(() => ({ idle: props.suggestions, ready: results.value })
         The list of foods isn’t loaded, so search is unavailable.</template>
       <template v-else-if="status === 'error'">
         Search didn’t work. <button type="button" class="linkbtn" @click="retry">Try again</button></template>
+      <template v-else-if="status === 'idle' && !suggestions.length && withheld">
+        Nothing in the list says the same as this name (like “gluten free” or “oat milk”), so Edibl doesn’t guess. You can still search.</template>
       <template v-else-if="status === 'idle' && !suggestions.length">
         No suggestions for this one. Search for the kind of food, not the brand.</template>
     </div>

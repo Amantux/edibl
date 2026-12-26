@@ -16,7 +16,7 @@ from sqlalchemy import and_, func, or_
 from ..extensions import db
 from ..models import (ConsumptionEvent, FoodConcept, LOSS_OUTCOMES, Product, StockLot,
                       utcnow)
-from . import food_reference
+from . import food_claims, food_reference
 from .food_identity import state_of
 
 RECENT_DAYS = 90
@@ -53,7 +53,10 @@ def _lookups(name, brand, concept, family):
     so the end of the name is tried too. What was left out may have mattered, which
     is why that is never reported as one clear answer.
     """
-    words = _PACK_SIZE.sub(" ", without_brand(name, brand)).split()
+    # USDA writes it as one word.
+    text = re.sub(r"\bsoya?[ -](?:milk|drink)\b", "soymilk", without_brand(name, brand),
+                  flags=re.IGNORECASE)
+    words = _PACK_SIZE.sub(" ", text).split()
     yield " ".join(words), True
     if len(words) > 2:
         yield " ".join(words[-2:]), False
@@ -64,18 +67,25 @@ def _lookups(name, brand, concept, family):
 
 
 def suggestions_for(name, brand, concept, family) -> dict:
-    """Up to five foods for a product, from the first of its names that finds any."""
+    """Up to five foods for a product, from the first of its names that finds any.
+
+    None that contradicts what the product says it is (food_claims). `withheld` tells
+    the screen that this is why there are none.
+    """
+    # The whole name: the brand may be the part that says "Free From".
+    asked = food_claims.claims(name) | food_claims.claims(family) | food_claims.claims(concept)
     tried = []
     for text, whole in _lookups(name, brand, concept, family):
         text = (text or "").strip()
-        # A bare number is a dataset id to the resolver, not a food's name.
-        if not text or text.isdigit() or text.lower() in tried:
+        if not text or text.lower() in tried:
             continue
         tried.append(text.lower())
-        strong, foods = food_reference.suggest(text)
+        strong, found = food_reference.suggest(text)
+        foods = [f for f in found if food_claims.fits(asked, f["name"])]
         if foods:
-            return {"suggestions": foods, "strong": strong and whole}
-    return {"suggestions": [], "strong": False}
+            return {"suggestions": foods[:food_reference.SUGGESTIONS_MAX],
+                    "strong": strong and whole and foods[0] == found[0], "withheld": False}
+    return {"suggestions": [], "strong": False, "withheld": bool(asked)}
 
 
 def _in_scope(gid):

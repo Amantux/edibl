@@ -207,6 +207,80 @@ def test_one_clear_answer_is_labelled_and_still_not_saved(auth_client, app, make
     assert _stored(app, pid) == ("", "", False)     # reading decides nothing
 
 
+def test_looking_at_one_product_saves_nothing_however_clear_the_match(
+        auth_client, app, make):
+    pid = make("Honey")
+    got = auth_client.get(f"{API}/products/{pid}/food-identity?suggest=1").get_json()
+    assert got["strong"] is True
+    assert _stored(app, pid) == ("", "", False)
+
+
+# ---- names that rule a food out ----
+
+# (product, brand, what every suggestion has to say; "" when there must be none)
+CLAIMS = [
+    ("Oat Milk", "", ""), ("Oatly Oat Drink Barista Edition 1L", "Oatly", ""),
+    ("Cashew Milk", "", ""), ("Hemp Milk", "", ""), ("Pea Milk", "", ""),
+    ("Soya Milk", "", "soymilk"), ("Alpro Soya Drink Unsweetened", "Alpro", "soymilk"),
+    ("Almond Milk", "", "almond milk"), ("Rice Milk", "", "rice milk"),
+    ("Coconut Milk", "", "coconut milk"), ("Coconut Yoghurt", "", ""),
+    ("Oat Single Cream", "", ""), ("Vegan Butter", "", ""), ("Plant Butter", "", ""),
+    ("Vegan Mature Cheddar 200g", "", ""), ("Plant-Based Burger", "", ""),
+    ("Dairy Free Cheese", "", ""), ("Lactose Free Milk", "", ""),
+    ("Gluten Free Plain Flour", "", ""), ("Gluten Free Pasta 500g", "", "gluten-free"),
+    ("Gluten-Free White Bread", "", "gluten"), ("GF Oats", "", ""),
+    ("Free From White Bread", "", ""), ("Tesco Free From White Bread", "Tesco Free From", ""),
+    ("Dairy & Gluten Free Pancakes", "", ""), ("Nut Free Pesto", "", ""),
+    ("Egg Free Mayonnaise", "", ""), ("No Egg Mayonnaise", "", ""),
+    ("Cheese Alternative", "", ""), ("Dairy Alternative Spread", "", ""),
+    ("Oat Milk Chocolate", "", ""), ("Meat Free Sausages", "", "meatless"),
+]
+
+
+@pytest.mark.parametrize("name, brand, says", CLAIMS)
+def test_a_suggestion_never_contradicts_the_name(name, brand, says):
+    got = food_queue.suggestions_for(name, brand, "", "")
+    names = [f["name"].lower() for f in got["suggestions"]]
+    assert bool(names) is bool(says), names
+    assert all(says in n for n in names), names
+    assert got["withheld"] is not bool(says)
+
+
+@pytest.mark.parametrize("family, concept", [("Vegan spread", ""), ("", "Oat milk")])
+def test_the_stored_family_and_concept_count_as_what_the_product_says(family, concept):
+    got = food_queue.suggestions_for("Tasty Block Butter", "Tasty", concept, family)
+    assert (got["suggestions"], got["withheld"]) == ([], True)
+
+
+@pytest.mark.parametrize("name, first", [
+    ("Milk", "Milk, whole"), ("Large free range eggs", "Egg, whole"),
+    ("Peanut butter", "Peanut butter"), ("Fat Free Milk", "Milk"),
+    ("Butternut squash", "Squash"), ("Eggplant", "Eggplant"), ("Rice", "Rice, white"),
+])
+def test_ordinary_names_are_not_taken_for_claims(name, first):
+    got = food_queue.suggestions_for(name, "", "", "")
+    assert got["withheld"] is False
+    assert got["suggestions"][0]["name"].startswith(first), got
+
+
+def test_a_food_that_says_it_and_contains_it_anyway_is_dropped():
+    from app.services import food_claims
+    asked = food_claims.claims("Dairy Free Coconut Cream")
+    assert food_claims.fits(asked, "Nuts, coconut cream, canned, sweetened")
+    assert not food_claims.fits(
+        asked, "Puddings, coconut cream, dry mix, prepared with whole milk")
+
+
+def test_searching_by_hand_still_finds_everything(auth_client):
+    items = auth_client.get(f"{API}/foods/search?q=salted butter").get_json()["items"]
+    assert "Butter, salted" in [i["name"] for i in items]
+
+
+@pytest.mark.parametrize("name", ["usda:169640", "USDA:169640", "169640", ":169640"])
+def test_a_product_named_like_a_key_is_not_matched_by_it(name):
+    assert food_queue.suggestions_for(name, "", "", "")["suggestions"] == []
+
+
 def test_an_unknown_food_has_no_suggestions_but_is_still_asked_about(auth_client, make):
     make("Gochujang")
     item = _queue(auth_client)["items"][0]
@@ -343,6 +417,15 @@ def test_a_refused_undo_says_what_holds_now(auth_client, make):
     again = auth_client.post(f"{identity}/undo", json=token)
     assert again.status_code == 409
     assert again.get_json()["current"] == token["restore"]
+
+
+@pytest.mark.parametrize("bad", ["[" * 5000, "[" * 500, "{", "[]", "x" * 513])
+def test_clear_refuses_a_malformed_expected(auth_client, app, make, bad):
+    pid = make("Honey", food_key="usda:169640")
+    r = auth_client.delete(f"{API}/products/{pid}/food-identity",
+                           query_string={"expected": bad})
+    assert r.status_code == 400
+    assert _stored(app, pid)[0] == "usda:169640"
 
 
 def test_clear_checks_what_the_person_was_looking_at(auth_client, app, make):

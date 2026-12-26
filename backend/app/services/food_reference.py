@@ -623,17 +623,23 @@ def _candidates(match, asked: str, least: int = 0) -> list[tuple[str, str]]:
 @lru_cache(maxsize=_FOOD_CACHE_MAX)
 def _suggest_cached(ds, name: str) -> tuple[bool, tuple[tuple[str, str], ...]]:
     match = ds.resolve_food(name)
-    return bool(match.confident), tuple(_candidates(match, name)[:SUGGESTIONS_MAX])
+    return bool(match.confident), tuple(_candidates(match, name))
 
 
 def suggest(text: str) -> tuple[bool, list[dict]]:
-    """(one clear answer?, up to 5 foods) for a product's words. Saves nothing.
+    """(one clear answer?, the foods) for a product's words. Saves nothing. foodcore
+    returns ten at most; the caller drops what does not fit and keeps SUGGESTIONS_MAX.
 
     Whole-word matches only. A substring fallback would offer "Graham crackers"
     for ham, which is noise in a suggestion nobody typed. The flag only labels the
     list; a person still has to choose. One dataset scan at most.
+
+    The resolver also takes a food's key ("usda:169640", "169640"). These words came
+    from a product's name, so they never mean one.
     """
-    name = " ".join((text or "").lower().split())[:_LOOKUP_TEXT_MAX]
+    name = " ".join((text or "").lower().replace(":", " ").split())[:_LOOKUP_TEXT_MAX]
+    if name.isdigit():
+        return False, []
     ds = _dataset() if name else None
     if ds is None:
         return False, []
@@ -833,6 +839,16 @@ def _off_tag_term(tag: str) -> str:
     if len(term) >= 3 and term[2] == ":" and term[:2].isalpha():
         term = term[3:]
     return term.replace("-", " ").strip()
+
+
+@lru_cache(maxsize=2048)
+def contains_allergen(name: str, allergens: frozenset) -> bool:
+    """Whether a food's name shows it contains one of `allergens` (foodcore's keys).
+    False means only that the name does not say so: this is never a clearance."""
+    from foodcore.allergens import AllergenState, SensitivityProfile, screen_text
+
+    screening = screen_text(name, SensitivityProfile(allergens=tuple(sorted(allergens))))
+    return any(v.state is AllergenState.CONTAINS for v in screening.verdicts)
 
 
 @lru_cache(maxsize=256)

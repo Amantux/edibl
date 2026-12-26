@@ -26,6 +26,12 @@ describe('FoodPicker', () => {
     expect(await render({ suggestions: [] })).toContain('No suggestions for this one')
   })
 
+  it('says why it holds back when the name rules the usual foods out', async () => {
+    const html = await render({ suggestions: [], withheld: true })
+    expect(html).toContain('so Edibl doesn’t guess')
+    expect(html).not.toContain('No suggestions for this one')
+  })
+
   it('takes no taps while disabled', async () => {
     expect((await render({ suggestions: FOODS, disabled: true })).match(/disabled/g)).toHaveLength(2)
   })

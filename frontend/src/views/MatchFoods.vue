@@ -106,7 +106,7 @@ watch(current, async (c) => {
       </template>
       <template v-else>
         <h2>{{ answered ? 'All done' : 'Nothing to match' }}</h2>
-        <p>Every food you have in stock or used lately has an answer. You can change one from its ⋯ menu in Stock.</p>
+        <p>Every food you have in stock or used lately has an answer. While something is in stock you can change its food there, from its ⋯ menu.</p>
         <router-link to="/stock">Go to Stock</router-link>
       </template>
     </div>
@@ -122,7 +122,7 @@ watch(current, async (c) => {
         The food chosen before is no longer in the list. Choose another.</p>
 
       <!-- Keyed, so a search typed for one product never carries into the next. -->
-      <FoodPicker :key="current.product.id" :suggestions="current.suggestions" :strong="current.strong"
+      <FoodPicker :key="current.product.id" :suggestions="current.suggestions" :strong="current.strong" :withheld="current.withheld"
                   :disabled="locked" :offline="!online" :saving="saving" @choose="choose" />
 
       <p v-if="problem" class="mf-problem" role="alert">{{ problem }}</p>

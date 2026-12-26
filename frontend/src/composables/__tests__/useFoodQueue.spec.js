@@ -19,7 +19,7 @@ const BUTTER = { foodKey: 'usda:1', name: 'Butter, salted' }
 let waiting          // ids still unanswered, in the server's order
 let available
 
-const item = (id) => ({ product: { id, name: `P${id}`, brand: '' }, status: 'none', suggestions: [BUTTER],
+const item = (id) => ({ product: { id, name: `P${id}`, brand: '' }, status: 'none', suggestions: [BUTTER], strong: true,
   state: { foodKey: '', datasetVersion: '', dismissedAt: null } })
 const refuse = (status, message, data) => Object.assign(new Error(message), { status, data })
 const holds = (foodKey, dismissedAt = null) => ({ foodKey, datasetVersion: 'v', dismissedAt })

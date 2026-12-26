@@ -5,6 +5,31 @@ CI** on every release push, so Home Assistant always sees an update.
 
 ## Unreleased
 
+**Important if anyone in your home has an allergy or a diet: Edibl no longer takes one
+food for another.** Until now, "Milk" in your stock covered a recipe that asked for soya
+milk, "Butter" covered vegan butter, and "Oat Milk" covered milk. The meal plan said you
+had it, and cooking took it from your stock. (#161)
+
+Now there are three answers:
+
+- **Have it:** it is the same food. Size, cut, colour, grade, origin and well-known brands
+  make no difference: "Whole milk" is milk, and "Soy milk" is soya milk.
+- **Missing:** what you have is another food. Edibl names it: "You have Milk; the recipe
+  asks for soya milk." It goes on the shopping list with that note.
+- **Check:** Edibl does not know a word in the name, often a brand: "You have Moo Whole
+  Milk. Does it count as milk?" It is not counted, taken or put on the shopping list.
+
+**You will see questions you did not get before**, mostly for brands Edibl does not know.
+Filling in the product's brand answers many of them. The same rule applies when you cook or
+use something up, in the assistant, in MCP, in Home Assistant, and when myMeal asks Edibl
+whether you have something. (Using something up from myMeal's own assistant still picks by
+part of the name, until myMeal is updated.) A product's
+group no longer makes it that food: "Oat Milk" in the group "Milk" is not milk.
+
+Two things of one name are kept as two products when the brand or group says they differ:
+"Milk" by Oatly is no longer filed under your ordinary "Milk". Stock that was filed together
+before stays together, so check products like that once.
+
 **AI keys now stay with the server they were saved for.** Edibl keeps one server and
 key per provider, for chat and for each background task. Switching provider and back
 no longer mixes them up, and a key you save from now on is sent only to the server

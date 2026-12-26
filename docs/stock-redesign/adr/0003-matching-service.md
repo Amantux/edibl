@@ -22,3 +22,17 @@ location, and unit-compatibility, learning from user corrections.
   policy, but never silently consume almond milk.
 - **+** Kills three divergent resolvers.
 - **−** Some agent flows gain a confirmation step — intended (agent safety > convenience).
+
+## Update 2026-12-26: which match counts as the food (#161)
+A score says how alike two names are, not whether one food is the other: "Milk" was a lone,
+unopposed match for "soya milk", so plans counted it and mutations took it.
+`services/same_food.py` now decides, for every read and mutation (`Candidate.same`):
+
+- **the same:** only words known to be harmless differ, or a person said so (the food they
+  chose, or an alias), and no claim differs;
+- **unsure:** a word nothing is known about differs, usually a brand. A person is asked;
+- **another food:** a word that names a food or a claim differs. It is named, never counted.
+
+An unknown word is not assumed to be a brand. Measured on 52 names of foods made to replace
+others ("Ripple Milk", "Naturli Butter"), that assumption took 33 for the real thing. A
+product's group or concept can only add a difference, since both can be filled in by themselves.

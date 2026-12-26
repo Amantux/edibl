@@ -8,6 +8,7 @@ import { useLiveRefresh } from '../live'
 import { useToss } from '../composables/useToss'
 import AddStockModal from '../components/AddStockModal.vue'
 import AllergenPanel from '../components/AllergenPanel.vue'
+import ProductFood from '../components/ProductFood.vue'
 
 const { tossing, canToss, tossLot } = useToss()
 const addInitialName = ref('')
@@ -121,6 +122,11 @@ const smart = computed(() => ({
 async function loadReorder() {
   try { reorder.value = (await api.get('/shopping/reorder')).suggestions || [] } catch (e) { reorder.value = [] }
 }
+// Products nobody has said what food they are. The card is gone at zero.
+const toMatch = ref(0)
+async function loadToMatch() {
+  try { toMatch.value = (await api.get('/products/food-queue?limit=0')).total || 0 } catch (e) { toMatch.value = 0 }
+}
 // AI/vision detections staged for review (ADR-0004).
 const detections = ref([])
 async function loadDetections() {
@@ -215,7 +221,7 @@ async function load(silent = false) {
 // Live sync: refresh silently when the chat changes stock, the tab regains focus,
 // or on a light poll (catches MCP / Home Assistant / other-device changes).
 async function liveReload() {
-  try { await Promise.all([load(true), loadReorder(), loadDetections()]) } catch (e) { /* silent */ }
+  try { await Promise.all([load(true), loadReorder(), loadDetections(), loadToMatch()]) } catch (e) { /* silent */ }
 }
 useLiveRefresh(liveReload)
 function openAdd(name = '') {
@@ -247,7 +253,7 @@ onMounted(async () => {
     ])
     locations.value = locs
     assistantCfg.value = cfg
-    await Promise.all([loadSuggest(), load(), loadReorder(), loadDetections()])
+    await Promise.all([loadSuggest(), load(), loadReorder(), loadDetections(), loadToMatch()])
   } catch (e) { ui.error(e.message || 'Could not load stock.') }
   if (route.query.reconcile) openReconcile(String(route.query.reconcile))  // from Locations
 })
@@ -387,7 +393,7 @@ async function thawLot(s) { await api.post(`/stock/${s.id}/thaw`); flash('Thawed
 
 // ── Styled action sheet (replaces prompt/confirm for Correct/Split/Move) ─────
 const sheetFor = ref(null)              // the lot whose actions are open
-const sheetMode = ref('')               // '' menu | 'correct' | 'split' | 'move'
+const sheetMode = ref('')               // '' menu | 'correct' | 'split' | 'move' | 'food'
 const sheetVal = ref('')                // number input for correct/split
 const sheetLoc = ref('')                // location select for move
 // The product's label-allergen block, fetched when a sheet opens rather than
@@ -560,6 +566,11 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
       <div class="st-title">To review</div>
       <div class="st-peek">{{ detections.slice(0,3).map(d=>d.name).join(' · ') }}</div>
     </button>
+    <router-link v-if="toMatch" to="/match-foods" class="smart" style="font-weight:600">
+      <div class="st-top"><span class="st-n">{{ toMatch }}</span><span aria-hidden="true">🏷️</span></div>
+      <div class="st-title">Match foods</div>
+      <div class="st-peek">Say what each product is, for better recipe matches.</div>
+    </router-link>
   </div>
 
   <div class="toolbar">
@@ -759,6 +770,9 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
            split / move forms stay single-purpose. -->
       <AllergenPanel v-if="!sheetMode && sheetAllergens !== undefined"
                      :block="sheetAllergens" />
+      <ProductFood v-if="sheetFor.product && (!sheetMode || sheetMode==='food')"
+                   :product="sheetFor.product" :picking="sheetMode==='food'"
+                   @update:picking="sheetMode = $event ? 'food' : ''" />
 
       <template v-if="!sheetMode">
         <button class="opt" @click="sheetStart('correct')"><span class="em">📏</span> Correct amount</button>
@@ -783,7 +797,7 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
           <button @click="sheetCommit">Move</button></div>
       </template>
 
-      <template v-else>
+      <template v-else-if="sheetMode!=='food'">
         <label class="field"><span>{{ sheetMode==='correct' ? 'Measured amount' : 'Amount to split off' }} ({{ sheetFor.unit }})</span>
           <input type="number" step="any" min="0" v-model="sheetVal" /></label>
         <div class="row"><button class="secondary" @click="sheetMode=''">Back</button>

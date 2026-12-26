@@ -163,3 +163,31 @@ def test_downgrade_0015_drops_only_ai_usage_daily(tmp_path):
               c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     c.close()
     assert "ai_usage_daily" in tables
+
+
+# ---- 0016: one nullable column, up and down on a populated database ---- #
+
+def test_0016_adds_and_removes_the_dismissal_and_keeps_the_products(tmp_path):
+    db = _seed_head(tmp_path)
+
+    def columns():
+        c = sqlite3.connect(db)
+        try:
+            return {r[1] for r in c.execute("PRAGMA table_info(products)")}
+        finally:
+            c.close()
+
+    assert "food_match_dismissed_at" in columns()
+    r = _alembic(db, "downgrade", "0015_ai_usage_daily")
+    assert r.returncode == 0, f"0016 downgrade failed:\n{r.stderr[-800:]}"
+    _assert_clean(db)
+    assert "food_match_dismissed_at" not in columns()
+    assert "food_key" in columns()
+
+    # A real 0015 install has no such column, so this is the upgrade path users take.
+    r = _alembic(db, "upgrade", "head")
+    assert r.returncode == 0, r.stderr[-800:]
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT name, food_match_dismissed_at FROM products"
+                     ).fetchall() == [("Milk", None)]
+    c.close()

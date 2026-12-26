@@ -9,6 +9,7 @@ import Settings from './views/Data.vue'
 import HomeAssistant from './views/HomeAssistant.vue'
 import Database from './views/Database.vue'
 import Review from './views/Review.vue'
+import MatchFoods from './views/MatchFoods.vue'
 import Login from './views/Login.vue'
 import { getToken } from './api'
 import { ensureMe } from './me'
@@ -24,6 +25,7 @@ const routes = [
   { path: '/home-assistant', component: HomeAssistant, meta: { ownerOnly: true } },
   { path: '/database', component: Database, meta: { ownerOnly: true } },
   { path: '/review', component: Review },
+  { path: '/match-foods', component: MatchFoods },
   { path: '/data', redirect: '/settings' },
   { path: '/login', component: Login, meta: { public: true } },
 ]

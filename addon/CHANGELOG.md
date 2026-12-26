@@ -42,7 +42,9 @@ to do.** That includes your own base URL. Otherwise, check these:
 
 From now on, if you change a base URL to another server, enter the key again. Settings
 tells you when a key is not used, and which server it is for. If you save keys with a
-script, send `baseUrl` with `apiKey` when the provider uses a custom server.
+script, send `baseUrl` with `apiKey` when the provider uses a custom server. If the
+add-on's `llm_base_url` changed while Settings was open, reload the page before you
+enter a key.
 
 **Keys in the add-on options** (these already apply since 1.6.47):
 

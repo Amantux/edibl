@@ -270,6 +270,33 @@ def test_an_empty_code_file_never_matches_and_is_replaced(boot, tmp_path):
     assert len(_code(boot(mint=False))) == 16
 
 
+def test_startup_removes_dead_codes_and_restores_the_file_mode(boot, tmp_path):
+    app = boot()
+    code, path = _code(app), tmp_path / setup_code.FILENAME
+    dead = tmp_path / f"{setup_code.FILENAME}.abc123.claimed"
+    dead.write_text("AAAA")
+    path.chmod(0o644)
+    assert _code(boot(mint=False)) == code
+    assert not dead.exists()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_a_code_that_cannot_be_taken_is_explained(boot, monkeypatch):
+    app = boot()
+    before = _counts(app)
+
+    def refuse(*_a):
+        raise PermissionError(13, "nope", "/data/secret-path")
+    with monkeypatch.context() as m:
+        m.setattr(setup_code.os, "rename", refuse)
+        r = _register(app, "op@x.test")
+    assert r.status_code == 503
+    assert "data directory" in r.get_json()["error"]
+    assert "secret-path" not in r.get_data(as_text=True)
+    assert _counts(app) == before
+    assert _is_instance_admin(_join(app, "op@x.test"))
+
+
 def test_guesses_are_rate_limited(boot):
     from app.extensions import limiter
     app = boot(RATELIMIT_ENABLED=True)

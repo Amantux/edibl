@@ -15,6 +15,7 @@ Modelled on HomeHoard's module of the same name.
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import hmac
 import os
@@ -42,6 +43,17 @@ def _read() -> str:
             return _normalise(fh.read())
     except OSError:
         return ""
+
+
+def tidy() -> None:
+    """At startup: remove codes a crash left mid-registration (nothing accepts
+    them), and make the current one private again."""
+    for dead in glob.glob(glob.escape(path()) + ".*.claimed"):
+        discard(dead)
+    try:
+        os.chmod(path(), 0o600)
+    except OSError:
+        pass  # no code yet, or a mount without permissions
 
 
 def ensure() -> str:
@@ -73,7 +85,7 @@ def matches(supplied) -> bool:
 
 def take() -> str | None:
     """Take the code for one registration, by atomic rename; None if another
-    request just did. Then discard(taken) once committed, or release(taken)."""
+    request just did, OSError if the data dir refuses. Then discard(taken) once committed, or release(taken)."""
     taken = f"{path()}.{secrets.token_hex(6)}.claimed"
     try:
         os.rename(path(), taken)

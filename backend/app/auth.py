@@ -219,6 +219,7 @@ def announce_household() -> None:
     """
     if current_app.config["DISABLE_AUTH"] or os.environ.get("SUPERVISOR_TOKEN"):
         return
+    setup_code.tidy()
     if household_unclaimed():
         if not current_app.config["ALLOW_REGISTRATION"]:
             return

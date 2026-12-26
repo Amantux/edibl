@@ -86,7 +86,13 @@ def register():
             return jsonify({"error": "The setup code is missing or not correct. Find it "
                                      "in the container log or in the .setup_code file "
                                      "in the data directory."}), 403
-        taken = setup_code.take()
+        try:
+            taken = setup_code.take()
+        except OSError as exc:
+            _LOGGER.error("the setup code could not be used: %s", type(exc).__name__)
+            return jsonify({"error": "Edibl cannot write to its data directory, so it "
+                                     "cannot create the first account. Make the "
+                                     "directory writable, then try again."}), 503
         if taken is None:
             return jsonify({"error": "Another account is being created with this setup "
                                      "code. Try again in a moment."}), 409

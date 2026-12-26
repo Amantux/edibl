@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 
+import aiohttp
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
@@ -20,6 +21,7 @@ from .const import (
     SERVICE_ADD_TO_SHOPPING,
 )
 from .coordinator import EdiblCoordinator
+from .services import async_register_read_services, async_remove_read_services
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.TODO]
@@ -46,6 +48,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Re-setup (picking up a new poll interval) when the user changes options.
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     _async_register_services(hass)
+    async_register_read_services(hass)
     return True
 
 
@@ -60,6 +63,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data[DOMAIN].pop(entry.entry_id, None)
         if not hass.data[DOMAIN]:
             hass.services.async_remove(DOMAIN, SERVICE_ADD_TO_SHOPPING)
+            async_remove_read_services(hass)
     return unloaded
 
 
@@ -75,8 +79,10 @@ def _async_register_services(hass: HomeAssistant) -> None:
             await coordinators[0].async_add_to_shopping_list(
                 call.data["name"], call.data["quantity"], call.data["unit"]
             )
-        except Exception as err:  # noqa: BLE001 — surface as a service error
-            raise HomeAssistantError(f"Edibl request failed: {err}") from err
+        except (aiohttp.ClientError, TimeoutError) as err:
+            # Curated: raw aiohttp text can carry URLs/hosts and is not for users.
+            _LOGGER.debug("add_to_shopping_list failed: %s", err)
+            raise HomeAssistantError("Edibl request failed; check the add-on is running") from err
 
     hass.services.async_register(
         DOMAIN, SERVICE_ADD_TO_SHOPPING, _handle_add, schema=_ADD_SHOPPING_SCHEMA

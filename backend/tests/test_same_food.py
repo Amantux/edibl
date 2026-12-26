@@ -189,6 +189,7 @@ def test_a_kind_in_front_of_its_food_counts():
     (("", "Dairy"), ("", "Soy"), False), (("", ""), ("", "Soy"), False),
     (("", "Coconut"), ("", "Soy"), False), (("", "Soy"), ("", "soy"), True),
     (("Arla", ""), ("Arla", "Lactose free"), False), (("Arla", "Dairy"), ("Arla", "Soy"), False),
+    (("Oatly", ""), ("Oatly", "Gluten free"), False),
     (("", "Dairy"), ("", "Vegan"), False), (("", ""), ("", "Milk"), True)])
 def test_one_name_is_one_product_unless_brand_or_group_say_otherwise(one, other, same):
     assert same_food.same_product("Milk", *one, *other) is same

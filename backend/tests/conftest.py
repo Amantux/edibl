@@ -1,8 +1,44 @@
+import socket
+
+import httpx
 import pytest
 
 from app import create_app
 from app.config import Config
 from app.extensions import db
+from fake_transport import FakeTransport
+
+_real_httpx_client = httpx.Client
+
+
+@pytest.fixture()
+def fake_transport(monkeypatch):
+    """Scripted in-memory httpx transport + scripted getaddrinfo resolver hook.
+
+    Returns a factory: ``fake_transport(scripts, resolver=..., default=...)`` builds
+    a :class:`~fake_transport.FakeTransport`, wires it into ``httpx.Client``
+    (follow_redirects on, so redirect chains are followed hop to hop) and patches
+    ``socket.getaddrinfo`` to answer through the transport's per-hop resolver.
+    """
+    created = []
+
+    def _make(scripts=None, resolver=None, default=None):
+        transport = FakeTransport(scripts=scripts, resolver=resolver, default=default)
+        created.append(transport)
+
+        def _getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+            return transport.resolve(host, port)
+
+        monkeypatch.setattr(socket, "getaddrinfo", _getaddrinfo)
+        monkeypatch.setattr(httpx, "Client",
+                            lambda *a, **k: _real_httpx_client(
+                                transport=transport, **{**k, "follow_redirects": True}))
+        return transport
+
+    yield _make
+
+    for transport in created:
+        transport.close()
 
 
 @pytest.fixture()

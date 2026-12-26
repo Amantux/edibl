@@ -630,24 +630,27 @@ def test_a_shops_own_number_is_never_looked_up(auth_client, app, scan, label, as
     assert seen_at(auth_client, OTHER)["suggestion"] and asks_out
 
 
-def test_what_was_looked_up_for_a_shops_number_before_is_not_shown(auth_client, app, scan, label):
+@pytest.mark.parametrize("now", [HAM, OTHER])          # or after it got an ordinary number
+def test_what_was_looked_up_for_a_shops_number_before_is_not_shown(auth_client, app, scan, label, now):
     from app.services import allergens
     pid = scan("Ham", HAM)["product"]["id"]
     with app.app_context():
         p = db.session.get(Product, pid)
-        p.label_allergens, p.allergen_source = allergens.compact(label()), "openfoodfacts"
+        p.label_allergens, p.allergen_source = allergens.compact(label(code=HAM)), "openfoodfacts"
+        p.barcode = now
         db.session.commit()
     assert product(auth_client, pid)["allergens"] is None      # not "declares no allergens"
 
 
 def test_a_shops_pack_leaves_a_mark_without_its_number(auth_client, app, scan, label):
     pid = scan(allergens=label("soybeans"))["product"]["id"]
+    assert product(auth_client, pid)["shopPack"] is False
     pack(auth_client, pid)
     said = scan(code=HAM)
     assert said["product"]["id"] == pid and said["remembered"]["packIs"] == "otherBarcode"
     out = product(auth_client, pid)
     assert (out["allergens"]["unreadPacks"], out["unitWeights"][0]["estimated"]) == (1, True)
-    assert out["packWeight"]["unsure"] and out["packCount"] == 2
+    assert out["packWeight"]["unsure"] and out["packCount"] == 2 and out["shopPack"]
     assert identity(auth_client, pid)["remembered"]["pack"] == "otherBarcode"
     # A label of the same size does not answer for the pack before it.
     scan(code=HAM_2, packSize="400 g")
@@ -706,6 +709,30 @@ def test_a_label_saved_during_the_lookup_is_kept(auth_client, app, scan, label, 
     block = product(auth_client, pid)["allergens"]
     assert [says(block, a) for a in ("milk", "egg", "soy")] == ["contains"] * 3
     assert (block["labelsRead"], block["unreadPacks"]) == (3, 0)
+
+
+@pytest.mark.parametrize("by", ["productId", "barcode", "name"])
+def test_a_label_saved_during_another_save_is_kept(auth_client, scan, label, monkeypatch, by):
+    """The other half: a save must not write back what it read before the job's commit."""
+    from app.api import stock
+    pid = scan()["product"]["id"]
+    scan(code=OTHER)
+    real, first = stock._for_label, [True]
+
+    def and_meanwhile(p, data):
+        if first:
+            first.clear()
+            meanwhile(lambda: scan(code=OTHER, allergens=label("milk", code=OTHER)))
+        return real(p, data)
+    monkeypatch.setattr(stock, "_for_label", and_meanwhile)
+    body = {"productId": {"productId": pid, "barcode": CODE}, "barcode": {"name": "x", "barcode": CODE},
+            "name": {"name": "Beans"}}[by]
+    r = auth_client.post(f"{API}/stock", json={**body, "quantity": 1,
+                                               "allergens": label("soybeans", code=CODE)})
+    assert r.status_code == 201 and not first
+    block = product(auth_client, pid)["allergens"]
+    assert [says(block, a) for a in ("milk", "soy")] == ["contains"] * 2
+    assert block["unreadPacks"] == 0
 
 
 @pytest.mark.parametrize("asked", [CODE, OTHER])

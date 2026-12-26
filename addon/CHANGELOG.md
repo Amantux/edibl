@@ -5,6 +5,37 @@ CI** on every release push, so Home Assistant always sees an update.
 
 ## Unreleased
 
+**Give a food the other names you use.** If you call gram flour "besan", add that name once,
+and searches, recipes, shopping lines and receipts find it. The assistant does not find other
+names yet when you only ask a question.
+
+**A barcode remembers what you told Edibl.** Scan it again and the matched food, the pack
+weight and the item weights come back, also after you deleted the product. One product can
+have several barcodes. Allergens are never remembered this way: each pack's label counts for
+itself, and the page says how many labels were not read.
+
+**The add form is steadier.** It keeps what you typed, waits until it knows the unit, adds
+once when you tap twice, and its buttons no longer move while it fills in details.
+
+**Give the weight of one item or one pack.** Tell Edibl what one clove or one tin weighs,
+and it can use that when a recipe asks for grams and you count pieces, or the other way round.
+
+**"Look it up" finds a weight for you.** It is in the forms where you enter one. It checks
+the packet's text and Edibl's own list of foods first, which is free. If barcode lookup is on,
+that sends the barcode to Open Food Facts.
+
+- **"Search the web" and "Read a label photo" use your AI provider and cost a little each
+  time.** They run only when you press them. The search sends the name, brand and barcode;
+  the photo button sends only the photo.
+- Each number shows where it comes from. Nothing is saved until you choose it and save the
+  form, and it counts as an estimate until you type your own.
+
+**Allergy fix, for new scans.** If a label's allergen list says "200 grams flour", that is
+now read as wheat and gluten. It was read as "gram flour", which is made of chickpeas.
+Raisins, currants, sultanas and more dried fruit now say "May contain" sulfites. Labels rarely
+write their allergens this way, so you will probably notice nothing. Products that you scanned
+before keep what they say, and matched foods and their weights do not change.
+
 **AI keys now stay with the server they were saved for.** Edibl keeps one server and
 key per provider, for chat and for each background task. Switching provider and back
 no longer mixes them up, and a key you save from now on is sent only to the server

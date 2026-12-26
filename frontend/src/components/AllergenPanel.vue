@@ -26,6 +26,8 @@ defineProps({
   // No product name prop: the sheet already titles itself with it, and a second
   // copy inside the panel is one more thing to keep in sync for no gain.
   block: { type: Object, default: null },
+  // One of its packs has a number a shop made itself: nothing can ever read that label.
+  shopPack: { type: Boolean, default: false },
 })
 
 // Severity, highest first. `unknown` is NOT a quiet state: "we did not check"
@@ -33,6 +35,8 @@ defineProps({
 // collapsed into a footnote. An unrecognised state sorts FIRST (-1), same
 // reasoning — something this view does not understand must not be hidden.
 const ORDER = { contains: 0, may_contain: 1, unknown: 2 }
+
+const SHOP_PACK = 'One pack’s barcode was made by a shop, so Edibl can’t look up its label. Next time, add a pack like that as its own product.'
 
 const WORD = {
   contains: 'Contains',
@@ -100,6 +104,7 @@ function rows(block) {
       which is not the same as it being free from them. Scanning its barcode will
       read the label if Open Food Facts has it.
     </div>
+    <p v-if="shopPack" class="al-lead">{{ SHOP_PACK }}</p>
   </div>
 
   <div v-else class="al">
@@ -125,6 +130,7 @@ function rows(block) {
       <template v-else><strong>{{ block.unreadPacks }} packs of this product have labels that have not been read.</strong>
         Yours may be one of them, and they may contain something else.</template>
       Check the packaging yourself.
+      <template v-if="shopPack">{{ SHOP_PACK }}</template>
     </p>
 
     <dl class="al-rows">

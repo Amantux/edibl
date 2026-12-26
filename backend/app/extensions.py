@@ -24,6 +24,14 @@ def begin_write() -> None:
         db.session.execute(text("UPDATE groups SET id = id WHERE 0"))
 
 
+def read_again(model, key):
+    """The row as it is now, locked until the commit, or None. For a change that depends on
+    what is stored: what was saved since it was first read must not be written over."""
+    db.session.flush()
+    begin_write()                       # the lock on SQLite
+    return db.session.get(model, key, populate_existing=True, with_for_update=True)
+
+
 @event.listens_for(Engine, "connect")
 def _sqlite_pragmas(dbapi_conn, _record):
     if isinstance(dbapi_conn, sqlite3.Connection):

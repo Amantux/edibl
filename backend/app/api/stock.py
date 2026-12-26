@@ -5,7 +5,7 @@ from decimal import Decimal
 from flask import Blueprint, request, jsonify, abort
 from sqlalchemy.exc import IntegrityError
 
-from ..extensions import db, limiter
+from ..extensions import db, limiter, read_again
 from ..utils import to_int, to_positive_float
 from ..models import (StockLot, Product, Location, ConsumptionEvent, InventoryEvent,
                       Detection, utcnow, STORAGE_METHODS, PACKAGE_STATES, QUANTITY_KINDS)
@@ -77,7 +77,7 @@ def _resolve_product(data):
     pid = data.get("productId")
     if pid:
         p = db.session.get(Product, pid)
-        if p and p.group_id == gid:
+        if p and p.group_id == gid and (p := _for_label(p, data)):
             _apply_allergens(p, data.get("allergens"), barcode)
             taken = barcode and db.session.query(Product.id).filter_by(
                 group_id=gid, barcode=barcode).first()
@@ -87,8 +87,8 @@ def _resolve_product(data):
     # from what the online lookup returned this time).
     if barcode:
         p = db.session.query(Product).filter_by(group_id=gid, barcode=barcode).first()
-        if p:
-            _apply_allergens(p, data.get("allergens"))
+        if p and (p := _for_label(p, data)):
+            _apply_allergens(p, data.get("allergens"), barcode)
             return p
     name = (data.get("productName") or data.get("name") or "").strip()
     if not name:
@@ -100,7 +100,7 @@ def _resolve_product(data):
         from ..services.families import generic_family
         family = generic_family(name)
     brand = (data.get("brand") or "").strip()
-    p = db.session.query(Product).filter_by(group_id=gid, name=name).first()
+    p = _for_label(db.session.query(Product).filter_by(group_id=gid, name=name).first(), data)
     created = p is None
     if created:
         from ..models import ITEM_TYPES, TRACKING_MODES
@@ -156,6 +156,12 @@ def _resolve_product(data):
                 return winner
         raise
     return _recall(p, barcode, data) if barcode else p
+
+
+def _for_label(p, data):
+    """`p`, read again and locked when a label comes along: all its packs' labels are one
+    column, so another save's label would be written over. None if it was deleted."""
+    return read_again(Product, p.id) if p and data.get("allergens") else p
 
 
 def _recall(p, barcode, data):

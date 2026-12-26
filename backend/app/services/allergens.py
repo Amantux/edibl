@@ -224,7 +224,8 @@ def labels(p) -> dict[str, dict]:
     data = getattr(p, "label_allergens", None)
     if _readable(data, getattr(p, "allergen_ruleset_version", "")):
         found[data.get("ownCode", getattr(p, "barcode", "") or "")] = data
-    return {code: data for code, data in found.items() if not in_shop(code)}
+    return {code: data for code, data in found.items()
+            if not in_shop(code) and not in_shop(data.get("sourceId") or "")}
 
 
 def keep_own_code(p, code) -> None:

@@ -23,7 +23,7 @@ import re
 from contextlib import contextmanager
 from datetime import datetime
 
-from flask import current_app
+from flask import current_app, g
 
 from . import ai_usage
 from ..extensions import db
@@ -77,6 +77,10 @@ SYSTEM_PROMPT = (
     "and opens the bug reporter prefilled with your summary for the user to review and "
     "submit. Only add the marker once you actually have a summary, never just because a "
     "bug was mentioned in passing."
+    " When a tool says a product may be what was asked for ('Does Moo Whole Milk count as "
+    "milk?'), put that question to the user, with the product's full name, and end your "
+    "reply there. Only when they have answered it, save it with remember_same_food. Never "
+    "answer it for them."
 )
 
 _MYMEAL_PROMPT = (
@@ -569,6 +573,42 @@ def h_describe_area(gid, area, description=None, generate=False):
             {"op": "restore_area_desc", "locationId": loc.id, "prev": prev})
 
 
+def h_remember_same_food(gid, product="", need="", counts=None):
+    """Keep the person's answer to "does this count as that?"."""
+    from . import food_answers
+    from .same_food import same_name
+    if not isinstance(counts, bool) or not str(need).strip():
+        return "Nothing was saved: say which food was asked for, and true or false."
+    found = [p for p in db.session.query(Product).filter_by(group_id=gid)
+             if same_name(p.name, str(product))]
+    if not found:
+        return f"Nothing was saved: there is no product called '{product}'."
+    if len(found) > 1:
+        return (f"Nothing was saved: there are {len(found)} products called '{product}'. "
+                "Ask the user to answer it in the meal plan, where each has its own question.")
+    # Not in the same breath as finding out: the user has to have read the question just now,
+    # or have said it themselves.
+    if not food_answers.was_asked(g.get("chat_said", ""), found[0], need):
+        return (f"Nothing was saved: the user has not been asked. Ask them: 'Does "
+                f"{food_answers.label(found[0], need)} count as {need}?' and end your reply there.")
+    try:
+        done = food_answers.save(found[0], need, counts, seen=food_answers.state(found[0]))
+    except food_answers.Refused as e:
+        if e.code != "differs":
+            return f"Nothing was saved: {e.message}"
+        return (f"Nothing was saved. {e.message} You cannot answer this for the user: tell "
+                "them, and that they can say yes to it in the meal plan.")
+    return (f"{found[0].name} {'counts' if counts else 'does not count'} as {need} from now on.",
+            {"op": "restore_same_food", "productId": found[0].id, "need": need,
+             "before": done["before"]})
+
+
+def _last_said(messages) -> str:
+    """What the user wrote last, and the reply they were answering."""
+    return "\n".join(str(m.get("content") or "") for m in messages[-2:]) \
+        if messages and messages[-1].get("role") == "user" else ""
+
+
 # name -> (handler, JSON-schema parameters, description)
 TOOLS = {
     "do_i_have": (h_do_i_have,
@@ -704,6 +744,15 @@ TOOLS = {
                     "required": ["product"]},
                    ("Mark a product as a core 'always in stock' staple (or unmark it), so "
                    "it's auto-added to the shopping list when it runs low. Reversible.")),
+    "remember_same_food": (
+        h_remember_same_food,
+        {"type": "object", "properties": {
+            "product": {"type": "string", "description": "the product's full name"},
+            "need": {"type": "string", "description": "the food that was asked for"},
+            "counts": {"type": "boolean", "description": "the user's own answer"}},
+         "required": ["product", "need", "counts"]},
+        "Remember the user's answer to 'Does <product> count as <need>?'. Only after they "
+        "have answered: never decide it yourself, because of allergies. Reversible."),
     "describe_area": (h_describe_area,
                       {"type": "object", "properties": {
                           "area": {"type": "string", "description": "storage area name, "
@@ -723,7 +772,7 @@ TOOLS = {
 _MUTATING = {"add_stock", "update_stock", "delete_stock", "record_consumption",
              "open_stock", "adjust_stock", "move_stock", "split_stock",
              "freeze_stock", "thaw_stock", "add_to_shopping_list", "group_products",
-             "set_staple", "describe_area"}
+             "set_staple", "describe_area", "remember_same_food"}
 _READONLY_LABELS = {
     "do_i_have": "Checked stock", "whats_in_stock": "Listed stock",
     "expiring_soon": "Checked what's expiring", "grouped_stock": "Grouped stock",
@@ -1077,6 +1126,18 @@ def apply_undo(gid, undo):
             from .core_items import safe_sync
             safe_sync(gid, product_id=p.id)
         return "Undone — reverted the staple change."
+    if op == "restore_same_food":  # undo remember_same_food
+        from . import food_answers
+        p = _owned(Product, undo.get("productId"), gid)
+        before = undo.get("before")
+        if p is None:
+            return "Nothing to undo — that product no longer exists."
+        try:
+            food_answers.restore(p, str(undo.get("need") or ""),
+                                 before if isinstance(before, dict) else None)
+        except food_answers.Refused:
+            food_answers.forget(p, str(undo.get("need") or ""))
+        return "Undone — Edibl goes by what it knew before."
     if op == "restore_area_desc":  # undo describe_area
         from ..models import Location
         loc = _owned(Location, undo.get("locationId"), gid)
@@ -1645,6 +1706,7 @@ def run_chat(gid, messages):
         return {"reply": SETUP_MESSAGE, "actions": [], "provider": "none",
                 "model": None, "enabled": False}
     actions = []
+    g.chat_said = _last_said(messages)
     try:
         _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
         if provider == "homeassistant":
@@ -1680,6 +1742,7 @@ def run_chat_stream(gid, messages):
                "provider": "none", "model": None, "enabled": False}
         return
     actions = []
+    g.chat_said = _last_said(messages)
     usage = None
     try:
         _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use

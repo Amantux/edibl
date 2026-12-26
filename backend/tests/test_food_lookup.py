@@ -154,7 +154,7 @@ def use(app):
 
 
 def ask(client, **body):
-    r = client.post(URL, json={"name": "Tahini", "brand": "Sunita", **body})
+    r = client.post(URL, json={"name": "Tahini", "brand": "Sunita", "web": True, **body})
     assert r.status_code == 200, r.get_json()
     return r.get_json()
 
@@ -180,7 +180,7 @@ def test_each_search_ends_in_the_same_proposal(auth_client, wire, use, provider,
     assert out["status"]["web"] == {"status": "ok", "reason": None, "message": None}
     m, = from_web(out)
     assert (m["amount"], m["unit"], m["grams"], m["gramsPerMl"]) == (1, "tbsp", 15, 1.014)
-    assert m["verified"] is True and m["quote"] == "Serving size 1 tbsp (15 g)"
+    assert m["caution"] is None and m["quote"] == "Serving size 1 tbsp (15 g)"
     assert {"id": m["sources"][0], "kind": "web", "title": "Sunita Tahini",
             "url": PAGE} in out["sources"]
     assert [(w["per"], w["kind"], w["grams"]) for w in out["weights"]] == [("pack", "net", 280)]
@@ -212,14 +212,20 @@ def test_the_model_that_reads_pages_has_no_tools(auth_client, wire, use):
         assert "tools" not in reader
 
 
-def test_without_page_text_numbers_are_labelled_unverified(auth_client, wire, use):
+def test_the_models_own_words_about_a_page_are_not_the_pages(auth_client, wire, use):
     wire.snippets = False
     use("openai")
     out = ask(auth_client)
-    m, = from_web(out)
-    assert m["grams"] == 15 and m["verified"] is False
-    w, = out["weights"]
-    assert w["grams"] == 280 and w["verified"] is False
+    assert out["status"]["web"]["reason"] == "no_results"
+    assert from_web(out) == [] and out["weights"] == []
+
+
+def test_the_web_is_searched_only_when_asked(auth_client, wire, use):
+    use("anthropic")
+    for body in ({}, {"web": False}, {"web": None}, {"web": 1}, {"web": "true"}):
+        out = auth_client.post(URL, json={"name": "Tahini", **body}).get_json()
+        assert out["status"]["web"]["reason"] == "not_asked"
+    assert wire.requests == [] and out["usage"] == {"aiCalls": 0, "searches": 0}
 
 
 # --- no search available ----------------------------------------------------------
@@ -376,18 +382,12 @@ def test_only_plain_web_links_become_sources(auth_client, wire, use, url):
     assert ask(auth_client)["status"]["web"]["reason"] == "no_results"
 
 
-@pytest.mark.parametrize("provider", ["anthropic", "openai"])
-def test_a_link_the_search_did_not_return_is_not_a_source(auth_client, wire, use, provider):
+def test_a_link_the_search_did_not_return_is_not_a_source(auth_client, wire, use):
     """A citation naming a page that was never in the results proves nothing."""
-    use(provider)
-    if provider == "anthropic":
-        answer = anthropic_search([(PAGE, "Tahini", TEXT)])
-        answer["content"][-1]["citations"][0]["url"] = EVIL
-        wire.answers["/v1/messages"] = answer
-    else:
-        answer = openai_search([(PAGE, "Sunita Tahini", TEXT)], snippets=False)
-        answer["output"][1]["content"][0]["annotations"][0]["url"] = EVIL
-        wire.answers["/responses"] = answer
+    use("anthropic")
+    answer = anthropic_search([(PAGE, "Tahini", TEXT)])
+    answer["content"][-1]["citations"][0]["url"] = EVIL
+    wire.answers["/v1/messages"] = answer
     out = ask(auth_client)
     assert out["status"]["web"]["reason"] == "no_results" and "evil" not in json.dumps(out)
 
@@ -432,52 +432,52 @@ def test_a_long_page_is_not_misread_where_it_was_cut_for_the_model(auth_client, 
         assert from_web(ask(auth_client)) == []
 
 
-def test_a_page_about_a_variety_of_it_is_shown_but_not_verified(auth_client, wire, use):
+def test_a_page_about_a_variety_of_it_says_so(auth_client, wire, use):
     use("ollama", search_key="sk")
     wire.pages = [(PAGE, "Sunita Smooth Tahini", TEXT)]
     out = ask(auth_client)
-    assert [m["verified"] for m in from_web(out)] == [False]
-    assert [w["verified"] for w in out["weights"]] == [False]
+    assert [r["caution"] for r in from_web(out) + out["weights"]] == ["may be another variety"] * 2
     wire.pages = [(PAGE, "Smooth Tahini", TEXT)]
     assert from_web(ask(auth_client)) == []
 
 
 # --- what it is, and what else it is called ---------------------------------------------
 
-@pytest.mark.parametrize("product,text", [
-    ({"generic_name_en": "Sesame paste"}, "Sesame paste"),
-    ({"generic_name": "Sesame paste", "lang": "en"}, "Sesame paste"),
-    ({"generic_name": "P\u00e2te de s\u00e9same", "lang": "fr"}, None),
-    ({"generic_name_en": "Gluten free sesame paste",
-      "categories_tags": ["en:spreads", "en:sesame-pastes", "en:baby-foods", "fr:x"]},
-     "Sesame pastes"),
-    ({"categories_tags": ["en:gluten-free-foods", "fr:pates"]}, None),
-    ({"generic_name_en": "Treats cancer", "categories_tags": 5}, None), ({}, None),
+@pytest.mark.parametrize("tags,text", [
+    (["en:spreads", "en:honeys"], "Honeys"),
+    (["en:breads", "en:white-breads", "en:gluten-free-breads"], "Breads"),
+    (["en:nuts", "en:peanut-butters", "fr:x"], "Peanut butters"),
+    (["en:gluten-free-foods", "en:baby-foods", "en:dietary-supplements", "en:organic-honeys",
+      "en:dairy-substitutes", "en:sweeteners", "en:natural-foods", "honeys", "fr:honeys"], None),
+    (["en:<b>honeys", "en:Honeys", 5, None, {"en:honeys": 1}], None), (5, None), (None, None),
 ])
-def test_a_description_is_only_the_packets_plain_name(app, auth_client, wire, use, product, text):
-    """From Open Food Facts alone, and never with a claim in it."""
+def test_a_description_is_only_a_plain_kind_of_food(app, auth_client, wire, use, tags, text):
+    """From Open Food Facts alone, and never its free text."""
     use("anthropic")
     app.config["BARCODE_LOOKUP"] = True
-    wire.off = {"status": 1, "product": {"product_name": "Tahini", **product}}
+    wire.off = {"status": 1, "product": {"product_name": "Tahini", "categories_tags": tags,
+                                         "generic_name": "FREE", "generic_name_en": "FREE"}}
     wire.reply = {**READ, "description": "WEB", "otherNames": ["WEB"]}
     out = ask(auth_client, barcode="5000000000001")
     assert (out["description"] and out["description"]["text"]) == text
-    assert "WEB" not in json.dumps(out)
+    assert "WEB" not in json.dumps(out) and "FREE" not in json.dumps(out)
     if text:
         source, = [s for s in out["sources"] if s["id"] in out["description"]["sources"]]
         assert source["kind"] == "packet"
 
 
-def test_other_names_come_from_the_packet_and_foodcore(app, auth_client, wire, use):
+def test_no_kind_of_food_is_about_diet_health_or_age():
+    for word in ("free", "baby", "infant", "diet", "substitute", "plant", "organic", "natural",
+                 "supplement", "light", "low", "vegan", "raw", "energy", "sweetener", "herbal"):
+        assert not [k for k in food_lookup.KINDS if word in k]
+
+
+def test_other_names_come_only_from_foodcore(auth_client, wire, use):
     use("")
-    app.config["BARCODE_LOOKUP"] = True
-    wire.off = {"status": 1, "product": {"product_name": "Dairy spread",
-                                         "generic_name_en": "Churned cream"}}
-    out = ask(auth_client, name="Butter", barcode="5000000000001")
+    out = ask(auth_client, name="eggs", brand="")
     kinds = {s["id"]: s["kind"] for s in out["sources"]}
-    got = {n["name"]: kinds[n["sources"][0]] for n in out["otherNames"]}
-    assert got["Churned cream"] == "packet" and "Butter" not in got
-    assert set(got.values()) <= {"packet", "foodcore"}
+    assert [n["name"] for n in out["otherNames"]] == [out["foods"][0]["name"]]
+    assert kinds[out["otherNames"][0]["sources"][0]] == "foodcore"
 
 
 # --- disagreement -----------------------------------------------------------------
@@ -491,11 +491,12 @@ def test_sources_that_disagree_are_both_shown_and_flagged(auth_client, wire, use
         {"amount": 1, "unit": "cup", "grams": 160, "excerpt": 2,
          "quote": "1 cup mystery spread = 160 g"}]}
     out = ask(auth_client, name="Mystery spread", brand="")
-    assert [(m["grams"], m["conflict"]) for m in out["measures"]] == [(15, True), (160, True)]
+    assert [(m["grams"], m["caution"]) for m in out["measures"]] == [
+        (15, "sources disagree"), (160, "sources disagree")]
     wire.pages[1] = ("https://b.example/", "Mystery spread", "1 cup mystery spread = 245 g")
     wire.reply["measures"][1].update(grams=245, quote="1 cup mystery spread = 245 g")
     out = ask(auth_client, name="Mystery spread", brand="")
-    assert [m["conflict"] for m in out["measures"]] == [False, False]
+    assert [m["caution"] for m in out["measures"]] == [None, None]
 
 
 def test_pack_weights_that_disagree_are_flagged_too(app, auth_client, wire, use):
@@ -503,7 +504,8 @@ def test_pack_weights_that_disagree_are_flagged_too(app, auth_client, wire, use)
     app.config["BARCODE_LOOKUP"] = True
     wire.off = {"status": 1, "product": {"product_name": "Tahini", "quantity": "500 g"}}
     out = ask(auth_client, barcode="5000000000001")
-    assert [(w["grams"], w["conflict"]) for w in out["weights"]] == [(500, True), (280, True)]
+    assert [(w["grams"], w["caution"]) for w in out["weights"]] == [
+        (500, "sources disagree"), (280, "sources disagree")]
 
 
 def test_every_conflicting_row_is_shown(auth_client, wire, use):
@@ -516,18 +518,48 @@ def test_every_conflicting_row_is_shown(auth_client, wire, use):
                   + [{"amount": 1, "unit": "cup", "grams": 90, "excerpt": 2,
                       "quote": "1 cup tahini = 90 g"}]}
     out = ask(auth_client)
-    assert len(out["measures"]) == 10 and all(m["conflict"] for m in out["measures"])
+    assert len(out["measures"]) == 10 and all(
+        m["caution"] == "sources disagree" for m in out["measures"])
 
 
-def test_a_row_is_only_verified_with_the_words_that_were_checked(auth_client, wire, use):
+def test_a_photo_row_says_so_until_a_page_says_the_same(auth_client, wire, use):
     use("anthropic")
     wire.photo = {"servingSize": "1 tablespoon (15 g)"}
     raw = _b64(_jpeg((0xDB, b"t")))
     m, = ask(auth_client, image=raw, web=False)["measures"]
-    assert (m["quote"], m["verified"]) == ("1 tablespoon (15 g)", False)
+    assert (m["quote"], m["caution"]) == ("1 tablespoon (15 g)", "read from a photo")
     m, = ask(auth_client, image=raw)["measures"]
-    assert (m["quote"], m["verified"], len(m["sources"])) == (
-        "Serving size 1 tbsp (15 g)", True, 2)
+    assert (m["quote"], m["caution"], len(m["sources"])) == (
+        "Serving size 1 tbsp (15 g)", None, 2)
+
+
+def test_a_row_foodcore_also_has_shows_the_pages_sentence_and_its_link(auth_client, wire, use):
+    use("ollama", search_key="sk")
+    wire.pages = [(PAGE, "Honey", "1 cup honey = 339 g")]
+    wire.reply = {"measures": [{"amount": 1, "unit": "cup", "grams": 339, "excerpt": 1,
+                                "quote": "1 cup honey = 339 g"}]}
+    out = ask(auth_client, name="Honey", brand="")
+    m, = from_web(out)
+    kinds = {s["id"]: s["kind"] for s in out["sources"]}
+    assert m["quote"] == "1 cup honey = 339 g"
+    assert [kinds[i] for i in m["sources"]] == ["web", "foodcore"]
+    wire.photo = {"servingSize": "1 cup (339 g)"}
+    m = ask(auth_client, name="Honey", brand="", web=False, image=_b64(_jpeg()))["measures"][0]
+    assert (m["quote"], m["caution"]) == ("1 cup (339 g)", "read from a photo")
+
+
+@pytest.mark.parametrize("grams,caution", [
+    (430, "far from the usual weight"), (240, "far from the usual weight"),
+    (400, "sources disagree"), (345, None)])
+def test_a_weight_far_from_foodcores_says_so(auth_client, wire, use, grams, caution):
+    """FoodCore: a cup of honey is 339 g."""
+    use("ollama", search_key="sk")
+    quote = f"1 cup honey = {grams} g"
+    wire.pages = [(PAGE, "Honey", quote)]
+    wire.reply = {"measures": [{"amount": 1, "unit": "cup", "grams": grams, "excerpt": 1,
+                                "quote": quote}]}
+    m, = from_web(ask(auth_client, name="Honey", brand=""))
+    assert (m["quote"], m["caution"]) == (quote, caution)
 
 
 # --- privacy ----------------------------------------------------------------------
@@ -550,7 +582,7 @@ def test_only_the_four_public_fields_leave(app, auth_client, wire, use, gid):
     app.config["BARCODE_LOOKUP"] = True
     for provider, key in (("anthropic", ""), ("openai", ""), ("ollama", "sk")):
         use(provider, search_key=key)
-        r = auth_client.post(URL, json={"productId": pid, "notes": "CANARY-body"})
+        r = auth_client.post(URL, json={"productId": pid, "notes": "CANARY-body", "web": True})
         assert r.status_code == 200
     assert len(wire.requests) == 9          # barcode, search and read, three times
     everything = json.dumps(wire.requests)
@@ -590,10 +622,9 @@ def test_a_label_photo_is_read_without_its_metadata(auth_client, wire, use):
                 (0xC4, b"huffman"), (0xC2, b"frame")) + b"GPS-CANARY"
     out = ask(auth_client, name="Mystery spread", image="data:image/jpeg;base64," + _b64(raw))
     assert out["status"]["photo"]["status"] == "ok"
-    # Only the model has seen the photo, so nothing vouches for these.
-    assert [(m["grams"], m["verified"]) for m in out["measures"]] == [(15, False)]
-    assert [(w["kind"], w["grams"], w["verified"]) for w in out["weights"]] == [
-        ("net", 300, False), ("drained", 180, False)]
+    assert [m["grams"] for m in out["measures"]] == [15]
+    assert [(w["kind"], w["grams"]) for w in out["weights"]] == [("net", 300), ("drained", 180)]
+    assert {r["caution"] for r in out["measures"] + out["weights"]} == {"read from a photo"}
     assert "gluten" not in json.dumps(out)
     sent = json.loads(wire.sent_to("gateway")[0][2])["messages"][1]["content"][1]
     image = base64.b64decode(sent["image_url"]["url"].split(",", 1)[1])
@@ -658,7 +689,7 @@ def test_nothing_is_saved_except_usage(app, auth_client, wire, use):
             return {t.name: sorted(map(repr, db.session.execute(t.select()).all()))
                     for t in db.metadata.sorted_tables if t.name != "ai_usage_daily"}
     before = everything()
-    assert auth_client.post(URL, json={"productId": pid}).get_json()["measures"]
+    assert auth_client.post(URL, json={"productId": pid, "web": True}).get_json()["measures"]
     assert everything() == before
 
 
@@ -742,26 +773,8 @@ def test_a_refused_search_key_is_named(auth_client, wire, use):
     assert ask(auth_client)["status"]["web"]["reason"] == "provider_error"
 
 
-@pytest.mark.parametrize("cited,returned,same", [
-    ("https://a.example/p?utm_source=openai", "https://a.example/p", True),
-    ("https://a.example/p?id=1&utm_source=openai", "https://a.example/p?id=1", True),
-    ("https://a.example/p?utm_source=openai&id=1", "https://a.example/p?id=1", True),
-    ("https://a.example/p?id=2&utm_source=openai", "https://a.example/p?id=1", False),
-    ("https://a.example/p?utm_medium=x", "https://a.example/p", False),
-    ("https://b.example/p?utm_source=openai", "https://a.example/p", False),
-])
-def test_openais_own_tag_on_a_link_is_not_another_page(auth_client, wire, use, cited, returned,
-                                                        same):
-    use("openai")
-    answer = openai_search([(returned, "Sunita Tahini", TEXT)], snippets=False)
-    answer["output"][1]["content"][0]["annotations"][0]["url"] = cited
-    wire.answers["/responses"] = answer
-    out = ask(auth_client)
-    assert [s["url"] for s in out["sources"] if s["kind"] == "web"] == [returned] * same
-
-
 def test_thousands_of_citations_are_cut_off():
-    rows = [(PAGE, "Tahini", f"row {i} " + "x" * 500, True) for i in range(20_000)]
+    rows = [(PAGE, "Tahini", f"row {i} " + "x" * 500) for i in range(20_000)]
     start = time.monotonic()
     page, = food_web_search._collect(iter(rows))
     assert f"row {food_web_search.MAX_ROWS - 1} " in page.text
@@ -891,13 +904,50 @@ def test_a_barcode_answer_is_bounded(app, auth_client, wire, use, monkeypatch, s
     assert ask(auth_client, barcode="5000000000001")["weights"]
     clock = [0]
     if slow:
-        monkeypatch.setattr(barcode.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(food_lookup.time, "monotonic", lambda: clock[0])
     wire.answers["openfoodfacts"] = lambda: (
         httpx.Response(200, stream=_Slow(clock, json.dumps(good).encode())) if slow
         else _huge(good))
     out = ask(auth_client, barcode="5000000000001")
     assert out["weights"] == [] and out["status"]["packet"]["reason"] == "not_found"
-    assert clock[0] <= barcode._OFF_SECONDS + 1
+    assert clock[0] <= food_lookup._OFF_SECONDS + 1
+
+
+class _Late(httpx.SyncByteStream):
+    """An answer whose bytes take ``seconds`` in all, the first of them after ``first``."""
+
+    def __init__(self, clock, body, first, seconds):
+        self.clock, self.body, self.first, self.rest = clock, body, first, seconds - first
+
+    def __iter__(self):
+        self.clock[0] += self.first
+        yield self.body[:10]
+        self.clock[0] += self.rest
+        yield self.body[10:]
+
+
+@pytest.mark.parametrize("pad,first,seconds", [
+    (3_000_000, 0, 0), (0, 11, 11), (0, 0.1, 12)], ids=["3 MB", "slow first byte", "12 seconds"])
+def test_an_ordinary_scan_has_none_of_these_limits(app, auth_client, wire, use, monkeypatch, pad,
+                                                   first, seconds):
+    """The limits are the lookup's. Scanning works as it did before there was one."""
+    use("")
+    app.config["BARCODE_LOOKUP"] = True
+    clock = [0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    body = json.dumps({"status": 1, "product": {
+        "product_name": "Tahini", "brands": "Sunita", "quantity": "300 g",
+        "categories_tags": ["en:tahini"], "pad": "x" * pad}}).encode()
+    wire.answers["openfoodfacts"] = lambda: httpx.Response(
+        200, stream=_Late(clock, body, first, seconds))
+    code = "5000000000001"
+    hit = auth_client.get(f"/api/v1/products/barcode/{code}").get_json()
+    assert "Tahini" in json.dumps(hit)
+    with app.app_context():
+        found = barcode._from_off(code)
+    assert set(found) == {"name", "brand", "category", "barcode", "source", "nutrition",
+                          "allergens"}
+    assert ask(auth_client, barcode=code)["status"]["packet"]["reason"] == "not_found"
 
 
 def test_a_request_nested_too_deeply_is_refused(auth_client, wire):
@@ -1073,7 +1123,7 @@ def score(app, client, wire, use):
         truth = [_fact(t) for t in case["truth"]]
         for g, r in zip(got, rows):
             (right if any(_same(g, t) for t in truth) else wrong).append(
-                (case["name"], g, "verified" if r["verified"] else "unverified"))
+                (case["name"], g, r["caution"], r["quote"]))
         missing += [(case["name"], t) for t in truth if not any(_same(g, t) for g in got)]
     return right, wrong, missing
 

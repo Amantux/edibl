@@ -86,7 +86,7 @@ async function submit() {
         <div class="chips" role="group" aria-label="Weight unit">
           <button v-for="w in choices.weights" :key="w.unit" type="button" class="pick" :aria-pressed="w.unit === weightUnit" @click="weightUnit = w.unit">{{ w.label }}</button>
         </div>
-        <p :id="`${id}-d`" class="wf-help wf-after">Drained is without the liquid. If you give both, recipes use the drained weight.</p>
+        <p :id="`${id}-d`" class="wf-help wf-after">Drained is without the liquid. Recipes in grams use it. A whole one, like “1 tin”, counts as its net weight.</p>
         <p v-if="packLine(packed)" class="wf-words" role="status"><strong>{{ packLine(packed) }}.</strong></p>
       </template>
     </template>

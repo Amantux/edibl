@@ -5,7 +5,7 @@
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import { api } from '../api'
 import { explain } from '../composables/useFoodQueue'
-import { asWeight, itemChanges, rowProblem, rowsFrom, slip, summary, volumeName, warning } from '../utils/measure'
+import { asWeight, foodChanges, itemChanges, rowProblem, rowsFrom, slip, summary, volumeName, warning } from '../utils/measure'
 import ItemWeights from './ItemWeights.vue'
 
 const props = defineProps({
@@ -92,14 +92,15 @@ async function submit(anyway = false) {
   if (problem.value) return
   busy.value = true
   try {
-    await props.save({
+    const body = {
       name: name.value, description: description.value, anyway,
       items: itemChanges(props.food?.items, items.value),
       measures: weight.value.trim() ? [{
         kind: 'volume', amount: amount.value, unit: unit.value, weight: String(asWeight(weight.value)),
         weightUnit: weightUnit.value, similarTo: similarTo.value || undefined,
         source: estimate.value ? 'similar' : 'person' }] : [],
-    })
+    }
+    await props.save(props.food ? foodChanges(props.food, body) : body)
   } catch (e) {
     if (e.data?.existing) offer.value = { food: e.data.existing, text: e.message, doubt: e.data.mayNotFit }
     else if (e.data?.similar) offer.value = { food: e.data.similar, text: e.message, anyway: true }

@@ -14,16 +14,18 @@ import re
 from fractions import Fraction
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 
 from ..extensions import db
 from ..models import FoodItemWeight, utcnow
 from . import food_reference, own_foods
 from .own_foods import Invalid
-from .quantity import (COUNT, LEVEL, MASS, PRESENCE_DIM, VOLUME, convert,
+from .quantity import (COUNT, LEVEL, MASS, PACKAGE, PRESENCE_DIM, VOLUME, convert,
                        dimension_of, unit_factor)
 
 ITEM_MAX = 40
 PER_FOOD = 20
+TOO_MANY = f"A food can have at most {PER_FOOD} items with a weight."
 WHOLE = "whole one"
 # (item, the FoodCore unit whose weight can be offered for it)
 COMMON = ((WHOLE, "piece"), ("egg", "piece"), ("clove", "clove"), ("slice", "slice"),
@@ -76,10 +78,11 @@ def _weight_unit(value) -> str:
     return value
 
 
-def clean(items) -> list[dict]:
+def clean(items, imported=False) -> list[dict]:
     """The changes a request asks for: [{item, item_key, weight, ...}]. A blank weight
     takes that item's weight away. Items that are not named stay as they are, so saving
-    one never loses another. Raises Invalid."""
+    one never loses another. An import that does not say where a weight is from is an
+    estimate: nobody here vouched for it. Raises Invalid."""
     if not isinstance(items, list) or len(items) > 2 * PER_FOOD:
         raise Invalid("Give the weights as a list.")
     out = {}
@@ -92,12 +95,16 @@ def clean(items) -> list[dict]:
             change.update(weight=own_foods._weight(data["weight"]),
                           weight_unit=_weight_unit(data.get("weightUnit")),
                           source=data.get("source"))
+            if imported and change["source"] != "person":
+                change["source"] = "listed"
         # One request may drop "clove" and add "cloves": that is one item, kept.
         if key in out and out[key]["weight"] is not None:
             if change["weight"] is not None:
                 raise Invalid(f"“{name}” is there twice.")
             continue
         out[key] = change
+    if sum(c["weight"] is not None for c in out.values()) > PER_FOOD:
+        raise Invalid(TOO_MANY)
     return list(out.values())
 
 
@@ -118,8 +125,12 @@ def _source(change, row) -> str:
 
 
 def apply(gid, food_key, changes: list[dict]) -> None:
-    """Write the changes and flush, without committing. Raises Invalid."""
+    """Write the changes and flush, without committing. Raises Invalid, with nothing
+    written."""
     rows = {r.item_key: r for r in of(gid, food_key)}
+    gone = {c["item_key"] for c in changes if c["weight"] is None}
+    if len((rows.keys() - gone) | {c["item_key"] for c in changes} - gone) > PER_FOOD:
+        raise Invalid(TOO_MANY)
     for change in changes:
         row = rows.get(change["item_key"])
         if change["weight"] is None:
@@ -133,22 +144,26 @@ def apply(gid, food_key, changes: list[dict]) -> None:
             db.session.add(row)
         row.item, row.source = change["item"], source
         row.weight, row.weight_unit = change["weight"], change["weight_unit"]
-    if len(rows) > PER_FOOD:
-        raise Invalid(f"A food can have at most {PER_FOOD} items with a weight.")
     db.session.flush()
 
 
 def save(gid, food_key, changes) -> None:
-    """`apply`, committed, or nothing at all."""
+    """`apply`, committed, or nothing at all. Raises Invalid, or Gone when the food was
+    deleted meanwhile."""
     try:
         apply(gid, food_key, changes)
         food = own_foods.get(gid, food_key)
         if food is not None:
             food.updated_at = utcnow()     # edited: undoing its add must not delete it
+        elif own_foods.is_own(food_key):
+            raise own_foods.Gone
         db.session.commit()
-    except Invalid:
+    except (Invalid, own_foods.Gone):
         db.session.rollback()
         raise
+    except StaleDataError:
+        db.session.rollback()
+        raise own_foods.Gone from None
     except IntegrityError:
         db.session.rollback()
         raise Invalid("This food was just changed on another device. Try again.") from None
@@ -156,9 +171,9 @@ def save(gid, food_key, changes) -> None:
 
 def are_as(gid, food_key, changes) -> bool:
     """Whether the stored weights are exactly these (see own_foods.is_described_by)."""
-    return ({(c["item_key"], c["weight"], c["weight_unit"]) for c in changes
+    return ({(c["item_key"], c["weight"], c["weight_unit"], _source(c, None)) for c in changes
              if c["weight"] is not None}
-            == {(r.item_key, r.weight, r.weight_unit) for r in of(gid, food_key)})
+            == {(r.item_key, r.weight, r.weight_unit, r.source) for r in of(gid, food_key)})
 
 
 def delete_all(gid, food_key) -> None:
@@ -211,29 +226,42 @@ def pack_out(p) -> dict | None:
 
 # ---- converting ----
 
-def weights_for(product, food=True) -> dict[str, tuple[str, Fraction, bool]]:
+def food_is_current(product) -> bool:
+    """Like the cup measure: a food the dataset may have re-pointed is not relied on."""
+    return bool(product.food_key) and food_reference.key_is_current(
+        product.food_key, product.food_key_dataset_version or "")
+
+
+def weights_for(product, food=True, whole=False) -> dict[str, tuple[str, Fraction, bool]]:
     """item key -> (its name, grams for one, is that an estimate?). The product's own
-    pack comes before the food's idea of a tin. Drained before net: a recipe asks for
-    the chickpeas, not the water they are in."""
+    pack comes before the food's idea of a tin.
+
+    What a pack weighs depends on the question. A recipe asks a tin for the chickpeas,
+    not the water they are in: drained before net. But stock kept in grams was bought
+    whole, so when it is counted in tins (`whole`) one is its net weight. With only the
+    drained weight known, that is an estimate of it."""
     found = {}
     if food:
         for r in product.item_weights:
             found[r.item_key] = (r.item, Fraction(r.weight) * unit_factor(r.weight_unit),
                                  r.source != "person")
     if product.pack_unit:
-        weight = product.pack_net if product.pack_drained is None else product.pack_drained
+        first, second = ((product.pack_net, product.pack_drained) if whole
+                         else (product.pack_drained, product.pack_net))
         found[split(product.pack_unit)[0]] = (
-            product.pack_unit, Fraction(weight) * unit_factor(product.pack_weight_unit), False)
+            product.pack_unit, Fraction(second if first is None else first)
+            * unit_factor(product.pack_weight_unit), whole and first is None)
     return found
 
 
 def factor(product, from_unit, to_unit, convert_=convert, food=True):
-    """(how many `to_unit` one `from_unit` is, was an estimate used?) by weight, when one
-    of the two is a counted item. None when a weight is missing. `convert_` is the
-    food-aware conversion, for a recipe in cups; `food`: may its item weights be used?"""
-    weights = weights_for(product, food)
+    """(how many `to_unit`, the lot's, one `from_unit`, asked for, is, was an estimate
+    used?) by weight, when one of the two is a counted item. None when a weight is
+    missing. `convert_` is the food-aware conversion, for a recipe in cups; `food`: may
+    its item weights be used?"""
     grams, guessed = [], False
-    for unit in (from_unit, to_unit):
+    for unit, whole in ((from_unit, True), (to_unit, False)):
+        weights = weights_for(product, food, whole)
         item, many = split(unit)
         if item in weights:       # never a measure like a cup: `_item` refuses those
             grams.append(weights[item][1] * many)
@@ -252,8 +280,45 @@ def factor(product, from_unit, to_unit, convert_=convert, food=True):
     return float(grams[0] / grams[1]), guessed
 
 
+def same_item(from_unit, to_unit) -> float | None:
+    """How many `to_unit` one `from_unit` is when both count the same thing: "cloves" are
+    "clove", one for one. No weight is needed for that."""
+    (a, many_a), (b, many_b) = split(from_unit), split(to_unit)
+    if a != b or dimension_of(a) in (MASS, VOLUME, LEVEL, PRESENCE_DIM):
+        return None
+    return float(many_a / many_b)
+
+
+def not_known(product, asked, lots) -> str | None:
+    """Why some of these lots could not be used for an amount in `asked`, and what to do
+    about it, or None. Written for a person."""
+    from .inventory.selection import factor
+    kept = next((s.unit or "count" for s in lots if not s.finished and (s.quantity or 0) > 0
+                 and factor(product, asked.strip().lower(),
+                            (s.unit or "count").strip().lower()) is None), None)
+    if kept is None:
+        return None
+    known = weights_for(product)
+    counted = [u for u in (asked, kept) if dimension_of(u) not in (MASS, VOLUME)
+               and split(u)[0] not in known]
+    if not counted and product.food_key and not food_is_current(product):
+        return (f"The list of foods has changed since {product.name} was matched. Confirm its "
+                f"food again in Stock, and its weights are used again.")
+    if not counted:
+        return (f"Edibl can't turn {asked} into {kept} for {product.name}. Choose its food in "
+                f"Stock, under “Matched food”, or give your own food a cup weight there.")
+    item = split(counted[0])[0]
+    one = f"one {product.name}" if item == COUNT else f"one {item} of {product.name}"
+    kept = "single items" if dimension_of(kept) == COUNT else kept
+    where = "“Pack weight”" if dimension_of(item) == PACKAGE else "“Matched food”"
+    return (f"Edibl doesn't know what {one} weighs, and it is kept in {kept}. Add the "
+            f"weight in Stock: open {product.name} and look under {where}.")
+
+
 def unit_weights_out(product) -> list[dict]:
-    """For other apps: what one of each counted unit of this product weighs."""
+    """For other apps: what one of each counted unit of this product weighs. Only what
+    cooking would use too, so nothing of a food that has to be confirmed again."""
     return [{"unit": "count" if key == COUNT else name, "grams": float(grams),
              "estimated": guessed}
-            for key, (name, grams, guessed) in sorted(weights_for(product).items())]
+            for key, (name, grams, guessed) in sorted(
+                weights_for(product, food_is_current(product)).items())]

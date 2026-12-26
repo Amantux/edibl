@@ -99,6 +99,18 @@ export function itemChanges(before, rows) {
   ]
 }
 
+/** What to send when a food is edited: only what is different, so an old tab cannot undo
+ *  another device's change. A cup weight taken out is `[]`. */
+export function foodChanges(food, body) {
+  const old = food.measures?.find((m) => m.kind === 'volume')
+  const now = body.measures[0]
+  const same = !old === !now && (!old || (['amount', 'unit', 'weightUnit', 'source'].every((k) => String(old[k]) === String(now[k]))
+    && Number(old.weight) === Number(now.weight) && (old.similarTo || '') === (now.similarTo || '')))
+  const { measures, name, description, ...rest } = body
+  return { ...rest, ...(name.trim() === food.name ? {} : { name }),
+    ...(description.trim() === (food.description || '') ? {} : { description }), ...(same ? {} : { measures }) }
+}
+
 /** For the message after cooking: which amounts leaned on an estimated weight. */
 export function aboutLine(rows) {
   const names = rows.filter((r) => r.consumed > 0 && r.estimated).map((r) => r.name)

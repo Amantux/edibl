@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { aboutLine, itemChanges, itemLine, packLine, rowProblem, rowsFrom, withUnit, asWeight, summary, volumeName, warning } from '../measure'
+import { aboutLine, foodChanges, itemChanges, itemLine, packLine, rowProblem, rowsFrom, withUnit, asWeight, summary, volumeName, warning } from '../measure'
 
 // The shape of GET /own-foods/measures, with the sizes the server sends.
 const cup = { label: 'cup', amount: '1', unit: 'cup', ml: 236.5882365 }
@@ -85,5 +85,23 @@ describe('weight per item', () => {
     expect(rowProblem([{ ...blank, item: 'clove' }])).toMatch(/How much does 1 clove weigh/)
     expect(rowProblem([{ ...blank, weight: '5' }])).toMatch(/Say what/)
     expect(rowProblem([{ ...blank, item: 'clove', weight: 'x' }])).toMatch(/above zero/)
+  })
+})
+
+describe('what an edit of a food sends', () => {
+  const cupWeight = { kind: 'volume', name: '1 cup', amount: '1', unit: 'cup', weight: 270, weightUnit: 'g', source: 'similar', similarTo: 'usda:1' }
+  const food = { name: 'Paste', description: 'Hot', measures: [cupWeight] }
+  const body = { name: 'Paste', description: 'Hot', items: [], measures: [{ ...cupWeight, weight: '270' }] }
+  it('leaves out what is the same, so an old tab cannot undo a newer change', () => {
+    expect(foodChanges(food, body)).toEqual({ items: [] })
+    expect(foodChanges({ ...food, measures: [] }, { ...body, measures: [] })).toEqual({ items: [] })
+    expect(foodChanges(food, { ...body, name: 'Chilli', description: '' })).toEqual({ items: [], name: 'Chilli', description: '' })
+  })
+  it('sends a cup weight that was changed, made their own, or taken out', () => {
+    for (const m of [{ weight: '271' }, { amount: '1/2' }, { weightUnit: 'oz' }, { source: 'person' }, { similarTo: 'usda:2' }]) {
+      const measures = [{ ...body.measures[0], ...m }]
+      expect(foodChanges(food, { ...body, measures })).toEqual({ items: [], measures })
+    }
+    expect(foodChanges(food, { ...body, measures: [] })).toEqual({ items: [], measures: [] })
   })
 })

@@ -22,6 +22,7 @@ from fractions import Fraction
 from functools import lru_cache
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 
 from ..extensions import db
 from ..models import OWN_FOOD_PREFIX, OwnFood, OwnFoodMeasure, Product, utcnow
@@ -58,6 +59,11 @@ PLAUSIBLE = (0.05, 2.0)
 
 class Invalid(Exception):
     """What a person typed cannot be stored. The message is written for them."""
+
+
+class Gone(Exception):
+    """The food was deleted, or changed under a delete, on another device."""
+    message = "This food was just changed or deleted on another device. Look at it again."
 
 
 class Duplicate(Exception):
@@ -167,7 +173,7 @@ def _measure(data, stored: dict, imported: bool) -> dict | None:
     if not (isinstance(ref, str) and re.fullmatch(r"[a-z]{1,16}:[\w.-]{1,100}", ref)):
         ref = ""
     if imported:
-        estimate = bool(ref) or data.get("source") == "similar"
+        estimate = bool(ref) or data.get("source") != "person"
     elif figures in stored and data.get("source") != "person":
         estimate, ref = True, stored[figures]
     else:
@@ -185,6 +191,9 @@ def clean(data, food=None, imported=False) -> dict:
               for m in (food.measures if food else []) if m.source == "similar"}
     if not isinstance(data, dict):
         raise Invalid("Give the food a name.")
+    # Not sent is not the same as none: an edit leaves alone what it does not name.
+    if food is not None:
+        data = {"name": food.name, "description": food.description, **data}
     name = _text(data.get("name"), NAME_MAX, "name")
     if not name:
         raise Invalid("Give the food a name.")
@@ -195,10 +204,9 @@ def clean(data, food=None, imported=False) -> dict:
     return {"name": name,
             "description": _text(data.get("description"), DESCRIPTION_MAX,
                                  "description", lines=True),
-            # Not sent is not the same as none: an edit leaves alone what it does not name.
             "measures": [m for m in (_measure(m, stored, imported) for m in measures) if m]
             if food is None or "measures" in data else None,
-            "items": item_weights.clean(data.get("items") or [])}
+            "items": item_weights.clean(data.get("items") or [], imported)}
 
 
 def is_described_by(food: OwnFood, data) -> bool:
@@ -227,13 +235,20 @@ def _named(gid, key, but=None):
 
 @contextmanager
 def _one_of_a_name(gid, name, but=None):
-    """Turn losing a race for a name (the unique constraint) into Duplicate, with the
-    whole transaction rolled back. Not a savepoint: on SQLite one that opens the
+    """Turn losing a race for a name (the unique constraint) into Duplicate, and one with
+    a delete into Gone, with the whole transaction rolled back. Not a savepoint: on SQLite one that opens the
     transaction COMMITS when it is released, and the food would outlive its match."""
     try:
         yield
+    except (Invalid, StaleDataError) as e:
+        db.session.rollback()
+        if isinstance(e, Invalid):
+            raise
+        raise Gone from None
     except IntegrityError:
         db.session.rollback()
+        if but is not None and get(gid, but) is None:
+            raise Gone from None
         other = _named(gid, name_key(name), but)
         if other is None:       # the other constraint: two devices adding one measure
             raise Invalid("This food was just changed on another device. "
@@ -262,11 +277,7 @@ def _fill(food: OwnFood, values: dict) -> None:
     db.session.add(food)
     db.session.flush()
     from . import item_weights
-    try:
-        item_weights.apply(food.group_id, food.food_key, values["items"])
-    except Invalid:
-        db.session.rollback()
-        raise
+    item_weights.apply(food.group_id, food.food_key, values["items"])
 
 
 def add(gid, values: dict) -> OwnFood:
@@ -315,10 +326,15 @@ def delete(food: OwnFood) -> None:
 
 
 def _forget(food: OwnFood) -> None:
+    """Raises Gone when somebody edited or deleted it meanwhile."""
     from . import item_weights
-    item_weights.delete_all(food.group_id, food.food_key)
-    db.session.delete(food)
-    db.session.commit()
+    try:
+        item_weights.delete_all(food.group_id, food.food_key)
+        db.session.delete(food)
+        db.session.commit()
+    except (StaleDataError, IntegrityError):
+        db.session.rollback()
+        raise Gone from None
 
 
 def delete_if_untouched(gid, key) -> None:
@@ -326,7 +342,10 @@ def delete_if_untouched(gid, key) -> None:
     food = get(gid, key)
     if (food is not None and food.updated_at == food.created_at
             and _users(food).first() is None):
-        _forget(food)
+        try:
+            _forget(food)
+        except Gone:
+            pass                          # edited after all, or deleted already
 
 
 # ---- weight ----
@@ -440,8 +459,10 @@ def brief(food: OwnFood) -> dict:
             "description": food.description}
 
 
-def out(food: OwnFood) -> dict:
+def out(food: OwnFood, items=None) -> dict:
+    """`items`: its item weights, when the caller has read them for many foods at once."""
     from . import item_weights
+    if items is None:
+        items = item_weights.of(food.group_id, food.food_key)
     return {**brief(food), "measures": [measure_out(m) for m in food.measures],
-            "items": [item_weights.out(r)
-                      for r in item_weights.of(food.group_id, food.food_key)]}
+            "items": [item_weights.out(r) for r in items]}

@@ -13,7 +13,7 @@ from flask import Blueprint, request, jsonify, Response
 from sqlalchemy.orm import selectinload
 
 from ..extensions import db
-from ..models import (FoodItemWeight, Location, OwnFood, Product, ShoppingItem, StockLot, utcnow)
+from ..models import (FoodItemWeight, Group, Location, OwnFood, Product, ShoppingItem, StockLot, utcnow)
 from ..services import item_weights, own_foods
 from ..services.stock_loading import product_load_opts
 from ..auth import (login_required, owner_required, instance_admin_required,
@@ -39,16 +39,20 @@ def export():
     """Full JSON snapshot of this household's inventory."""
     gid = current_group().id
     q = lambda m: db.session.query(m).filter_by(group_id=gid)  # noqa: E731
+    weights: dict[str, list] = {}
+    for r in q(FoodItemWeight).order_by(FoodItemWeight.item).all():
+        weights.setdefault(r.food_key, []).append(r)
     return jsonify({
         "edibl": "1",
         "exportedAt": iso(utcnow()),
         "group": current_group().name,
         "locations": [location_out(loc, with_counts=False) for loc in q(Location).all()],
-        "ownFoods": [own_foods.out(f) for f in q(OwnFood)
+        "ownFoods": [own_foods.out(f, weights.get(f.food_key, [])) for f in q(OwnFood)
                      .options(selectinload(OwnFood.measures)).all()],
         # Of listed foods; an own food carries its own.
-        "itemWeights": [{"foodKey": r.food_key, **item_weights.out(r)}
-                        for r in q(FoodItemWeight).all() if not own_foods.is_own(r.food_key)],
+        "itemWeights": [{"foodKey": key, **item_weights.out(r)}
+                        for key, rows in weights.items() if not own_foods.is_own(key)
+                        for r in rows],
         "products": [product_out(p) for p in
                      q(Product).options(*product_load_opts()).all()],
         "stock": [stock_out(s) for s in q(StockLot).filter_by(finished=False)
@@ -147,10 +151,15 @@ def data_import():
     # Keys are new here (a key belongs to one household), so remember which food each
     # exported one became. The file is input like any other: checked the same way.
     own_key = {}
+    # Changes nothing. SQLite commits a savepoint that opens the transaction, and an
+    # import that fails further on has to leave nothing behind.
+    db.session.query(Group).filter_by(id=gid).update({"id": gid}, synchronize_session=False)
     entries = data.get("ownFoods")
     for entry in entries if isinstance(entries, list) else []:
         try:
-            food = own_foods.add(gid, own_foods.clean(entry, imported=True))
+            values = own_foods.clean(entry, imported=True)
+            with db.session.begin_nested():      # one bad entry takes only itself along
+                food = own_foods.add(gid, values)
             counts["ownFoods"] += 1
         except own_foods.Duplicate as e:
             food = e.food
@@ -162,12 +171,15 @@ def data_import():
     entries = data.get("itemWeights")
     for entry in entries if isinstance(entries, list) else []:
         key = entry.get("foodKey") if isinstance(entry, dict) else None
-        if not isinstance(key, str) or not 0 < len(key) <= 128 or own_foods.is_own(key):
+        key = key.strip() if isinstance(key, str) else ""
+        if not 0 < len(key) <= 128 or own_foods.is_own(key):
             continue
         try:
             there = {r.item_key for r in item_weights.of(gid, key)}
-            item_weights.apply(gid, key, [c for c in item_weights.clean([entry])
-                                          if c["weight"] and c["item_key"] not in there])
+            changes = [c for c in item_weights.clean([entry], imported=True)
+                       if c["weight"] and c["item_key"] not in there]
+            with db.session.begin_nested():
+                item_weights.apply(gid, key, changes)
         except own_foods.Invalid:
             continue
 

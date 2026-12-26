@@ -41,8 +41,8 @@ def get_own_food(food_key):
 @bp.put("/own-foods/<food_key>")
 @login_required
 def edit_own_food(food_key):
-    """Replace the name, the description and, if sent, the cup measure ([] clears it).
-    `items` holds changes only: an item that is not named keeps its weight."""
+    """Change what is sent of the name, the description and the cup measure ([] clears
+    it). `items` holds changes only: an item that is not named keeps its weight."""
     food = _get(food_key)
     try:
         own_foods.edit(food, own_foods.clean(_body(), food))
@@ -50,6 +50,8 @@ def edit_own_food(food_key):
         return jsonify({"error": str(e)}), 400
     except own_foods.Duplicate as e:
         return taken(e.food)
+    except own_foods.Gone as e:
+        return jsonify({"error": e.message}), 409
     return jsonify(own_foods.out(food))
 
 
@@ -59,7 +61,9 @@ def set_item_weights(food_key):
     """What one clove or slice of a food weighs in this household, for any food in the
     list. Body: {items: [{item, weight, weightUnit, source?}]}: changes only, and a
     blank weight removes that one."""
-    gid = current_group().id
+    gid, food_key = current_group().id, food_key.strip()
+    if len(food_key) > 128:             # the column; a lookup cuts a longer one off
+        abort(404)
     if own_foods.is_own(food_key):
         _get(food_key)
     elif food_reference.food_name(food_key) is None:
@@ -68,6 +72,8 @@ def set_item_weights(food_key):
         item_weights.save(gid, food_key, item_weights.clean(_body().get("items")))
     except own_foods.Invalid as e:
         return jsonify({"error": str(e)}), 400
+    except own_foods.Gone as e:
+        return jsonify({"error": e.message}), 409
     return jsonify({"items": [item_weights.out(r) for r in item_weights.of(gid, food_key)]})
 
 
@@ -80,5 +86,8 @@ def delete_own_food(food_key):
     products = own_foods.used_by(food)
     if request.args.get("confirm") != "1":
         return jsonify({"deleted": False, "usedBy": products})
-    own_foods.delete(food)
+    try:
+        own_foods.delete(food)
+    except own_foods.Gone as e:
+        return jsonify({"error": e.message}), 409
     return jsonify({"deleted": True, "usedBy": products})

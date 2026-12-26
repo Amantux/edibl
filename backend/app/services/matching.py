@@ -8,6 +8,7 @@ See docs/stock-redesign/adr/0003-matching-service.md.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from ..extensions import db
@@ -15,8 +16,11 @@ from ..models import Product, StockLot
 
 
 def normalize(s: str) -> str:
-    s = (s or "").strip().lower()
-    s = re.sub(r"[^a-z0-9 ]+", " ", s)
+    """Lower-case words. Letters of every alphabet stay, with their marks: without them
+    "молоко 500" and "хлеб 500" would be one name."""
+    s = unicodedata.normalize("NFC", (s or "").lower())
+    s = "".join(c if c.isalpha() or c in "0123456789" or unicodedata.category(c)[0] == "M"
+                else " " for c in s)
     s = re.sub(r"\s+", " ", s).strip()
     # crude singularization so "eggs" ~ "egg", "scallions" ~ "scallion"
     if len(s) > 3 and s.endswith("s") and not s.endswith("ss"):
@@ -68,7 +72,7 @@ def match_products(gid, query, *, item_types=None, allow_substring=True) -> list
     non-matching kinds so a recipe never matches a non-food consumable."""
     from . import food_names, item_weights
     nq = normalize(query)
-    if not nq and not food_names.words(query):
+    if not nq:
         return []
     out: list[Candidate] = []
     # Eager-load the lots (and their locations) every consumer then reads to
@@ -96,8 +100,6 @@ def match_products(gid, query, *, item_types=None, allow_substring=True) -> list
             score, reasons = SCORE_ALIAS, ["alias/concept"]
         elif named == 2:
             score, reasons = SCORE_ALIAS, ["other name"]
-        elif not nq:                    # not in Latin letters: only another name can match
-            pass
         elif p.family and normalize(p.family) == nq:
             score, reasons = SCORE_FAMILY, ["family"]
         # The reverse containment (product name inside the query) is what lets

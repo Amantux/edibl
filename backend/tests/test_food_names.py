@@ -3,7 +3,7 @@ food up finds it, and no name says what a food contains."""
 import pytest
 
 from app.extensions import db
-from app.models import FoodName, Group, Product, StockLot
+from app.models import FoodConcept, FoodName, Group, Product, StockLot
 from app.services import food_names, food_reference, matching
 
 API = "/api/v1"
@@ -372,3 +372,38 @@ def test_an_export_brings_the_names_back(app, auth_client, flour, add_stock):
     with app.app_context():
         assert {(n.name, n.food_key == FLOUR) for n in db.session.query(FoodName)} == {
             ("Zoggy", False), ("besan", True)}
+
+
+# ---- names in another alphabet: matching.normalize leaves nothing of them ----
+
+@pytest.mark.parametrize("have,asked", [
+    ("молоко", "хлеб"), ("молоко 500", "хлеб 500"), ("молоко 500", "Milk 500"), ("молоко 500", "500 хлеб"),
+    ("молоко bio", "хлеб bio"), ("牛奶", "面包"), ("का", "कि"), ("öl", "ål"), ("!!!", "хлеб")])
+def test_one_name_in_another_alphabet_is_not_every_other(auth_client, app, have, asked):
+    lot = auth_client.post(f"{API}/stock", json={"name": have, "quantity": 2}).get_json()
+    with app.app_context():
+        gid = db.session.get(Product, lot["product"]["id"]).group_id
+        assert matching.match_products(gid, asked) == []
+        assert matching.resolve_for_mutation(gid, asked).product is None
+    assert auth_client.post(f"{API}/stock/consume",
+                            json={"name": asked, "quantity": 1}).status_code == 404
+    with app.app_context():
+        assert db.session.get(StockLot, lot["id"]).quantity == 2
+
+
+def test_a_concepts_name_in_another_alphabet_is_not_every_name(auth_client, app):
+    pid = auth_client.post(f"{API}/stock", json={"name": "Milk", "quantity": 1}).get_json()["product"]["id"]
+    with app.app_context():
+        p = db.session.get(Product, pid)
+        p.concept = FoodConcept(group_id=p.group_id, canonical_name="молоко", aliases=["牛奶"])
+        db.session.commit()
+        assert matching.match_products(p.group_id, "хлеб") == []
+
+
+@pytest.mark.parametrize("have,asked", [
+    ("молоко", "Молоко"), ("молоко 500", "молоко 500"), ("कि", "कि"), ("Jalapeño", "jalapeño")])
+def test_the_same_name_in_another_alphabet_is_exact(auth_client, app, have, asked):
+    pid = auth_client.post(f"{API}/stock", json={"name": have, "quantity": 1}).get_json()["product"]["id"]
+    with app.app_context():
+        [c] = matching.match_products(db.session.get(Product, pid).group_id, asked)
+        assert c.reasons == ["exact name"]

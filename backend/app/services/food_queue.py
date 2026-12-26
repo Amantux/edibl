@@ -3,7 +3,7 @@
 The queue only ever SUGGESTS. Nothing here writes, and there is no "accept all":
 one product, one decision, a person present (ADR-0006).
 
-Cost: one SQL query for the household; one memoised primary-key read in the dataset
+Cost: one SQL query for the household and one for its own foods; one memoised primary-key read in the dataset
 per distinct food already chosen; and at most LOOKUPS_PER_PRODUCT dataset scans for
 each product on the requested page. The scans are the expensive part, and PAGE_MAX
 bounds them whatever the catalogue size.
@@ -16,7 +16,7 @@ from sqlalchemy import and_, func, or_
 from ..extensions import db
 from ..models import (ConsumptionEvent, FoodConcept, LOSS_OUTCOMES, Product, StockLot,
                       utcnow)
-from . import food_claims, food_reference
+from . import food_claims, food_reference, own_foods
 from .food_identity import state_of
 
 RECENT_DAYS = 90
@@ -73,15 +73,50 @@ def _lookups(name, brand, concept, family):
 NO_SUGGESTIONS = {"suggestions": [], "strong": False, "withheld": False, "matchedOn": ""}
 
 
-def suggestions_for(name, brand, concept, family) -> dict:
-    """Up to five foods for a product, from the first of its names that finds any.
+def asked_about(name, brand, concept, family) -> food_claims.Asked:
+    """What a product's names say it is, for judging a food by."""
+    name = _PACK_SIZE.sub(" ", name or "")
+    return food_claims.Asked(name, without_brand(name, brand), brand, family, concept)
+
+
+def may_fit(p, food_name: str) -> bool:
+    """Whether a food may be offered for this product, or its names speak against it."""
+    asked = asked_about(p.name, p.brand, p.concept.canonical_name if p.concept else "",
+                        p.family)
+    try:
+        return food_claims.unmatched(asked, food_name, food_name) is not None
+    except food_reference.ReferenceUnavailable:
+        return False
+
+
+def suggestions_for(name, brand, concept, family, own=()) -> dict:
+    """Up to five foods for a product: the household's `own` that its names contain,
+    then the dataset's, from the first of its names that finds any.
 
     None that contradicts the name (food_claims). `withheld`: there are none for that
     reason. `matchedOn`: the words they were found by, when some of the rest of the name
     is unknown, so that the screen can say so.
     """
+    asked = asked_about(name, brand, concept, family)
     name = _PACK_SIZE.sub(" ", name or "")
-    asked = food_claims.Asked(name, without_brand(name, brand), brand, family, concept)
+    listed = _from_dataset(name, brand, concept, family, asked)
+    # By name only: a description is prose ("Not vegan"), and nothing is inferred from it.
+    # Judging is slow, so only the few foods the product's names contain are judged.
+    judged = [(exact, f, food_claims.unmatched(asked, f.name, f.name)) for exact, f in
+              own_foods.named_in(own, (without_brand(name, brand), concept, family))]
+    judged = [hit for hit in judged if hit[2] is not None]
+    if not judged:
+        return listed
+    exact, unknown = judged[0][0], any(words for _, _, words in judged)
+    mine = [own_foods.brief(f) for _, f, _ in judged]
+    if exact and listed["matchedOn"]:
+        listed = NO_SUGGESTIONS         # beside the very food, a match on part of its name
+    return {"suggestions": (mine + listed["suggestions"])[:food_reference.SUGGESTIONS_MAX],
+            "strong": exact, "withheld": False,
+            "matchedOn": listed["matchedOn"] or (mine[0]["name"] if unknown else "")}
+
+
+def _from_dataset(name, brand, concept, family, asked) -> dict:
     withheld = bool(asked.claims)
     tried = []
     for text, whole in _lookups(name, brand, concept, family):
@@ -100,7 +135,8 @@ def suggestions_for(name, brand, concept, family) -> dict:
             return {"suggestions": [f for f, _ in foods],
                     "strong": (strong and whole and not unknown
                                and foods[0][0] == found[0]),
-                    "withheld": False, "matchedOn": food_claims.known_part(text, unknown) if unknown else ""}
+                    "withheld": False,
+                    "matchedOn": food_claims.known_part(text, unknown) if unknown else ""}
     return {**NO_SUGGESTIONS, "withheld": withheld}
 
 
@@ -148,9 +184,15 @@ def queue(gid, limit: int, offset: int) -> dict:
 
 def _page(gid, limit: int, offset: int) -> dict:
     waiting = []
+    own = own_foods.all_for(gid)
+    own_keys = {f.food_key for f in own}
     for row in _in_scope(gid):
-        status = food_reference.identity_status(row.food_key,
-                                                row.food_key_dataset_version)
+        if own_foods.is_own(row.food_key):
+            # Not in the dataset by nature, so never "no longer in the list".
+            status = "current" if row.food_key in own_keys else "unknown"
+        else:
+            status = food_reference.identity_status(row.food_key,
+                                                    row.food_key_dataset_version)
         if status != "current":
             waiting.append((row, status))
     waiting.sort(key=lambda rs: (rs[1] != "none", -rs[0].uses, -rs[0].lots,
@@ -167,6 +209,6 @@ def _page(gid, limit: int, offset: int) -> dict:
             "state": state_of(row.food_key, row.food_key_dataset_version,
                               row.food_match_dismissed_at),
             "current": {"foodKey": row.food_key, "name": current} if current else None,
-            **suggestions_for(row.name, row.brand, row.concept, row.family),
+            **suggestions_for(row.name, row.brand, row.concept, row.family, own),
         })
     return {"available": True, "total": len(waiting), "items": items}

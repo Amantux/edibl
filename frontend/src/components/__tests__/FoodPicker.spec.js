@@ -5,7 +5,7 @@ import { renderToString } from 'vue/server-renderer'
 import FoodPicker from '../FoodPicker.vue'
 import { foodLabel } from '../../utils/foodLabel'
 
-const render = (props) => renderToString(createSSRApp(FoodPicker, props))
+const render = (props) => renderToString(createSSRApp(FoodPicker, { add: async () => {}, ...props }))
 const FOODS = [{ foodKey: 'a', name: 'Cheese, cheddar, sharp, sliced' }, { foodKey: 'b', name: 'Honey' }]
 
 describe('FoodPicker', () => {
@@ -28,7 +28,7 @@ describe('FoodPicker', () => {
 
   it('says when it isn’t sure, and what to do instead', async () => {
     const html = await render({ suggestions: [], withheld: true, skippable: true })
-    expect(html).toContain('Edibl isn’t sure what this is, so it isn’t suggesting anything. Search, or skip for now.')
+    expect(html).toContain('isn’t suggesting anything. Search, add your own, or skip for now.')
     expect(html).not.toContain('No suggestions for this one')
     expect(await render({ suggestions: [], withheld: true })).not.toContain('skip')
   })
@@ -39,7 +39,16 @@ describe('FoodPicker', () => {
   })
 
   it('takes no taps while disabled', async () => {
-    expect((await render({ suggestions: FOODS, disabled: true })).match(/disabled/g)).toHaveLength(2)
+    expect((await render({ suggestions: FOODS, disabled: true })).match(/disabled/g)).toHaveLength(3)   // and "Add a food"
+  })
+
+  it('marks a food the household added, and offers to edit only that one', async () => {
+    const html = await render({ suggestions: [
+      { foodKey: 'own:1', name: 'Gochujang, hot, red', own: true, description: 'Chilli paste' }, ...FOODS] })
+    expect(html.match(/Added by you/g)).toHaveLength(1)
+    expect(html.match(/aria-label="Edit /g)).toHaveLength(1)
+    expect(html).toContain('Gochujang, hot, red')       // never cut up like a USDA name
+    expect(html).toContain('Chilli paste')
   })
 })
 

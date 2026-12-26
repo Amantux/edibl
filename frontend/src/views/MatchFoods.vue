@@ -14,6 +14,9 @@ async function choose(food) {
   try { await q.choose(food) } finally { saving.value = '' }
 }
 
+const form = ref(false)            // the add or edit form has taken the picker's place
+watch(current, (now, was) => { if (now?.product.id !== was?.product.id) form.value = false })
+
 const online = ref(navigator.onLine)
 const setOnline = () => { online.value = navigator.onLine }
 onMounted(() => {
@@ -41,7 +44,7 @@ const lastText = computed(() => {
   const l = last.value
   if (!l) return ''
   const name = l.item.product.name
-  if (l.kind === 'choose') return `${name} is ${l.food.name}.`
+  if (l.kind === 'choose') return `${name} is matched to ${l.food.name}.`
   if (l.kind === 'dismiss') return `${name}: nothing fits. Edibl won’t ask again.`
   if (l.kind === 'skip') return `Skipped ${name}.`
   if (l.kind === 'taken') return `${name} was already answered on another device, so that was kept.`
@@ -124,16 +127,17 @@ watch(current, async (c) => {
 
       <!-- Keyed, so a search typed for one product never carries into the next. -->
       <FoodPicker :key="current.product.id" :suggestions="current.suggestions" :strong="current.strong" :withheld="current.withheld" :matched-on="current.matchedOn" skippable
-                  :disabled="locked" :offline="!online" :saving="saving" @choose="choose" />
+                  :disabled="locked" :offline="!online" :saving="saving" :add="q.add"
+                  @choose="choose" @form="form = $event" @changed="q.foodChanged" />
 
       <p v-if="problem" class="mf-problem" role="alert">{{ problem }}</p>
       <!-- With no suggestion the food may well be there to search for, so the
            choice that stops Edibl asking must not be the obvious one. -->
-      <div class="mf-acts">
+      <div v-if="!form" class="mf-acts">
         <button class="secondary" :disabled="locked" @click="q.dismiss">{{ busy === 'dismiss' ? 'Saving…' : noneLabel }}</button>
         <button :class="{ secondary: !current.withheld }" :disabled="!!busy || !armed" @click="q.skip">Skip for now</button>
       </div>
-      <p class="muted mf-hint">“{{ noneLabel }}” means Edibl won’t ask about this product again. If you skip, it asks again next time.</p>
+      <p v-if="!form" class="muted mf-hint">“{{ noneLabel }}” means Edibl won’t ask about this product again. If you skip, it asks again next time.</p>
     </div>
 
     <p v-if="problem && state !== 'card'" class="mf-problem" role="alert">{{ problem }}</p>

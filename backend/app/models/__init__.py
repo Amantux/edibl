@@ -54,6 +54,7 @@ class Group(IDMixin, TimestampMixin, db.Model):
     events = relationship("InventoryEvent", back_populates="group", cascade="all, delete-orphan")
     acquisition_lots = relationship("AcquisitionLot", cascade="all, delete-orphan")
     concepts = relationship("FoodConcept", cascade="all, delete-orphan")
+    own_foods = relationship("OwnFood", cascade="all, delete-orphan")
     reservations = relationship("Reservation", cascade="all, delete-orphan")
     detections = relationship("Detection", cascade="all, delete-orphan")
     jobs = relationship("Job", back_populates="group", cascade="all, delete-orphan")
@@ -310,6 +311,57 @@ class Product(IDMixin, TimestampMixin, db.Model):
     group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
     group = relationship("Group", back_populates="products")
     stock = relationship("StockLot", back_populates="product", cascade="all, delete-orphan")
+    # The household's own food this product is, if it is one. Only ever within the
+    # product's household: a key of another's finds nothing.
+    own_food = relationship(
+        "OwnFood", viewonly=True, uselist=False,
+        primaryjoin="and_(foreign(Product.food_key) == OwnFood.food_key,"
+                    " Product.group_id == OwnFood.group_id)")
+
+
+OWN_FOOD_PREFIX = "own:"
+
+
+class OwnFood(TimestampMixin, db.Model):
+    """A food the household described because the reference dataset lacks it.
+
+    `food_key` is the primary key AND what `Product.food_key` stores. See
+    services.own_foods, the only writer."""
+    __tablename__ = "own_foods"
+    __table_args__ = (UniqueConstraint("group_id", "name_key",
+                                       name="uq_own_foods_group_name"),)
+    food_key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    name_key: Mapped[str] = mapped_column(String(255))    # own_foods.name_key
+    description: Mapped[str] = mapped_column(String(500), default="", server_default="")
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
+    measures = relationship("OwnFoodMeasure", cascade="all, delete-orphan",
+                            order_by="OwnFoodMeasure.kind")
+
+    @staticmethod
+    def new_key() -> str:
+        return OWN_FOOD_PREFIX + gen_uuid()
+
+
+class OwnFoodMeasure(IDMixin, db.Model):
+    """What an amount of an own food weighs, exactly as the person entered it.
+
+    One row per kind ("volume" today) and `item`, so that a clove and a bulb can each
+    have a weight later. What a pack weighs is the product's business. `amount` is text
+    because a third of a cup has no exact decimal."""
+    __tablename__ = "own_food_measures"
+    __table_args__ = (UniqueConstraint("food_key", "kind", "item",
+                                       name="uq_own_food_measures_kind_item"),)
+    food_key: Mapped[str] = mapped_column(String(40), ForeignKey("own_foods.food_key"))
+    kind: Mapped[str] = mapped_column(String(16))
+    item: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    amount: Mapped[str] = mapped_column(String(16))
+    unit: Mapped[str] = mapped_column(String(16))
+    weight: Mapped[Decimal] = mapped_column(Numeric(10, 3))
+    weight_unit: Mapped[str] = mapped_column(String(16))
+    # "person" typed it; "similar" copied it from the dataset food in `source_ref`.
+    source: Mapped[str] = mapped_column(String(16))
+    source_ref: Mapped[str] = mapped_column(String(128), default="", server_default="")
 
 
 # --------------------------------------------------------------------------- #

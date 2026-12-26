@@ -190,8 +190,13 @@ def _food_identity_out(p):
     """A product's PERSISTED food identity exactly as stored, or None."""
     if not getattr(p, "food_key", ""):
         return None
-    return {"foodKey": p.food_key,
-            "datasetVersion": p.food_key_dataset_version or ""}
+    out = {"foodKey": p.food_key,
+           "datasetVersion": p.food_key_dataset_version or ""}
+    from ..services import own_foods      # local: services import models
+    if own_foods.is_own(p.food_key) and p.own_food is not None:
+        # No other app can look this key up, so what it means travels with it.
+        out.update(own_foods.for_other_apps(p.own_food))
+    return out
 
 
 def product_out(p):

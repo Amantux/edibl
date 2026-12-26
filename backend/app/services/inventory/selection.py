@@ -24,6 +24,8 @@ POLICIES = (FEFO, PREFER_OPEN_FEFO)
 class Pick:
     lot: object
     take: float
+    # Worked out with a weight copied from a similar food, not measured.
+    estimated: bool = False
 
 
 def rank_lots(lots, policy=PREFER_OPEN_FEFO):
@@ -64,8 +66,22 @@ def _converter_for(lot):
     from ..food_reference import key_is_current
     if not key_is_current(key, getattr(product, "food_key_dataset_version", "") or ""):
         return convert
+    # A food the household added: by its own measure, which the relationship only
+    # finds in the product's own household. None refuses, as for an unknown key.
+    from .. import own_foods
+    density = own_foods.grams_per_ml(product.own_food) if own_foods.is_own(key) else None
     return lambda value, from_unit, to_unit: convert_for_food_key(
-        value, from_unit, to_unit, key)
+        value, from_unit, to_unit, key, density)
+
+
+def _estimated(lot, from_unit, to_unit) -> bool:
+    """Whether converting this lot leaned on an estimate. Grams to kilos never does."""
+    from .. import own_foods
+    from ..quantity import convert
+    product = getattr(lot, "product", None)
+    return (own_foods.is_own(getattr(product, "food_key", ""))
+            and own_foods.is_estimate(product.own_food)
+            and convert(1, from_unit, to_unit) is None)
 
 
 def plan_consumption(lots, amount, demand_unit=None, policy=PREFER_OPEN_FEFO):
@@ -142,7 +158,7 @@ def plan_consumption(lots, amount, demand_unit=None, policy=PREFER_OPEN_FEFO):
                 take_lot, take_demand = avail, avail_in_demand
             else:
                 take_lot, take_demand = remaining * per_demand_unit, remaining
-            picks.append(Pick(lot=s, take=round(take_lot, 4)))
+            picks.append(Pick(lot=s, take=round(take_lot, 4), estimated=_estimated(s, lu, du)))
             remaining = round(remaining - take_demand, 4)
         else:
             take = min(remaining, avail)

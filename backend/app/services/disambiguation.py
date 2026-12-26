@@ -131,11 +131,12 @@ def consume_preview(candidates, products_by_id, quantity, unit=None,
             "name": c["name"],
             "wouldConsume": round(max(quantity - shortfall, 0.0), 4),
             "shortfall": round(shortfall, 4),
+            "estimated": any(p.estimated for p in picks),
             # The unit `wouldConsume`/`shortfall` are quoted in: the demand unit
             # when one was given, else the drawn lots' own unit.
             "unit": (unit or (picks[0].lot.unit if picks else
                               (lots[0].unit if lots else ""))),
-            "fromLots": [{"lotId": p.lot.id, "take": p.take,
+            "fromLots": [{"lotId": p.lot.id, "take": p.take, "estimated": p.estimated,
                           "unit": p.lot.unit,
                           "location": (p.lot.location.name
                                        if p.lot.location else "")}

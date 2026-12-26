@@ -6,12 +6,18 @@ instead of ~2N lazy loads. Lives in services/ so routers and services share it.
 """
 from sqlalchemy.orm import selectinload
 
-from ..models import StockLot
+from ..models import OwnFood, Product, StockLot
+
+
+def product_load_opts():
+    """What `product_out` reads off a product that another table holds."""
+    return (selectinload(Product.own_food).selectinload(OwnFood.measures),)
 
 
 def stock_load_opts():
     return (
-        selectinload(StockLot.product),
+        selectinload(StockLot.product).selectinload(Product.own_food)
+        .selectinload(OwnFood.measures),
         selectinload(StockLot.location),
         selectinload(StockLot.created_by_user),
         selectinload(StockLot.acquisition_lot),

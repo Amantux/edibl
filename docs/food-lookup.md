@@ -7,7 +7,7 @@
 
 ## What the screen must do
 
-Some rows are wrong, and only the person can tell. So the form has to:
+Some rows are wrong, and only the person can tell. So the form has to (`FoodLookup.vue`, ADR-0009):
 
 1. Show the `quote`, the page's title, its link and every `caution` beside each number.
 2. Preselect nothing.
@@ -22,9 +22,9 @@ Some rows are wrong, and only the person can tell. So the form has to:
 
 | Field | |
 |---|---|
-| `productId` | Optional. A product of this household; its saved name, brand, barcode and category are the starting point. Its saved label text and matched food count only while the name and barcode sent are the saved ones. Another household's is a 404. |
-| `name`, `brand`, `barcode`, `category` | Optional text. A field that is sent replaces the product's. A name or a barcode is required. |
-| `image` | Optional base64 JPEG or PNG of the label, 5 MB at most, `data:` prefix allowed. Its metadata (GPS, orientation) is removed, so draw the photo upright on a canvas first. |
+| `productId` | Optional. A product of this household; its saved name, brand and barcode are the starting point. Its saved label text and matched food count only while the name and barcode sent are the saved ones. Another household's is a 404. |
+| `name`, `brand`, `barcode` | Optional text. A field that is sent replaces the product's. A name or a barcode is required. |
+| `image` | Optional base64 JPEG or PNG of the label, 5 MB at most, `data:` prefix allowed. Its metadata (GPS, orientation) is removed, so draw the photo upright on a canvas first. Without `web`, the packet is not looked up again (`not_asked`). |
 | `web` | `true` searches the web as well. It costs money at the AI or search provider, so it never runs unless it is asked for: give it its own button. |
 
 It can take up to about 90 seconds. Errors carry an `error` to show: 422 for a bad
@@ -37,16 +37,16 @@ busy.
 
 ```json
 {
-  "query": {"name": "Tahini", "brand": "Sunita", "category": "condiment", "barcode": ""},
+  "query": {"name": "Tahini", "brand": "Sunita", "barcode": ""},
   "description": {"text": "Tahini", "sources": ["s1"]},
   "measures": [
     {"amount": 1, "unit": "tbsp", "grams": 15, "gramsPerMl": 1.014,
      "quote": "Serving size 1 tbsp (15 g)", "caution": [], "sources": ["s1"]}
   ],
   "weights": [
-    {"per": "pack", "item": null, "kind": "net", "grams": 280,
+    {"per": "pack", "item": null, "kind": "net", "grams": 280, "division": null,
      "quote": "Net weight 280 g", "caution": [], "sources": ["s1"]},
-    {"per": "item", "item": "cookies", "kind": null, "grams": 11.33,
+    {"per": "item", "item": "cookies", "kind": null, "grams": 11.33, "division": {"grams": 34, "count": 3},
      "quote": "Serving size 3 cookies (34 g)", "caution": [], "sources": ["s1"]}
   ],
   "otherNames": [{"name": "Sesame paste", "sources": ["s1"]}],
@@ -73,6 +73,8 @@ busy.
   row is in `ml`: "1 tbsp (20 ml) honey = 28 g" is 20 ml, 28 g.
 - `per` is `item` (grams for one; `item` is the source's own word, which may be a
   plural) or `pack` (`kind` is `net` or `drained`, never mixed).
+- `division` is what the source printed when `grams` was worked out from more than one: 34 g for
+  3 cookies. Null when nothing was divided.
 - `quote` is the whole sentence or label line the number was read from, exactly as it
   stands in the text the source returned. It is from the first of the row's `sources`:
   show that one's title and link with it. A web number whose sentence is not in that text is not returned. It is null
@@ -142,6 +144,10 @@ there), `empty` (looked, found nothing), `skipped` or `failed`. `message` can be
 Home Assistant is left out even with a search key: its agent can control the house, so
 it must not read text from strangers' web pages.
 
-Only the name, brand, barcode and category are sent out, and the photo if there is one.
+A search sends the name, brand and barcode with fixed instructions, and nothing else. The
+category is not sent: it is free text and can be about a person. A photo lookup sends only the
+photo and fixed instructions. With `EDIBL_BARCODE_LOOKUP` on, a lookup of the packet, also the
+free one, sends the barcode to Open Food Facts; the form says so before the tap, from
+`barcodeLookup` in `GET /own-foods/measures`.
 Each search is charged by the vendor on top of tokens, which Edibl's cost view does not
 include.

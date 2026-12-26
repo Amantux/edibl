@@ -166,8 +166,14 @@ async function submitAdd(keepOpen) {
     close()
   }
 }
-const add = () => submitAdd(false)
-const addAnother = () => submitAdd(true)
+let adding = false                      // two quick taps would add it twice
+async function once(keepOpen) {
+  if (adding) return
+  adding = true
+  try { await submitAdd(keepOpen) } finally { adding = false }
+}
+const add = () => once(false)
+const addAnother = () => once(true)
 
 // barcode
 const scanning = ref(false)

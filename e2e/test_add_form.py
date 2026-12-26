@@ -64,3 +64,28 @@ def test_enter_in_the_form_adds_a_known_item_as_it_is_counted(app_url, page):
     lots = [s for s in _api(app_url, "GET", "/stock")["items"]
             if s["product"]["name"] == "Zoomy beans"]
     assert [s["unit"] for s in lots] == ["tin", "tin"]
+
+
+def test_two_quick_submits_add_one_item(app_url, page):
+    page.goto(f"{app_url}/#/stock?add=1")
+    page.wait_for_function("() => document.querySelectorAll('.modal option').length > 1")
+    page.get_by_label("What is it?").fill("Zippy rice")
+    page.evaluate("""() => {
+        const name = document.querySelector('.modal input')
+        const enter = () => name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        enter(); enter()
+    }""")
+    page.get_by_label("What is it?").wait_for(state="detached")
+    page.wait_for_timeout(500)
+    lots = [s for s in _api(app_url, "GET", "/stock")["items"]
+            if s["product"]["name"] == "Zippy rice"]
+    assert len(lots) == 1
+    # The form is not stuck afterwards, not even after an answer that was an error.
+    page.goto(f"{app_url}/#/dashboard")
+    page.goto(f"{app_url}/#/stock?add=1")
+    page.get_by_label("What is it?").fill("Zippy rice 2")
+    page.route(re.compile(r"/stock$"), lambda r: r.abort(), times=1)
+    page.get_by_role("button", name="Add", exact=True).last.click()
+    page.locator(".toast-item").first.wait_for()
+    page.get_by_role("button", name="Add", exact=True).last.click()
+    page.get_by_label("What is it?").wait_for(state="detached")

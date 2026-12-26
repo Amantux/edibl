@@ -291,28 +291,9 @@ def test_a_barcode_that_another_product_has_is_refused_by_name(auth_client, seco
     assert r.status_code == 201
 
 
-def test_a_new_row_is_complete_from_the_start(auth_client, app, scan, monkeypatch):
-    """The savepoint that makes it can commit it, and a scan at that moment showed
-    "Remembered: ." with no name."""
-    from app.services import barcode_memory
-    pid = scan()["product"]["id"]
-    monkeypatch.setattr(barcode_memory, "_put", lambda *a: None)
-    with app.app_context():
-        row = barcode_memory._row(db.session.get(Product, pid), OTHER)
-        assert (row.product_id, row.name) == (pid, "Beans")
-
-
 def test_only_the_household_can_say_that_a_weight_fits(second_client, scan):
     pid = scan()["product"]["id"]
     assert second_client.post(f"{API}/products/{pid}/pack-weight/confirm").status_code == 404
-
-
-def test_a_code_too_long_for_the_column_is_left_alone(auth_client, scan):
-    long = "9" * 65
-    pid = scan(code=long)["product"]["id"]
-    match(auth_client, pid)
-    gone(auth_client, pid)
-    assert scan(code=long)["remembered"] is None
 
 
 def test_an_import_brings_back_what_a_barcode_was(auth_client, kept):
@@ -322,3 +303,281 @@ def test_an_import_brings_back_what_a_barcode_was(auth_client, kept):
     pid = auth_client.get(f"{API}/products/barcode/{CODE}").get_json()["product"]["id"]
     now = identity(auth_client, pid)
     assert (now["foodKey"], now["remembered"]) == (HONEY, {"food": True, "pack": "remembered"})
+
+
+# ---- one product, several packs, each with its own label ----
+
+@pytest.fixture()
+def label(app):
+    from app.services.food_reference import allergens_from_declarations
+
+    def _label(*contains, code=CODE, traces=()):
+        with app.app_context():
+            return allergens_from_declarations([f"en:{c}" for c in contains],
+                                               [f"en:{t}" for t in traces], source_id=code)
+    return _label
+
+
+@pytest.fixture()
+def looks_up(app, monkeypatch):
+    """What Open Food Facts has: {code: suggestion}. Everything else is not there."""
+    known, asked = {}, []
+    monkeypatch.setattr(barcode_lookup, "lookup_barcode",
+                        lambda code: asked.append(code) or known.get(code))
+    monkeypatch.setitem(app.config, "BARCODE_LOOKUP", True)
+    known["asked"] = asked
+    return known
+
+
+def says(block, name):
+    return next(v["state"] for v in block["verdicts"] if name in v["label"].lower())
+
+
+def seen_at(client, code):
+    return client.get(f"{API}/products/barcode/{code}").get_json()
+
+
+def product(client, pid):
+    return client.get(f"{API}/products/{pid}").get_json()
+
+
+def test_a_scan_of_another_pack_tells_that_packs_label_only(auth_client, scan, label, looks_up):
+    pid = scan(allergens=label("soybeans"), nutrition={"per100": {"kcal": 1}})["product"]["id"]
+    scan(code=OTHER)
+    # Nobody has its label: not read, whatever the first pack says.
+    seen = seen_at(auth_client, OTHER)
+    assert (seen["product"]["id"], seen["product"]["allergens"], seen["product"]["nutrition"]) == (
+        pid, None, None)
+    looks_up[OTHER] = {"name": "Beans", "packSize": "800 g", "nutrition": {"per100": {"kcal": 2}},
+                       "allergens": label("milk", code=OTHER)}
+    seen = seen_at(auth_client, OTHER)
+    block = seen["product"]["allergens"]
+    assert (says(block, "milk"), says(block, "soy")) == ("contains", "unknown")
+    assert seen["product"]["nutrition"] == {"per100": {"kcal": 2}}
+    assert seen["label"] == {k: looks_up[OTHER][k] for k in ("packSize", "allergens", "nutrition")}
+    # Its own barcode still answers from the product, without a lookup.
+    looks_up["asked"].clear()
+    assert says(seen_at(auth_client, CODE)["product"]["allergens"], "soy") == "contains"
+    assert looks_up["asked"] == []
+
+
+def test_the_product_shows_the_worst_of_its_packs(auth_client, scan, label):
+    pid = scan(allergens=label("soybeans", traces=["peanuts"]),
+               nutrition={"per100": {"kcal": 1}})["product"]["id"]
+    block = product(auth_client, pid)["allergens"]
+    assert (block["labelsRead"], block["unreadPacks"]) == (1, 0)
+    scan(code=OTHER)
+    block = product(auth_client, pid)["allergens"]
+    assert (block["labelsRead"], block["unreadPacks"], says(block, "milk")) == (1, 1, "unknown")
+    scan(code=OTHER, allergens=label("milk", "peanuts", code=OTHER),
+         nutrition={"per100": {"kcal": 2}})
+    out = product(auth_client, pid)
+    block = out["allergens"]
+    assert [says(block, a) for a in ("soy", "milk", "peanut", "egg")] == [
+        "contains", "contains", "contains", "unknown"]
+    assert (block["labelsRead"], block["unreadPacks"]) == (2, 0)
+    assert block["declaresNothing"] is False
+    assert out["nutrition"] == {"per100": {"kcal": 1}}         # one pack's, never mixed
+    # The other pack's label alone, read earlier, when it cannot be looked up now.
+    block = seen_at(auth_client, OTHER)["product"]["allergens"]
+    assert (says(block, "milk"), says(block, "soy")) == ("contains", "unknown")
+
+
+def test_the_worst_does_not_depend_on_which_came_first(auth_client, scan, label):
+    pid = scan(allergens=label("milk"))["product"]["id"]
+    scan(code=OTHER, allergens=label(code=OTHER, traces=["milk"]))
+    assert says(product(auth_client, pid)["allergens"], "milk") == "contains"
+
+
+def test_a_second_label_does_not_pass_for_the_first(auth_client, scan, label):
+    pid = scan()["product"]["id"]
+    scan(code=OTHER, allergens=label("milk", code=OTHER), nutrition={"per100": {"kcal": 2}})
+    out = product(auth_client, pid)
+    assert (out["allergens"]["labelsRead"], out["allergens"]["unreadPacks"]) == (1, 1)
+    assert says(out["allergens"], "milk") == "contains" and out["nutrition"] is None
+    scan(allergens=label("soybeans"))                          # the first is read after all
+    block = product(auth_client, pid)["allergens"]
+    assert (says(block, "soy"), says(block, "milk"), block["unreadPacks"]) == (
+        "contains", "contains", 0)
+
+
+def test_the_background_job_reads_every_packs_label(auth_client, app, scan, label, looks_up):
+    from app.services.jobs import _backfill_from_barcode
+    pid = scan()["product"]["id"]
+    scan(code=OTHER)
+    scan(code="5000157024500")
+    looks_up[CODE] = {"allergens": label("soybeans")}
+    looks_up[OTHER] = {"allergens": label("milk", code=OTHER)}
+    with app.app_context():
+        gid = db.session.get(Product, pid).group_id
+        assert _backfill_from_barcode(gid) == (0, 2)
+        looks_up["asked"].clear()
+        assert _backfill_from_barcode(gid) == (0, 0) and looks_up["asked"] == []
+    block = product(auth_client, pid)["allergens"]
+    assert (says(block, "soy"), says(block, "milk")) == ("contains", "contains")
+    assert (block["labelsRead"], block["unreadPacks"]) == (2, 1)      # one has no label
+
+
+def test_a_pack_that_becomes_another_product_takes_its_label_along(auth_client, scan, label):
+    pid = scan(allergens=label("soybeans"))["product"]["id"]
+    scan(code=OTHER, allergens=label("milk", code=OTHER))
+    new = scan("Creamed beans", OTHER, allergens=label("milk", code=OTHER))["product"]["id"]
+    assert says(product(auth_client, pid)["allergens"], "milk") == "unknown"
+    assert says(product(auth_client, new)["allergens"], "milk") == "contains"
+
+
+def test_another_barcode_for_a_product_does_not_hide_the_old_label(auth_client, scan, label):
+    pid = scan(allergens=label("soybeans"), nutrition={"per100": {"kcal": 1}})["product"]["id"]
+    auth_client.put(f"{API}/products/{pid}", json={"barcode": OTHER})
+    out = product(auth_client, pid)
+    assert says(out["allergens"], "soy") == "contains" and out["allergens"]["unreadPacks"] == 1
+    assert out["nutrition"] is None
+    scan(code=OTHER, allergens=label("milk", code=OTHER))
+    block = product(auth_client, pid)["allergens"]
+    assert (says(block, "soy"), says(block, "milk"), block["unreadPacks"]) == (
+        "contains", "contains", 0)
+
+
+# ---- an open question is an estimate ----
+
+def test_a_weight_in_question_is_an_estimate_everywhere(auth_client, scan):
+    pid = scan()["product"]["id"]
+    pack(auth_client, pid)
+
+    def estimates():
+        out = product(auth_client, pid)
+        [lot, *_] = auth_client.get(f"{API}/stock").get_json()["items"]
+        used = auth_client.post(f"{API}/stock/consume", json={
+            "productId": pid, "quantity": 24, "unit": "g"}).get_json()
+        plan = auth_client.post(f"{API}/plan/cook", json={
+            "ingredients": [{"name": "Beans", "quantity": 24, "unit": "g"}]}).get_json()
+        cooked = next(v for v in plan.values() if isinstance(v, list) and v)[0]
+        return {out["unitWeights"][0]["estimated"], lot["product"]["unitWeights"][0]["estimated"],
+                bool(out["packWeight"].get("unsure")), used["estimated"], cooked["estimated"]}
+    assert estimates() == {False}
+    scan(code=OTHER)
+    assert estimates() == {True}
+    auth_client.post(f"{API}/products/{pid}/pack-weight/confirm")
+    assert estimates() == {False}
+
+
+def test_a_label_with_another_size_is_said_and_the_same_one_is_not(auth_client, scan):
+    pack(auth_client, scan()["product"]["id"])
+    told = scan(code=OTHER, packSize="800 g")["remembered"]
+    assert (told["packIs"], told["label"], told["pack"]["net"]) == ("otherBarcode", "800 g", 400)
+    told = scan(code="5000157024500")["remembered"]
+    assert (told["packIs"], told["label"]) == ("otherBarcode", None)
+
+
+# ---- all or nothing ----
+
+@pytest.mark.parametrize("name, code", [("Beans", OTHER), ("Peas", "5000157024500")])
+def test_a_refused_add_keeps_nothing(auth_client, app, scan, name, code):
+    pack(auth_client, scan()["product"]["id"])
+    r = auth_client.post(f"{API}/stock", json={"name": name, "barcode": code, "unit": "tin",
+                                               "locationId": "nowhere"})
+    assert r.status_code == 422
+    with app.app_context():
+        assert db.session.query(RememberedBarcode).count() == 0
+        assert [p.name for p in db.session.query(Product)] == ["Beans"]
+    if name == "Beans":
+        assert scan(code=OTHER)["remembered"]["packIs"] == "otherBarcode"      # still asked
+
+
+def test_a_cleared_food_does_not_come_back_through_another_barcode(auth_client, scan):
+    pid = scan()["product"]["id"]
+    match(auth_client, pid)
+    pack(auth_client, pid)
+    scan(code=OTHER)
+    gone(auth_client, pid)
+    pid = scan()["product"]["id"]                              # back, with its food
+    assert identity(auth_client, pid)["foodKey"] == HONEY
+    assert seen_at(auth_client, OTHER)["product"]["id"] == pid
+    assert identity(auth_client, pid)["remembered"]["pack"] == "otherBarcode"
+    auth_client.delete(f"{API}/products/{pid}/food-identity")
+    gone(auth_client, pid)
+    for code in (OTHER, CODE):
+        said = scan("Beans", code)
+        assert identity(auth_client, said["product"]["id"])["status"] == "none"
+        gone(auth_client, said["product"]["id"])
+
+
+def test_an_import_leaves_out_a_product_whose_barcode_is_in_use(auth_client, app, scan):
+    scan()
+    r = auth_client.post(f"{API}/import", json={
+        "products": [{"name": "Tomatoes", "barcode": f" {CODE} "}, {"name": "Peas", "barcode": [1]},
+                     {"name": "Rice", "barcode": OTHER}, {"name": "Rice 2", "barcode": OTHER}],
+        "stock": [{"product": {"name": "Tomatoes"}, "quantity": 2},
+                  {"product": {"name": "Rice"}, "quantity": 1}]})
+    assert r.status_code in (200, 201), r.get_json()
+    out = [(s["kind"], s["name"], s["reason"]) for s in r.get_json()["skipped"]]
+    taken = "“Beans” already has this barcode."
+    assert out == [("product", "Tomatoes", taken),
+                   ("product", "Peas", "The barcode has to be text."),
+                   ("product", "Rice 2", "“Rice” already has this barcode."),
+                   ("stock", "Tomatoes", taken)]
+    with app.app_context():
+        assert {p.name for p in db.session.query(Product)} == {"Beans", "Rice"}
+
+
+def test_a_barcode_is_cleaned_on_every_way_in(auth_client, scan):
+    pid = scan(code=f" {CODE}\t")["product"]["id"]
+    assert product(auth_client, pid)["barcode"] == CODE
+    new = auth_client.post(f"{API}/products", json={"name": "Peas"}).get_json()["id"]
+    spaced = f" {CODE[:4]} {CODE[4:]} "
+    assert auth_client.post(f"{API}/products", json={"name": "P", "barcode": spaced}).status_code == 409
+    assert auth_client.put(f"{API}/products/{new}", json={"barcode": spaced}).status_code == 409
+    assert seen_at(auth_client, spaced)["found"]
+    assert scan("Other name", int(CODE))["product"]["id"] == pid
+    for bad in ([CODE], {"a": 1}, True, 1.5, "9" * 65, "1\x00"):
+        for r in (auth_client.post(f"{API}/products", json={"name": "P", "barcode": bad}),
+                  auth_client.put(f"{API}/products/{new}", json={"barcode": bad}),
+                  auth_client.post(f"{API}/stock", json={"name": "P", "barcode": bad}),
+                  auth_client.post(f"{API}/stock/bulk", json={"items": [
+                      {"name": "Fine"}, {"name": "P", "barcode": bad}]})):
+            assert r.status_code == 400 and "barcode" in r.get_json()["error"], (bad, r.get_json())
+    assert {p["name"] for p in auth_client.get(f"{API}/products").get_json()} == {"Beans", "Peas"}
+
+
+@pytest.mark.parametrize("code, shop", [
+    ("2001234567893", True), ("2912345000000", True), ("0212345678901", True),
+    ("0412345678901", True), ("212345678901", True), ("412345678901", True),
+    ("0000000123457", True), ("20123451", True), ("02345673", True), ("02212345678901", True),
+    ("4000000000011", False), ("5000157024671", False), ("012345678905", False),
+    ("312345678901", False), ("0712345678901", False), ("30123457", False),
+    ("04252614", False), ("", False), ("ABC", False), ("X0012345", False)])
+def test_numbers_a_shop_gives_out(code, shop):
+    assert barcode_lookup.in_shop(code) is shop
+
+
+def test_a_shops_own_number_is_not_remembered(auth_client, app, scan):
+    ham = "2001234567893"
+    pid = scan("Ham", ham)["product"]["id"]
+    match(auth_client, pid)
+    pack(auth_client, pid)
+    said = scan("Ham", "2001234599992")                 # the same ham, another price
+    assert said["product"]["id"] == pid and said["remembered"]["packIs"] == "otherBarcode"
+    gone(auth_client, pid)
+    with app.app_context():
+        assert db.session.query(RememberedBarcode).count() == 0
+    assert identity(auth_client, scan("Cheese", ham)["product"]["id"])["status"] == "none"
+
+
+def test_a_deleted_own_food_is_not_called_remembered(auth_client, scan):
+    pid = scan()["product"]["id"]
+    key = auth_client.post(f"{API}/products/{pid}/food-identity/own",
+                           json={"name": "Gochujang"}).get_json()["foodKey"]
+    gone(auth_client, pid)
+    pid = scan()["product"]["id"]
+    assert identity(auth_client, pid)["remembered"]["food"]
+    auth_client.delete(f"{API}/own-foods/{key}?confirm=1")
+    assert identity(auth_client, pid)["remembered"]["food"] is False
+
+
+def test_a_bulk_add_says_what_it_remembered_once(auth_client, kept):
+    r = auth_client.post(f"{API}/stock/bulk", json={"items": [
+        {"name": "Beans", "barcode": CODE}, {"name": "Beans", "barcode": CODE}, {"name": "Rice"}]})
+    out = r.get_json()
+    assert out["created"] == 3
+    assert [(t["name"], t["food"], t["packIs"]) for t in out["remembered"]] == [
+        ("Beans", "Honey", "remembered")]

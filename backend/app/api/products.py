@@ -9,7 +9,8 @@ from ..models import (Product, StockLot, FoodConcept, ITEM_TYPES, CATEGORIES, UN
 from ..auth import login_required, owner_required, current_group
 from ..schemas.serializers import product_out, concept_out
 from ..services import food_identity as food_identity_writes
-from ..services import barcode_memory, own_foods
+from ..services import allergens, barcode_memory, own_foods
+from ..services.barcode import BadBarcode, clean
 from ..services.estimation import product_insights
 from ..services.stock_loading import product_load_opts
 
@@ -23,8 +24,16 @@ def _get(product_id):
     return p
 
 
+@bp.app_errorhandler(BadBarcode)
+def _bad_barcode(e):
+    return jsonify({"error": str(e)}), 400
+
+
 def _barcode_taken(data, but=None):
-    """A 409 that names the product here that already has the barcode in `data`, or None."""
+    """A 409 that names the product here that already has the barcode in `data`, or None.
+    Leaves the barcode in `data` as it is stored."""
+    if data.get("barcode") is not None:
+        data["barcode"] = clean(data["barcode"])
     code = data.get("barcode")
     other = code and (db.session.query(Product).filter_by(
         group_id=current_group().id, barcode=code).filter(Product.id != but).first())
@@ -155,13 +164,24 @@ def insights(product_id):
 def by_barcode(code):
     """Resolve a scanned barcode. Known products return locally; unknown codes
     optionally fall back to the public Open Food Facts database (EDIBL_BARCODE_LOOKUP)
-    so a scan can pre-fill name/brand/category for a new item."""
+    so a scan can pre-fill name/brand/category for a new item.
+
+    Another barcode of a known product is another pack, so its own label is looked up:
+    `allergens` and `nutrition` are that label's, or null for "not read", never those of
+    the first pack. `label` is what to send along when this pack is added."""
+    code = clean(code)
     p = (db.session.query(Product)
          .filter_by(group_id=current_group().id, barcode=code).first())
-    p = p or barcode_memory.product_for(current_group().id, code)
     if p:
         return jsonify({"found": True, "product": product_out(p)})
     from ..services.barcode import lookup_barcode
+    if p := barcode_memory.product_for(current_group().id, code):
+        hit = lookup_barcode(code) or {}
+        label = {k: hit.get(k) for k in ("packSize", "allergens", "nutrition")}
+        return jsonify({"found": True, "otherBarcode": True, "label": label, "product": {
+            **product_out(p), "nutrition": label["nutrition"] or None,
+            "allergens": allergens.label_out(label["allergens"])
+            or allergens.pack_out(p, code)}})
     out = {"found": False, "barcode": code}
     hit = lookup_barcode(code)
     kept = barcode_memory.waiting(current_group().id, code)
@@ -221,6 +241,9 @@ def update(product_id):
     was_staple, code = p.staple, p.barcode
     _apply(p, data)
     if p.barcode != code:
+        if code:
+            p.nutrition = None          # of the other pack; read again, like its allergens
+        p.allergen_source = ""
         barcode_memory.recall(p, p.barcode)
     db.session.commit()
     from ..services.core_items import retract_auto, safe_sync

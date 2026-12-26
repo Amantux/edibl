@@ -15,6 +15,7 @@ from sqlalchemy.orm import selectinload
 from ..extensions import db
 from ..models import (FoodItemWeight, Group, Location, OwnFood, Product, ShoppingItem, StockLot, utcnow)
 from ..services import barcode_memory, item_weights, own_foods
+from ..services.barcode import BadBarcode, clean
 from ..services.stock_loading import product_load_opts
 from ..auth import (login_required, owner_required, instance_admin_required,
                     current_group)
@@ -201,6 +202,7 @@ def data_import():
         except own_foods.Invalid as e:
             skip("itemWeight", item, e)
 
+    left_out = {}                       # product name -> why
     prod_by_name = {p.name: p for p in
                     db.session.query(Product).filter_by(group_id=gid).all()}
 
@@ -210,9 +212,19 @@ def data_import():
             return None
         p = prod_by_name.get(name)
         if not p:
+            try:
+                code = clean(src.get("barcode"))
+                other = code and db.session.query(Product).filter_by(
+                    group_id=gid, barcode=code).first()
+                if other:
+                    left_out[name] = f"“{other.name}” already has this barcode."
+            except BadBarcode as e:
+                left_out[name] = str(e)
+            if name in left_out:
+                return None
             p = Product(name=name, category=(src.get("category") or "other"),
                         family=src.get("family") or "", brand=src.get("brand") or "",
-                        barcode=src.get("barcode") or "",
+                        barcode=code,
                         default_unit=src.get("defaultUnit") or "count",
                         shelf_life_days=src.get("shelfLifeDays"),
                         food_key=own_key.get(_food_key(src), ""),
@@ -234,13 +246,16 @@ def data_import():
 
     for pr in data.get("products", []):
         if _product(pr.get("name"), pr) is None:
-            skip("product", "", NO_NAME)
+            name = (pr.get("name") or "").strip()
+            skip("product", name, left_out.get(name, NO_NAME))
 
     for st in data.get("stock", []):
         prod = st.get("product") or {}
-        p = _product(prod.get("name"), prod)
+        name = (prod.get("name") or "").strip()
+        # A lot carries no barcode, so its product would be made without one after all.
+        p = None if name in left_out else _product(name, prod)
         if not p:
-            skip("stock", "", NO_NAME)
+            skip("stock", name, left_out.get(name, NO_NAME))
             continue
         loc = st.get("location") or {}
         loc_id = loc_by_name[loc["name"]].id if loc.get("name") in loc_by_name else None

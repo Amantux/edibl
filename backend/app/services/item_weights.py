@@ -245,7 +245,13 @@ def pack_out(p) -> dict | None:
     return {"unit": p.pack_unit, "weightUnit": p.pack_weight_unit,
             "net": None if p.pack_net is None else float(p.pack_net),
             "drained": None if p.pack_drained is None else float(p.pack_drained),
-            **({"found": p.pack_found} if p.pack_found else {})}
+            **({"found": p.pack_found} if p.pack_found else {}),
+            **({"unsure": True} if pack_is_open(p) else {})}
+
+
+def pack_is_open(p) -> bool:
+    """Whether "does this weight fit?" waits for an answer. Until then it is an estimate."""
+    return any(r.pack_unit for r in getattr(p, "barcodes", ()))
 
 
 # ---- converting ----
@@ -275,7 +281,8 @@ def weights_for(product, food=True, whole=False) -> dict[str, tuple[str, Fractio
         found[split(product.pack_unit)[0]] = (
             product.pack_unit, Fraction(getattr(product, f"pack_{used}"))
             * unit_factor(product.pack_weight_unit),
-            used in (product.pack_found or {}) or (whole and used == "drained"))
+            used in (product.pack_found or {}) or (whole and used == "drained")
+            or pack_is_open(product))
     return found
 
 

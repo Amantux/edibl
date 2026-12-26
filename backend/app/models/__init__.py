@@ -335,6 +335,13 @@ class Product(IDMixin, TimestampMixin, db.Model):
                     " FoodItemWeight.group_id == Product.group_id)")
 
 
+    # Its other barcodes, and what is still open about them (services.barcode_memory).
+    barcodes = relationship(
+        "RememberedBarcode", viewonly=True,
+        primaryjoin="and_(foreign(RememberedBarcode.product_id) == Product.id,"
+                    " RememberedBarcode.group_id == Product.group_id)")
+
+
 OWN_FOOD_PREFIX = "own:"
 
 

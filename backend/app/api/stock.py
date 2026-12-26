@@ -5,7 +5,7 @@ from decimal import Decimal
 from flask import Blueprint, request, jsonify, abort
 from sqlalchemy.exc import IntegrityError
 
-from ..extensions import db, limiter
+from ..extensions import begin_write, db, limiter
 from ..utils import to_int, to_positive_float
 from ..models import (StockLot, Product, Location, ConsumptionEvent, InventoryEvent,
                       Detection, utcnow, STORAGE_METHODS, PACKAGE_STATES, QUANTITY_KINDS)
@@ -70,19 +70,23 @@ def _valid_location(gid, location_id):
 
 def _resolve_product(data):
     """Use productId, else find/create by name (+ category)."""
+    from ..services.allergens import apply_to_product as _apply_allergens
+    from ..services.barcode import clean
     gid = current_group().id
+    barcode = clean(data.get("barcode"))
     pid = data.get("productId")
     if pid:
         p = db.session.get(Product, pid)
         if p and p.group_id == gid:
+            _apply_allergens(p, data.get("allergens"), barcode)
             return p
-    barcode = (data.get("barcode") or "").strip()
     # A scanned barcode is the strongest identity: reuse the product that already
     # carries it, so a re-scan never creates a duplicate (even if its name differs
     # from what the online lookup returned this time).
     if barcode:
         p = db.session.query(Product).filter_by(group_id=gid, barcode=barcode).first()
         if p:
+            _apply_allergens(p, data.get("allergens"))
             return p
     name = (data.get("productName") or data.get("name") or "").strip()
     if not name:
@@ -112,7 +116,6 @@ def _resolve_product(data):
         # Applied through the service, never assigned raw: it compacts the block
         # and refuses one with no ruleset version, so a product is either screened
         # against a known ruleset or left NULL (= never screened).
-        from ..services.allergens import apply_to_product as _apply_allergens
         _apply_allergens(p, data.get("allergens"))
         db.session.add(p)
     else:
@@ -125,16 +128,18 @@ def _resolve_product(data):
         if brand and not p.brand:
             p.brand = brand
         nutrition = data.get("nutrition")
-        if isinstance(nutrition, dict) and not p.nutrition:
+        # Of this pack, so only when it is the product's own barcode.
+        if isinstance(nutrition, dict) and not p.nutrition and barcode in ("", p.barcode):
             p.nutrition = nutrition
         # Same back-fill for the label's allergens. `apply_to_product` keeps an
         # existing screening by default, so a re-scan can only ever fill a gap —
-        # it never silently replaces a verdict the household may have acted on.
-        from ..services.allergens import apply_to_product as _apply_allergens
-        _apply_allergens(p, data.get("allergens"))
+        # it never silently replaces a verdict the household may have acted on. The label
+        # of another barcode is another pack's, and is kept beside the product's own.
+        _apply_allergens(p, data.get("allergens"), barcode)
     # Flush under a SAVEPOINT: a concurrent add of the same (group, barcode) can trip
     # the partial unique index (uq_products_group_barcode). On that race, reuse the
     # product that won the barcode rather than surfacing a 500.
+    begin_write()
     sp = db.session.begin_nested()
     try:
         db.session.flush()
@@ -363,6 +368,7 @@ def create():
     if not product:
         return jsonify({"error": "productId or productName required"}), 422
     if not _valid_location(gid, data.get("locationId")):
+        db.session.rollback()           # nothing of a refused add stays
         return jsonify({"error": "unknown location"}), 422
     lot = _build_lot(data, product, gid)
     res = inventory.add_lot(
@@ -994,6 +1000,7 @@ def _bulk_create(shared, items, gid, batch_key=None):
     Each lot is routed through ``inventory.add_lot`` so it is logged as an event +
     acquisition (same as a single add) and is idempotent: when ``batch_key`` is
     given, a re-submitted batch (same key) replays instead of duplicating."""
+    from ..services.barcode import clean
     location_id = shared.get("locationId") or None
     if not _valid_location(gid, location_id):
         return None, (jsonify({"error": "unknown location"}), 422)
@@ -1007,13 +1014,17 @@ def _bulk_create(shared, items, gid, batch_key=None):
         eff_loc = it.get("locationId") or location_id
         if not _valid_location(gid, eff_loc):
             return None, (jsonify({"error": "unknown location"}), 422)
-        prepared.append((it, name, eff_loc))
-    created = []
+        # So is every barcode, for the same reason.
+        prepared.append(({**it, "barcode": clean(it.get("barcode"))}, name, eff_loc))
+    created, remembered = [], []
     currency = get_currency(gid)  # hoist: one settings read per batch, not per item
     for i, (it, name, eff_loc) in enumerate(prepared):
         category = it.get("category") or shared.get("category") or "other"
-        product = _resolve_product({"productName": name, "category": category,
-                                    "barcode": it.get("barcode"), "brand": it.get("brand")})
+        product = _resolve_product({
+            "productName": name, "category": category,
+            **{k: it.get(k) for k in ("barcode", "brand", "packSize", "allergens", "nutrition")}})
+        if told := vars(product).pop("recalled", None):     # once, not for its next lot too
+            remembered.append({"name": product.name, **told})
         merged = {
             "productName": name,
             "quantity": it.get("quantity", 1),
@@ -1035,7 +1046,7 @@ def _bulk_create(shared, items, gid, batch_key=None):
             provenance=merged.get("source") or "bulk", confidence=it.get("confidence"),
             idempotency_key=(f"{batch_key}:{i}" if batch_key else None))
         created.append(res.lot)
-    return created, None
+    return (created, remembered), None
 
 
 @bp.post("/stock/extract")
@@ -1241,7 +1252,8 @@ def bulk_add():
                                 batch_key=data.get("idempotencyKey"))
     if err:
         return err
-    return jsonify({"created": len(created),
+    created, remembered = created
+    return jsonify({"created": len(created), "remembered": remembered,
                     "items": [stock_out(s) for s in created]}), 201
 
 
@@ -1281,5 +1293,6 @@ def butcher_session():
     created, err = _bulk_create(shared, items, gid, batch_key=session_id)
     if err:
         return err
+    created, _ = created
     return jsonify({"session": session_id, "created": len(created),
                     "items": [stock_out(s) for s in created]}), 201

@@ -725,3 +725,33 @@ def test_an_import_says_what_it_left_out(auth_client):
         "locations": [{"name": "Shed"}], "products": [{"name": "Beans"}],
         "itemWeights": [{"foodKey": GARLIC, **one("clove", 5)}]}).get_json()
     assert again["skipped"] == []                   # there already is not left out
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_a_weight_that_another_device_deletes_meanwhile_is_a_409(auth_client, app, stocked,
+                                                                 monkeypatch, own):
+    """The row, or the own food, is read here and gone when this request writes to it."""
+    pid = stocked("Garlic", 100, "g", None if own else GARLIC)
+    key = GARLIC
+    if own:
+        key = auth_client.post(f"{API}/products/{pid}/food-identity/own",
+                               json={"name": "Gochujang"}).get_json()["foodKey"]
+    else:
+        weigh(auth_client, GARLIC, one("clove", 5))
+    module, name, table = ((own_foods, "get", "own_foods") if own
+                           else (item_weights, "of", "food_item_weights"))
+    real = getattr(module, name)
+
+    def late(*a, **kw):
+        found = real(*a, **kw)
+        db.session.flush()
+        if armed and not own or armed and db.session.query(FoodItemWeight).count():
+            armed.clear()
+            db.session.connection().exec_driver_sql(f"DELETE FROM {table}")
+        return found
+    armed = [True]
+    monkeypatch.setattr(module, name, late)
+    r = auth_client.put(f"{API}/foods/{key}/item-weights", json={"items": [one("clove", 7)]})
+    assert not armed and r.status_code == 409 and "another device" in r.get_json()["error"]
+    with app.app_context():                         # all of it is rolled back
+        assert [w.weight for w in db.session.query(FoodItemWeight)] == ([] if own else [5])

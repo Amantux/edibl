@@ -78,11 +78,23 @@ class Budget:
             raise SearchUnavailable("timeout")
         self.calls += 1
         return {**cfg, "timeout": min(cfg.get("timeout") or 60, self.left()),
-                "on_response": [self.bound]}
+                "event_hooks": self.hooks}
 
-    def bound(self, response):
-        """httpx response hook: the body may take no more than the time left and
-        MAX_BODY. httpx's own timeout starts again with every byte."""
+    @property
+    def hooks(self) -> dict:
+        """httpx event hooks: a body may take no more than the time left and MAX_BODY.
+        httpx's own timeout starts again with every byte. (Headers sent slowly are
+        still only under that one.)"""
+        return {"request": [self._ask_plain], "response": [self._bound]}
+
+    @staticmethod
+    def _ask_plain(request):
+        # A small compressed body can unpack to any size.
+        request.headers["accept-encoding"] = "identity"
+
+    def _bound(self, response):
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            raise SearchUnavailable("provider_error")
         response.stream = _Bounded(response.stream, self)
 
 
@@ -197,7 +209,7 @@ def _ollama(cfg, food, budget):
         results = enrich.fetch_results(query, key=enrich._search_key(),
                                        max_results=MAX_SOURCES,
                                        timeout=max(3, min(20, budget.left())),
-                                       on_response=[budget.bound])
+                                       event_hooks=budget.hooks)
     finally:
         # Not a model call, so no tokens; still one call to a paid service.
         ai_usage.record(cfg.get("gid"), PURPOSE, "ollama", "web_search")

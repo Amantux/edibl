@@ -214,7 +214,7 @@ def clean_image(data) -> tuple[str, str]:
 
 
 # Inside a scan, FF00 is data and FFD0-FFD7 are restart points.
-_MARKER = re.compile(rb"\xff+[^\x00\xd0-\xd7\xff]")
+_MARKER = re.compile(rb"\xff[^\x00\xd0-\xd7\xff]")
 
 
 def _jpeg_without_metadata(raw) -> bytes:
@@ -386,11 +386,12 @@ def _web(out, food, cfg, budget) -> tuple[dict, list[str]]:
     def cite(p):
         return out.source("web", p.title, p.url)
 
+    about = {p: Subject(out.name, food["brand"], p.title) for p in pages}
     for claims, check in ((_list(said, "measures", 12), supported_measure),
                           (_list(said, "weights", 12), supported_weight)):
         for c in claims:
             p = page(c.get("excerpt")) if isinstance(c, dict) else None
-            found = p and check(c, p.text, Subject(out.name, food["brand"], p.title))
+            found = p and check(c, p.text, about[p])
             if not found:
                 continue
             quote = quoted(p.text, found)

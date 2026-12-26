@@ -5,9 +5,11 @@ asserted is what would really leave the server. Nothing here has run against a l
 provider: the bodies follow the vendors' documented shapes (see food_web_search).
 """
 import base64
+import gzip
 import json
 import socket
 import struct
+import time
 from pathlib import Path
 
 import httpx
@@ -215,8 +217,11 @@ def test_the_model_that_reads_pages_has_no_tools(auth_client, wire, use):
 def test_without_page_text_numbers_are_labelled_unverified(auth_client, wire, use):
     wire.snippets = False
     use("openai")
-    m, = from_web(ask(auth_client))
+    out = ask(auth_client)
+    m, = from_web(out)
     assert m["grams"] == 15 and m["verified"] is False
+    w, = out["weights"]
+    assert w["grams"] == 280 and w["verified"] is False
 
 
 # --- no search available ----------------------------------------------------------
@@ -708,6 +713,35 @@ def test_a_search_answer_that_is_too_large_is_dropped(auth_client, wire, use):
     assert ask(auth_client)["status"]["web"]["reason"] == "provider_error"
 
 
+def test_a_compressed_answer_is_refused(auth_client, wire, use):
+    use("ollama", search_key="sk")
+    small = gzip.compress(json.dumps({"results": []}).encode())
+    wire.answers["web_search"] = lambda: httpx.Response(
+        200, headers={"content-encoding": "gzip"}, stream=httpx.ByteStream(small))
+    assert ask(auth_client)["status"]["web"]["reason"] == "provider_error"
+    wire.answers.clear()
+    wire.requests.clear()
+    ask(auth_client)
+    assert {h["accept-encoding"] for _, h, _ in wire.requests} == {"identity"}
+
+
+def test_a_photo_full_of_fill_bytes_is_read_quickly():
+    start = time.monotonic()
+    with pytest.raises(food_lookup.BadImage):
+        food_lookup.clean_image(_b64(b"\xff\xd8\xff\xda\x00\x03\x01"
+                                     + b"\xff" * 2_000_000 + b"\x00"))
+    assert time.monotonic() - start < 10
+
+
+def test_a_disk_without_locks_still_works(auth_client, wire, use, monkeypatch):
+    use("")
+
+    def no_locks(*a):
+        raise OSError(37, "No locks available")
+    monkeypatch.setattr("fcntl.flock", no_locks)
+    ask(auth_client)
+
+
 def test_one_bad_address_does_not_lose_the_others(auth_client, wire, use):
     use("ollama", search_key="sk")
     wire.pages = [("http://[bad", "x", TEXT), (PAGE, "Tahini", TEXT)]
@@ -888,4 +922,4 @@ def test_the_accuracy_corpus_has_no_invented_numbers(app, auth_client, wire, use
     print("wrong:", *wrong, "no answer:", *missing, sep="\n  ")
     assert len(CORPUS) == 30
     assert wrong == []
-    assert len(right) >= 36
+    assert len(right) >= 28

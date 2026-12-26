@@ -33,10 +33,9 @@ def enabled() -> bool:
     return bool(_search_key())
 
 
-def fetch_results(query, *, key, max_results=3, timeout=_TIMEOUT, on_response=()):
-    """The search itself; raises on failure, so a caller can say it failed.
-    ``on_response``: httpx response hooks, run before the body is read."""
-    with httpx.Client(timeout=timeout, event_hooks={"response": [*on_response]}) as client:
+def fetch_results(query, *, key, max_results=3, timeout=_TIMEOUT, event_hooks=None):
+    """The search itself; raises on failure, so a caller can say it failed."""
+    with httpx.Client(timeout=timeout, event_hooks=event_hooks) as client:
         r = client.post(_SEARCH_URL, headers={"Authorization": f"Bearer {key}"},
                         json={"query": query, "max_results": max_results})
     r.raise_for_status()

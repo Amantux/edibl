@@ -1290,14 +1290,16 @@ def _llm_client(timeout, cfg):
         if response.status_code in (401, 403) and _unused_key(cfg):
             raise KeyWithheld(f"the endpoint refused the request. {_unused_key(cfg)}")
 
+    extra = cfg.get("event_hooks") or {}     # a caller's own (services/food_web_search)
     with httpx.Client(
         timeout=timeout,
         follow_redirects=cfg["provider"] != "homeassistant",
         max_redirects=_LLM_MAX_REDIRECTS,
         event_hooks={"request": [llm_hop_hook(
                          cfg["base_url"],
-                         allow_insecure_lan=cfg.get("allow_insecure_lan", False))],
-                     "response": [_explain_withheld_key, *cfg.get("on_response", ())]},
+                         allow_insecure_lan=cfg.get("allow_insecure_lan", False)),
+                         *extra.get("request", ())],
+                     "response": [_explain_withheld_key, *extra.get("response", ())]},
     ) as client:
         try:
             yield client

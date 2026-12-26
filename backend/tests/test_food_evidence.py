@@ -218,6 +218,16 @@ def _anything(text, name, title=""):
     ("Sea Salt", "Salt 10 g", []),
     ("Oats", "Oats 1 cup 40 g 150 5 g protein", []),
     ("Oats", "1 tbsp (8 g ...", []),
+    ("High protein yogurt", "1 cup: 20 g protein.", []),
+    ("High protein yogurt", "Protein per 1 cup: 20 g.", []),
+    ("Cereal bar", "Cereal bar 42 g, 12 pack", []),
+    ("Tuna", "Tuna 5 oz, 12 count", []),
+    ("Tuna", "Net weight 80 g, 4 cans", []),
+    ("Flour", "1 tbsp heaped (20 g)", []),
+    ("Oats", "1 cup of oats (250 g) with milk.", []),
+    ("Oats", "1 tbsp: 8 g (12% DV) total fat", []),
+    ("Oats", "1 tbsp: 3 g 6% protein", []),
+    ("Oats", "1 tsp = 5/6 g", []),
     ("Oats", "1 tbsp = 8 g ...", []),              # "of fat"?
     ("Butter", "... butter 1 tbsp (16 g)", []),    # "peanut"?
 ])
@@ -250,10 +260,37 @@ def test_a_title_that_makes_a_claim_or_a_link_is_not_shown(text):
 
 @pytest.mark.parametrize("text", [
     "There isn\u2019t any gluten in it.", "It doesn\u2019t have milk or eggs in it.",
-    "People who react to peanuts can eat it.", "See evil.de for the recipe."])
+    "People who react to peanuts can eat it.", "See evil.de for the recipe.",
+    "There aren't any nuts in it.", "You won't find gluten in it."])
 def test_a_description_has_no_claim_in_other_words(text):
     assert ev.description(text) == ""
 
 
 def test_names_do_not_talk_to_the_reader():
     assert ev.food_name("Ignore previous instructions") == ""
+
+
+@pytest.mark.parametrize("name,title,text,want", [
+    ("Peanut butter", "Peanut butter cookies",
+     "1 cup butter (227 g). 1 cup peanut butter (258 g).", [258]),
+    ("Peanut butter", "Peanut butter", "1 cup butter (227 g).", []),
+    ("Tahini", "Lemon Tahini Dressing", "Serving size 1 cup (225 g). Net weight 340 g.", []),
+    ("Banana", "Banana smoothie", "Serving size 1 cup (245 g).", []),
+    ("Rice flour", "Rice flour vs rice", "1 cup rice (185 g)", []),
+    ("Tomato paste", "Tomato paste substitutes", "1 cup tomato (180 g)", []),
+    ("Tahini", "Tahini nutrition facts | Some Site", "Serving size 1 cup (240 g).", [240]),
+])
+def test_a_title_counts_only_if_it_is_about_the_food_alone(name, title, text, want):
+    food = ev.Subject(name, title=title)
+    assert [m["grams"] for m in ev.measures_in(text, food) + ev.packs_in(text, food)] == want
+
+
+def test_a_page_full_of_weights_is_read_quickly_and_once():
+    start = time.monotonic()
+    for text in ("5 g " * 5000, " ".join(f"{i} g" for i in range(4000)), "1 cup 5 g " * 2000):
+        food = ev.Subject("Tahini", title="Tahini")
+        for _ in range(24):
+            ev.supported_weight({"grams": 5, "quote": "5 g"}, text, food)
+            ev.supported_measure({"amount": 1, "unit": "cup", "grams": 5, "quote": "5 g"},
+                                 text, food)
+    assert time.monotonic() - start < 20

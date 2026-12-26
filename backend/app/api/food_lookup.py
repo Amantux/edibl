@@ -18,13 +18,15 @@ def _only_one():
     """One lookup at a time on this server; yields False when one is running. A lookup
     can hold a gunicorn worker for over a minute, and there are only two."""
     import fcntl
+    free = True
     with open(os.path.join(current_app.config["DATA_DIR"], ".food-lookup.lock"), "w") as f:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            yield False
-        else:
-            yield True
+            free = False
+        except OSError as exc:      # some network mounts have no locks: go without
+            current_app.logger.warning("food lookup: no file lock (%s)", type(exc).__name__)
+        yield free
 
 
 def _household():
@@ -62,13 +64,13 @@ def lookup():
               for k in _FIELDS}
     if not (fields["name"].strip() or fields["barcode"].strip()):
         return jsonify({"error": "a name or a barcode is required"}), 422
-    try:
-        image = food_lookup.clean_image(data["image"]) if data.get("image") else None
-    except food_lookup.BadImage as exc:
-        return jsonify({"error": str(exc)}), 422
     with _only_one() as free:
         if not free:
             return jsonify({"error": "Another food is being looked up. Try again in a "
                                      "minute."}), 429
+        try:
+            image = food_lookup.clean_image(data["image"]) if data.get("image") else None
+        except food_lookup.BadImage as exc:
+            return jsonify({"error": str(exc)}), 422
         return jsonify(food_lookup.lookup(current_group().id, fields, product=product,
                                           image=image, web=data.get("web") is not False))

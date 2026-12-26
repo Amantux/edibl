@@ -124,9 +124,14 @@ def test_the_process_exits_and_says_what_to_set(tmp_path):
         assert hint in err
 
 
-def test_the_home_assistant_addon_still_serves(tmp_path):
+@pytest.mark.parametrize("env", [
     # Internal network, auth off, no EDIBL_MCP_BIND: Assist needs no key there.
-    proc, port = _start(tmp_path, SUPERVISOR_TOKEN="x")
+    pytest.param({"SUPERVISOR_TOKEN": "x"}, id="home-assistant-addon"),
+    pytest.param({"EDIBL_MCP_BIND": "0.0.0.0", "EDIBL_MCP_SERVER_TOKEN": "tok"},
+                 id="published-with-a-server-token"),
+])
+def test_the_process_serves(tmp_path, env):
+    proc, port = _start(tmp_path, **env)
     try:
         for _ in range(240):
             assert proc.poll() is None, proc.stderr.read()

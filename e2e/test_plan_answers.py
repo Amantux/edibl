@@ -141,7 +141,9 @@ def test_after_cooking_a_recipe_the_question_waits_on_the_page(plan, app_url):
     plan.get_by_role("button", name="Cook it").first.click()
     _toast(plan, "Nothing deducted for single yogurt: answer below.")
     card = plan.locator(".card", has_text="Still to answer")
-    card.get_by_role("button", name="Yes", exact=True).click()
+    # (Other journeys leave their own yogurts here.)
+    card.get_by_role("group", name="You have Yogurt. Does it count", exact=False).get_by_role(
+        "button", name="Yes", exact=True).click()
     card.get_by_role("button", name="Deduct 2 l").click()
     _toast(plan, "Deducted 1 ingredient(s).")
     assert card.count() == 0

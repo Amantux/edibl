@@ -47,7 +47,7 @@ const label = (product, counts, text) => busy.value === product.productId + coun
         <button type="button" class="secondary" :aria-disabled="moving || saving" @click="say($event, warned.product, true, warned.warning)">{{ label(warned.product, true, 'Yes, count it') }}</button></div>
     </div>
     <template v-else-if="near.some((n) => n.question)">
-      <div v-for="n in near.filter((x) => x.question)" :key="n.productId" class="ask" role="group" :aria-label="n.question">
+      <div v-for="n in near.filter((x) => x.question).slice(0, 3)" :key="n.productId" class="ask" role="group" :aria-label="n.question">
         <p>{{ n.question }}</p>
         <div class="acts">
           <button type="button" class="secondary" :aria-disabled="moving || saving" @click="say($event, n, false)">{{ label(n, false, 'No') }}</button>

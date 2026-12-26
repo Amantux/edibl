@@ -182,7 +182,7 @@ const jobModelsLoading = ref({ enrich: false, organize: false })
 async function listJobModels(area) {
   jobModelsLoading.value[area] = true
   try {
-    const r = await api.post('/assistant/models', probeBody(jobAi.value[area], area))
+    const r = await api.post('/assistant/models', probeBody(jobAi.value[area], jobConn(area), area))
     jobModels.value[area] = r.models || []
     if (r.error) ui.error('Could not list models: ' + r.error)
     else if (!jobModels.value[area].length) ui.info('No models found — type the model name')
@@ -441,12 +441,12 @@ async function loadModels() {
   if (!canList.value) return
   loadingModels.value = true; modelsMsg.value = ''
   try {
-    const r = await api.post('/assistant/models', probeBody(form.value))
+    const r = await api.post('/assistant/models', probeBody(form.value, conn.value))
     models.value = r.models || []
     if (r.error) modelsMsg.value = 'Could not list models: ' + r.error
     else if (!models.value.length) modelsMsg.value = 'No models found on this server.'
     else modelsMsg.value = `${models.value.length} models available`
-  } catch (e) { modelsMsg.value = 'Could not reach the server.' } finally { loadingModels.value = false }
+  } catch (e) { modelsMsg.value = e.message || 'Could not reach the server.' } finally { loadingModels.value = false }
 }
 
 async function save(extra = {}) {
@@ -470,7 +470,7 @@ const testOk = ref(false)
 async function testConnection() {
   testing.value = true; testOk.value = false; testMsg.value = 'Testing…'
   try {
-    const m = verdictMessage(await api.post('/assistant/test', probeBody(form.value)))
+    const m = verdictMessage(await api.post('/assistant/test', probeBody(form.value, conn.value)))
     testOk.value = m.ok
     testMsg.value = m.text
     if (m.ok) ui.success(m.text); else ui.error(m.text)

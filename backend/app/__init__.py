@@ -477,6 +477,8 @@ def _register_blueprints(app):
 
 
 def _register_errors(app):
+    from .services.ai_connections import SettingsBusy
+
     @app.errorhandler(404)
     def not_found(e):
         if request.path.startswith("/api/"):
@@ -486,6 +488,12 @@ def _register_errors(app):
     @app.errorhandler(429)
     def rate_limited(e):
         return jsonify({"error": "too many requests, slow down"}), 429
+
+    @app.errorhandler(SettingsBusy)
+    def settings_busy(e):
+        db.session.rollback()
+        return jsonify({"error": "The database is busy, so nothing was saved. "
+                                 "Try again in a moment."}), 503
 
     @app.errorhandler(Exception)
     def unhandled(e):

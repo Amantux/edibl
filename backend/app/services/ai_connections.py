@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 from flask import current_app
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from ..extensions import db
 from ..models import Setting
@@ -52,7 +53,12 @@ class ServerNotNamed(NotSaved):
     """A key was sent without its server, and the saved one is not the default."""
 
     message = ("Send the base URL together with the API key: this provider uses a "
-               "custom server. If you are on the Settings page, reload it.")
+               "custom server, or its default server has changed. If you are on the "
+               "Settings page, reload it.")
+
+
+class SettingsBusy(Exception):
+    """SQLite's write lock stayed taken for the whole busy timeout."""
 
 
 # --- rows -----------------------------------------------------------------------
@@ -62,13 +68,18 @@ def all_rows(gid):
     return {s.key: s.value for s in db.session.query(Setting).filter_by(group_id=gid)}
 
 
-def _lock(gid):
+def lock(gid):
     """One settings save at a time per household, until the commit: a connection is
     read, edited and written back whole. A no-op UPDATE of the household takes the
     row lock on Postgres and the write lock on SQLite, which has no FOR UPDATE; it
     also covers a first save, which has no settings row to lock. What this session
-    read before it is read again."""
-    db.session.execute(text('UPDATE "groups" SET id = id WHERE id = :gid'), {"gid": gid})
+    read before it is read again. Raises SettingsBusy."""
+    try:
+        db.session.execute(text('UPDATE "groups" SET id = id WHERE id = :gid'), {"gid": gid})
+    except OperationalError as exc:
+        if db.engine.dialect.name == "sqlite" and "locked" in str(exc.orig):
+            raise SettingsBusy from exc
+        raise
     db.session.query(Setting).filter_by(group_id=gid).populate_existing().all()
 
 
@@ -126,6 +137,11 @@ def _same_server(a, b):
         return same_origin(a, b)
     except ValueError:
         return False
+
+
+def default_moved(provider, shown):
+    """Whether a blank URL no longer means ``shown``, the default a page displayed."""
+    return not _same_server(shown, default_url(provider))
 
 
 def server_name(url):
@@ -372,7 +388,7 @@ def migrate(gid):
     Runs at startup, and before anything that changes a provider: what an old row
     means depends on the provider in effect when it was last used. Holds the
     household's lock for the edit that follows."""
-    _lock(gid)
+    lock(gid)
     before = all_rows(gid)
     after = upgraded(before)
     if after is not before:

@@ -10,7 +10,7 @@ from ..auth import (current_group, instance_admin_required, login_required,
                     owner_required)
 from ..extensions import db, limiter
 from ..services import ai_usage, assistant
-from ..services.ai_connections import AREAS, NotSaved
+from ..services.ai_connections import AREAS, NotSaved, ServerNotNamed, default_moved
 from ..services.settings import (
     get_ai_budget,
     get_ai_prices,
@@ -47,6 +47,17 @@ def _base_url_error(area, provider, base_url):
         "LLM_ALLOW_INSECURE_LAN", False))[1]
 
 
+def _default_url_error(area, provider, data):
+    """Why a key or confirmation with a blank base URL cannot be used, or None: the
+    page sends the default it showed as ``defaultUrl``, and that has changed since."""
+    if (data.get("defaultUrl") and (data.get("apiKey") or data.get("confirmKey"))
+            and not str(data.get("baseUrl") or "").strip()
+            and default_moved(saving_provider(current_group().id, area, provider),
+                              str(data["defaultUrl"]))):
+        return ServerNotNamed.message
+    return None
+
+
 @bp.get("/assistant/config")
 @login_required
 def config():
@@ -79,7 +90,8 @@ def get_job_settings_endpoint():
 @owner_required
 def put_job_settings_endpoint():
     """Set the async-job AI preference (owner only). Body:
-    {enrich:{provider,model,baseUrl,apiKey?,clearApiKey?,confirmKey?}, organize:{...}}.
+    {enrich:{provider,model,baseUrl,defaultUrl?,apiKey?,clearApiKey?,confirmKey?},
+    organize:{...}}. defaultUrl: see _default_url_error.
     An omitted field is left alone; blank provider = same as chat. The key is never
     returned, only `apiKeySet` and what `connections` says about it."""
     data = request.get_json(force=True) or {}
@@ -89,7 +101,8 @@ def put_job_settings_endpoint():
             continue
         if blk.get("provider") and str(blk["provider"]) not in assistant.PROVIDER_CHOICES:
             return jsonify({"error": f"unknown provider {blk['provider']!r}"}), 422
-        err = _base_url_error(area, blk.get("provider"), str(blk.get("baseUrl") or ""))
+        err = (_base_url_error(area, blk.get("provider"), str(blk.get("baseUrl") or ""))
+               or _default_url_error(area, blk.get("provider"), blk))
         if err:
             return jsonify({"error": f"{area}: {err}"}), 422
     try:
@@ -112,8 +125,8 @@ def get_settings():
 @owner_required
 def put_settings():
     """Persist the chat provider from the UI (overrides the add-on/env default).
-    Body: { provider, baseUrl, model, apiKey?, confirmKey?, dailyBudgetTokens?,
-    tokenPrices?, aiUsageKeepDays? }.
+    Body: { provider, baseUrl, defaultUrl?, model, apiKey?, confirmKey?,
+    dailyBudgetTokens?, tokenPrices?, aiUsageKeepDays? }.
     A blank/omitted apiKey is left unchanged; blank provider/baseUrl/model fall
     back to the add-on default. baseUrl and apiKey are saved for the provider sent
     (else the current one); confirmKey accepts an earlier version's key for them.
@@ -136,6 +149,9 @@ def put_settings():
         if err:
             return jsonify({"error": err}), 422
         kwargs["base_url"] = str(data["baseUrl"] or "")
+    err = _default_url_error("chat", provider, data)
+    if err:
+        return jsonify({"error": err}), 422
     if "model" in data:
         kwargs["model"] = str(data["model"] or "")
     if "agentId" in data:
@@ -223,7 +239,8 @@ def list_models():
     ok, err = _llm_url_ok(data.get("baseUrl") or "",
                           allow_insecure_lan=current_app.config.get(
                               "LLM_ALLOW_INSECURE_LAN", False))
-    if not ok:
+    err = err if not ok else _default_url_error(area, provider, data)
+    if err:
         return jsonify({"error": err}), 422
     return jsonify(assistant.list_models(
         provider=provider, base_url=data.get("baseUrl"), api_key=data.get("apiKey"),
@@ -245,6 +262,9 @@ def test_connection():
     provider = data.get("provider")
     if provider is not None and str(provider) not in assistant.PROVIDER_CHOICES:
         return jsonify({"error": "unknown provider"}), 422
+    err = _default_url_error("chat", provider, data)
+    if err:
+        return jsonify({"error": err}), 422
     return jsonify(assistant.test_connection(
         provider=provider, base_url=data.get("baseUrl"), api_key=data.get("apiKey")))
 

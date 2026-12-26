@@ -45,6 +45,14 @@ def _set(gid, key, value):
         db.session.add(Setting(group_id=gid, key=key, value=value))
 
 
+def _save(gid, rows):
+    """Upsert rows and commit. Locked, or two first saves would both insert."""
+    ai_connections.lock(gid)
+    for key, value in rows.items():
+        _set(gid, key, value)
+    db.session.commit()
+
+
 def set_llm(gid, provider=None, base_url=None, api_key=None, model=None, agent_id=None,
             confirm_key=False):
     """Upsert LLM settings. Any arg left as None is untouched; a string (incl. '')
@@ -79,8 +87,7 @@ def get_currency(gid):
 
 
 def set_currency(gid, code):
-    _set(gid, CURRENCY_KEY, (code or "").strip().upper()[:8])
-    db.session.commit()
+    _save(gid, {CURRENCY_KEY: (code or "").strip().upper()[:8]})
 
 
 CHAT_STREAM_KEY = "chat_streaming"
@@ -95,8 +102,7 @@ def get_chat_stream(gid):
 
 
 def set_chat_stream(gid, on):
-    _set(gid, CHAT_STREAM_KEY, "true" if on else "false")
-    db.session.commit()
+    _save(gid, {CHAT_STREAM_KEY: "true" if on else "false"})
 
 
 # --- Async-job AI preference (background work, separate from chat) ----------
@@ -200,8 +206,7 @@ def get_ai_budget(gid):
 def set_ai_budget(gid, n):
     """Set the daily AI token budget, or clear it with None. The API layer
     validates the value (whole number >= 0) before it gets here."""
-    _set(gid, AI_BUDGET_KEY, "" if n is None else str(int(n)))
-    db.session.commit()
+    _save(gid, {AI_BUDGET_KEY: "" if n is None else str(int(n))})
 
 
 def get_ai_prices(gid):
@@ -219,8 +224,7 @@ def get_ai_prices(gid):
 def set_ai_prices(gid, prices):
     """Store the price table ({} clears). The API layer validates the shape
     (object of non-negative numeric in/out rates) before it gets here."""
-    _set(gid, AI_PRICES_KEY, json.dumps(prices or {}, sort_keys=True))
-    db.session.commit()
+    _save(gid, {AI_PRICES_KEY: json.dumps(prices or {}, sort_keys=True)})
 
 
 # Retention for the usage ledger (ai_usage_daily): how many days of rows
@@ -282,8 +286,7 @@ def set_ai_usage_keep_days(gid, value):
             raise ValueError("ai_usage_keep_days must be a whole number >= 0") from None
         if n < 0:
             raise ValueError("ai_usage_keep_days must be a whole number >= 0")
-    _set(gid, AI_USAGE_KEEP_DAYS_KEY, str(n))
-    db.session.commit()
+    _save(gid, {AI_USAGE_KEEP_DAYS_KEY: str(n)})
     return n
 
 
@@ -293,8 +296,5 @@ def get_mymeal_overrides(gid):
 
 
 def set_mymeal(gid, url=None, token=None):
-    if url is not None:
-        _set(gid, "mymeal_url", url.strip())
-    if token is not None:
-        _set(gid, "mymeal_token", token)
-    db.session.commit()
+    rows = {"mymeal_url": url if url is None else url.strip(), "mymeal_token": token}
+    _save(gid, {k: v for k, v in rows.items() if v is not None})

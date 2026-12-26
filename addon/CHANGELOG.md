@@ -7,7 +7,8 @@ CI** on every release push, so Home Assistant always sees an update.
 
 **Check your AI and myMeal settings after this update.** API keys now go only to
 the server they were set up for. Most installs need no change. If chat, background
-tasks or myMeal stop working, one of these is the likely reason:
+tasks or myMeal stop working, one of these is the likely reason (the first two
+already apply since 1.6.47):
 
 - **You typed a base URL or picked a provider in Edibl, but the key is in the
   add-on options (`llm_api_key`).** That key is now sent only to the add-on's own

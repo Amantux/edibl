@@ -203,3 +203,25 @@ def test_a_label_with_another_size_says_so(app_url, phone):
     phone.get_by_role("button", name="Check", exact=True).click()
     s = phone.get_by_role("dialog", name="Item actions")
     s.get_by_text("1 tin holds about 400 g").wait_for()
+
+
+def test_slow_lists_do_not_take_the_cursor_or_the_answer_away(app_url, phone):
+    phone.set_viewport_size({"width": 390, "height": 700})
+    phone.add_init_script("""const real = window.fetch
+        window.fetch = async (url, o) => {
+          if (/products.suggestions/.test(url)) await new Promise((r) => setTimeout(r, 3500))
+          return real(url, o)
+        }""")
+    with phone.expect_response("**/products/suggestions"):
+        phone.goto(f"{app_url}/#/stock?add=1")
+        phone.wait_for_function("() => document.activeElement?.placeholder === 'e.g. Organic milk'")
+        phone.get_by_role("button", name="More options").click()
+        phone.get_by_label("Barcode").fill("4000000000103")
+        phone.get_by_label("Barcode").press("Enter")
+        line = phone.get_by_text("Barcode not recognized")
+        line.wait_for()
+    phone.get_by_label("Condition").wait_for()
+    phone.wait_for_timeout(300)
+    assert phone.evaluate("document.activeElement.placeholder") == "scan or type"
+    box, sheet = line.bounding_box(), phone.locator(".modal").last.bounding_box()
+    assert box["y"] + box["height"] <= sheet["y"] + sheet["height"] + 1

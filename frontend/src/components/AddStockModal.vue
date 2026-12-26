@@ -194,7 +194,8 @@ let zxingControls = null
 const label = ref({ barcode: '' })     // { packSize, allergens, nutrition }: what the label of a scanned pack says
 const scanned = ref({ code: '', says: '' })          // the last code looked up, once each
 const scanLine = ref(null)
-watch(() => scanned.value.says, (says) => { if (says) scanLine.value?.scrollIntoView({ block: 'nearest' }) }, { flush: 'post' })
+// Again when the lists arrive: they add a field above it.
+watch([() => scanned.value.says, loaded], ([says]) => { if (says) scanLine.value?.scrollIntoView({ block: 'nearest' }) }, { flush: 'post' })
 async function lookupBarcode() {
   const code = (form.value.barcode || '').trim()
   if (!code || code === scanned.value.code) return
@@ -317,9 +318,9 @@ watch(() => props.modelValue, async (v) => {
   guessedUnit = 'count'
   scanned.value = { code: '', says: '' }
   classifyHint.value = ''
+  await nextTick(); nameInput.value?.focus()     // before the lists: later it would take the cursor away
   if (!loaded.value) await loadData(); else loadData()  // first open awaits; later refresh in bg
   if (props.initialName) { form.value.productName = props.initialName; onNameChange() }
-  await nextTick(); nameInput.value?.focus()
 }, { immediate: true })
 </script>
 

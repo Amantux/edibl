@@ -1,8 +1,9 @@
 <script setup>
 // What one clove, slice or egg weighs: a list, with one row open for editing. The
 // parent saves; `rows` can hold a half-filled row, which rowProblem() names.
-import { computed, nextTick, onMounted, ref, useId } from 'vue'
+import { computed, nextTick, onMounted, ref, toRaw, useId, watch } from 'vue'
 import { itemLine, oneOf, withUnit } from '../utils/measure'
+import FoundFrom from './FoundFrom.vue'
 
 const props = defineProps({
   modelValue: { type: Array, required: true },       // [{ item, weight, weightUnit, source }]
@@ -29,13 +30,17 @@ const offer = computed(() => props.listed.find((l) => l.item === row.value?.item
 const offered = computed(() => offer.value && row.value.source === 'listed'
   && Number(row.value.weight) === offer.value.weight && row.value.weightUnit === offer.value.weightUnit)
 
+let mine = null                    // the list as this component last sent it
+function send(rows) { mine = rows; emit('update:modelValue', rows) }
+// The form put a looked-up item in: the open row may be another one now, so close it.
+watch(() => props.modelValue, (rows) => { if (toRaw(rows) !== mine) open.value = -1 })
 function patch(change) {
-  emit('update:modelValue', props.modelValue.map((r, i) => (i === open.value ? { ...r, ...change } : r)))
+  send(props.modelValue.map((r, i) => (i === open.value ? { ...r, ...change } : r)))
 }
 async function add() {
   // An empty row left open is used again instead of stacking up.
   const kept = props.modelValue.filter((r) => r.item || r.weight)
-  emit('update:modelValue', [...kept, { item: '', weight: '', weightUnit: 'g', source: 'person' }])
+  send([...kept, { item: '', weight: '', weightUnit: 'g', source: 'person' }])
   open.value = kept.length
   naming.value = false
   await nextTick()
@@ -49,7 +54,7 @@ async function change(i) {
   weightBox.value?.focus()
 }
 async function remove(i) {
-  emit('update:modelValue', props.modelValue.filter((_, n) => n !== i))
+  send(props.modelValue.filter((_, n) => n !== i))
   open.value = -1
   await nextTick()
   addButton.value?.focus()
@@ -68,10 +73,11 @@ async function other() {
 </script>
 
 <template>
-  <div class="iw">
+  <div class="iw" tabindex="-1">
     <ul v-if="modelValue.length" class="iw-list">
       <template v-for="(r, i) in modelValue" :key="i">
-        <li v-if="i !== open" class="iw-row"><strong>{{ itemLine(r) || r.item }}</strong>
+        <li v-if="i !== open" class="iw-row"><span class="iw-said"><strong>{{ itemLine(r) || r.item }}</strong>
+            <FoundFrom v-if="r.source === 'found' && r.found" :found="r.found" /></span>
           <button type="button" class="linkbtn" :aria-label="`Change the weight of ${oneOf(r.item)}`" @click="change(i)">Change</button>
           <button type="button" class="linkbtn quiet" :aria-label="`Remove the weight of ${oneOf(r.item)}`" @click="remove(i)">Remove</button></li>
       </template>
@@ -110,7 +116,9 @@ async function other() {
 <style scoped>
 .iw-list { list-style: none; margin: 0 0 8px; padding: 0; }
 .iw-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; font-size: .9rem; }
-.iw-row strong { flex: 1 1 160px; font-weight: 600; overflow-wrap: anywhere; }
+.iw-said { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.iw-row strong { font-weight: 600; }
+.iw { outline: none; }
 .iw .linkbtn { min-height: 44px; }
 .iw .quiet { color: var(--muted); }
 .iw-edit { outline: none; padding-top: 4px; }

@@ -458,6 +458,12 @@ def _flour(client, volume="1 cup", unit="g"):
     return next(s for s in options["similar"] if s["foodKey"] == FLOUR)["weights"][volume][unit]
 
 
+def test_the_form_knows_whether_a_barcode_is_looked_up(app, auth_client):
+    for on in (False, True):
+        app.config["BARCODE_LOOKUP"] = on
+        assert auth_client.get(f"{API}/own-foods/measures").get_json()["barcodeLookup"] is on
+
+
 def test_the_quick_fills_are_foodcores_figures(auth_client):
     options = auth_client.get(f"{API}/own-foods/measures").get_json()
     assert [v["label"] for v in options["volumes"]] == [

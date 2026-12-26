@@ -215,7 +215,7 @@ def kind(cfg) -> str:
 
 
 def search(cfg, food, budget) -> list[Evidence]:
-    """Up to MAX_SOURCES excerpts about ``food`` (name, brand, barcode, category)."""
+    """Up to MAX_SOURCES excerpts about ``food`` (name, brand, barcode)."""
     how = {"ollama": _ollama, "anthropic": _anthropic, "openai": _openai}.get(kind(cfg))
     if how is None:
         raise SearchUnavailable("search_unsupported")

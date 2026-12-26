@@ -484,7 +484,31 @@ def test_a_refused_add_keeps_nothing(auth_client, app, scan, name, code):
         assert scan(code=OTHER)["remembered"]["packIs"] == "otherBarcode"      # still asked
 
 
-def test_a_cleared_food_does_not_come_back_through_another_barcode(auth_client, scan):
+def test_another_product_under_the_code_does_not_take_the_other_barcodes(auth_client, scan):
+    pid = scan()["product"]["id"]
+    match(auth_client, pid)
+    scan(code=OTHER)
+    gone(auth_client, pid)
+    scan("Cheese")
+    assert seen_at(auth_client, OTHER)["found"] is False
+    assert identity(auth_client, scan(code=OTHER)["product"]["id"])["foodKey"] == HONEY
+
+
+def test_other_barcodes_stay_in_their_household(auth_client, second_client, scan):
+    pid = scan()["product"]["id"]
+    match(auth_client, pid)
+    scan(code=OTHER)
+    gone(auth_client, pid)
+    body = {"name": "Beans", "quantity": 1, "unit": "tin"}
+    theirs = second_client.post(f"{API}/stock", json={**body, "barcode": CODE}).get_json()
+    second_client.post(f"{API}/stock", json={**body, "barcode": "5000157024500"})
+    gone(second_client, theirs["product"]["id"])
+    second_client.post(f"{API}/stock", json={**body, "barcode": CODE})
+    assert seen_at(auth_client, OTHER)["found"] is False
+    assert identity(auth_client, scan(code=OTHER)["product"]["id"])["foodKey"] == HONEY
+
+
+def test_a_cleared_food_does_not_come_back_through_another_barcode(auth_client, app, scan):
     pid = scan()["product"]["id"]
     match(auth_client, pid)
     pack(auth_client, pid)
@@ -494,6 +518,8 @@ def test_a_cleared_food_does_not_come_back_through_another_barcode(auth_client, 
     assert identity(auth_client, pid)["foodKey"] == HONEY
     assert seen_at(auth_client, OTHER)["product"]["id"] == pid
     assert identity(auth_client, pid)["remembered"]["pack"] == "otherBarcode"
+    with app.app_context():                                    # only one row holds the food
+        assert [r.barcode for r in db.session.query(RememberedBarcode) if r.food_key] == [CODE]
     auth_client.delete(f"{API}/products/{pid}/food-identity")
     gone(auth_client, pid)
     for code in (OTHER, CODE):

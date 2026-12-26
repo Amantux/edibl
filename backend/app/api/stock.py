@@ -5,7 +5,7 @@ from decimal import Decimal
 from flask import Blueprint, request, jsonify, abort
 from sqlalchemy.exc import IntegrityError
 
-from ..extensions import begin_write, db, limiter
+from ..extensions import db, limiter
 from ..utils import to_int, to_positive_float
 from ..models import (StockLot, Product, Location, ConsumptionEvent, InventoryEvent,
                       Detection, utcnow, STORAGE_METHODS, PACKAGE_STATES, QUANTITY_KINDS)
@@ -139,7 +139,6 @@ def _resolve_product(data):
     # Flush under a SAVEPOINT: a concurrent add of the same (group, barcode) can trip
     # the partial unique index (uq_products_group_barcode). On that race, reuse the
     # product that won the barcode rather than surfacing a 500.
-    begin_write()
     sp = db.session.begin_nested()
     try:
         db.session.flush()

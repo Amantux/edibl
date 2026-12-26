@@ -252,8 +252,7 @@ def data_import():
     for st in data.get("stock", []):
         prod = st.get("product") or {}
         name = (prod.get("name") or "").strip()
-        # A lot carries no barcode, so its product would be made without one after all.
-        p = None if name in left_out else _product(name, prod)
+        p = _product(name, prod)
         if not p:
             skip("stock", name, left_out.get(name, NO_NAME))
             continue

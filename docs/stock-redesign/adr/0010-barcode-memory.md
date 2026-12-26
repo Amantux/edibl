@@ -25,9 +25,22 @@ size, another shop), which was never stored anywhere although the screen promise
 - **This does not break "nothing is matched at creation".** That rule is about guesses from a name.
   This puts back a person's own answer about this very barcode, says so when the item is added and
   in its details, and stays marked until somebody answers there.
+- **Every pack has its own label.** Another barcode is another pack, and its label can declare
+  something else. A scan of it looks its own label up and tells only that, or "not read". What a
+  label says is stored on the product under the barcode it was read for, and the product shows the
+  most serious of them for each allergen. A pack whose label nobody read is counted
+  (`unreadPacks`) and said on the page. Labels go with the product when it is deleted. Nutrition is
+  the own barcode's only: two packs cannot be added up or compared.
+- **Numbers a shop or a region gives out itself are not remembered** (GS1 General Specifications,
+  release 26, tables 1-4 to 1-6: EAN-13 with 02, 04, 20-29 or 0000000, UPC-A with 2 or 4, EAN-8 with
+  0 or 2). A UPC-E also has eight digits and starts with 0; the check digit tells them apart.
+- **Until a weight question is answered, the weight is an estimate** for cooking, the plan,
+  `unitWeights` and MCP. If the label gives another size, the message says which.
+- **A product that is back takes its other barcodes over**, without their copy of its food, so a
+  food cleared later cannot return through them.
 - **An old pack weight is never used silently.** If the label gives another net weight (more than
   3% off) it is dropped, and the screen says what it was. If the label gives none, it is brought back
-  marked, and the details ask "Same size pack?" until somebody taps "It fits" or changes it.
+  marked, and the details ask "Same size pack?" until somebody taps "Same size" or changes it.
 - **A second barcode** leads to its product from then on. The pack weight was given for the first
   one, so the message says so and the details ask whether it fits until somebody answers, unless the
   label gives the same weight. The product still has one pack weight. The form says that a change is for every pack of the
@@ -38,6 +51,13 @@ size, another shop), which was never stored anywhere although the screen promise
 ## API
 - `GET /products/barcode/<code>`: `remembered: {food, noneFit, pack}` for a deleted product. Without a
   lookup its name and brand come as a `suggestion` with `source: "remembered"`.
+- For another barcode of a product here it answers with `otherBarcode: true`, that pack's own
+  `allergens` and `nutrition` (null: not read) in `product`, and `label`, to be sent along with
+  `POST /stock`.
+- Product `allergens` gained `labelsRead` and `unreadPacks`; `packWeight` gained `unsure`.
+- A barcode that is no text, or too long, is a 400 everywhere. Spaces are dropped.
+- `POST /import` lists a product whose barcode is in use, and its stock, in `skipped`.
+- `POST /stock/bulk` answers with `remembered: [{name, ...}]`.
 - `POST /stock` takes `packSize` (the label's text) and answers with `remembered`: the same, and
   `packIs`: `remembered`, `otherSize` (not used) or `otherBarcode` (in use, please check). Else null.
 - `GET /products/<id>/food-identity`: `remembered: {food: bool, pack: "", "remembered" or

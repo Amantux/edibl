@@ -22,9 +22,9 @@ Some rows are wrong, and only the person can tell. So the form has to (`FoodLook
 
 | Field | |
 |---|---|
-| `productId` | Optional. A product of this household; its saved name, brand, barcode and category are the starting point. Its saved label text and matched food count only while the name and barcode sent are the saved ones. Another household's is a 404. |
-| `name`, `brand`, `barcode`, `category` | Optional text. A field that is sent replaces the product's. A name or a barcode is required. |
-| `image` | Optional base64 JPEG or PNG of the label, 5 MB at most, `data:` prefix allowed. Its metadata (GPS, orientation) is removed, so draw the photo upright on a canvas first. |
+| `productId` | Optional. A product of this household; its saved name, brand and barcode are the starting point. Its saved label text and matched food count only while the name and barcode sent are the saved ones. Another household's is a 404. |
+| `name`, `brand`, `barcode` | Optional text. A field that is sent replaces the product's. A name or a barcode is required. |
+| `image` | Optional base64 JPEG or PNG of the label, 5 MB at most, `data:` prefix allowed. Its metadata (GPS, orientation) is removed, so draw the photo upright on a canvas first. Without `web`, the packet is not looked up again (`not_asked`). |
 | `web` | `true` searches the web as well. It costs money at the AI or search provider, so it never runs unless it is asked for: give it its own button. |
 
 It can take up to about 90 seconds. Errors carry an `error` to show: 422 for a bad
@@ -37,7 +37,7 @@ busy.
 
 ```json
 {
-  "query": {"name": "Tahini", "brand": "Sunita", "category": "condiment", "barcode": ""},
+  "query": {"name": "Tahini", "brand": "Sunita", "barcode": ""},
   "description": {"text": "Tahini", "sources": ["s1"]},
   "measures": [
     {"amount": 1, "unit": "tbsp", "grams": 15, "gramsPerMl": 1.014,
@@ -144,6 +144,10 @@ there), `empty` (looked, found nothing), `skipped` or `failed`. `message` can be
 Home Assistant is left out even with a search key: its agent can control the house, so
 it must not read text from strangers' web pages.
 
-Only the name, brand, barcode and category are sent out, and the photo if there is one.
+A search sends the name, brand and barcode with fixed instructions, and nothing else. The
+category is not sent: it is free text and can be about a person. A photo lookup sends only the
+photo and fixed instructions. With `EDIBL_BARCODE_LOOKUP` on, a lookup of the packet, also the
+free one, sends the barcode to Open Food Facts; the form says so before the tap, from
+`barcodeLookup` in `GET /own-foods/measures`.
 Each search is charged by the vendor on top of tokens, which Edibl's cost view does not
 include.

@@ -99,6 +99,7 @@ def test_a_paid_search_is_its_own_button_and_each_weight_keeps_its_page(app_url,
     sheet.get_by_role("button", name="Search the web").click()
     sheet.get_by_text("“Net weight 400 g”").wait_for()
     assert lookup.all[1:] == [{"productId": pid, "web": True}]
+    sheet.get_by_role("status").get_by_text("2 weights found.").wait_for()
     # A stranger's title is text, and its page is a link.
     link = sheet.get_by_role("link", name="<b>Sunita</b> Tahini (shop.example)").first
     assert link.get_attribute("href") == PAGE["url"]
@@ -122,6 +123,40 @@ def test_a_paid_search_is_its_own_button_and_each_weight_keeps_its_page(app_url,
     sheet.get_by_role("button", name="Go to it: Drained weight: 240 g").click()
     assert sheet.get_by_label("Drained weight (optional)").evaluate("e => e === document.activeElement")
     assert len(lookup.all) == 2
+
+
+def test_a_number_typed_over_a_found_one_is_their_own(app_url, phone, lookup):  # noqa: F811
+    pid = _add(app_url, "Zz typed paste")
+    now = _identity(app_url, pid)["state"]
+    _api(app_url, "POST", f"/products/{pid}/food-identity/own", {"name": "Zz typed paste", "expected": now})
+    sheet = _sheet(phone, app_url, "Zz typed paste")
+    sheet.get_by_role("button", name="Edit this food").click()
+    sheet.get_by_role("button", name="Look it up").click()
+    sheet.get_by_role("button", name="Search the web").click()
+    sheet.get_by_role("button", name="Use 1 cup: 320 g").click()
+    sheet.get_by_role("button", name="Change the weight", exact=True).click()
+    sheet.get_by_label("1 cup weighs").fill("300")
+    sheet.get_by_role("button", name="Save changes").click()
+    sheet.get_by_text("1 cup weighs 300 g").wait_for()
+    [m] = _identity(app_url, pid)["food"]["measures"]
+    assert (m["source"], m["weight"], m.get("found")) == ("person", 300, None)
+
+
+@pytest.mark.parametrize("on, code, said", [(True, "5000157024671", 1), (False, "5000157024688", 0),
+                                            (True, "", 0)])
+def test_it_says_when_the_barcode_goes_to_open_food_facts(app_url, phone, lookup, on, code, said):  # noqa: F811
+    name = f"Zz packet {on} {len(code)}"
+    _api(app_url, "POST", "/stock", {"name": name, "quantity": 1, "unit": "tin", "barcode": code})
+
+    def options(route):
+        r = route.fetch()
+        assert r.json()["barcodeLookup"] is False
+        route.fulfill(json={**r.json(), "barcodeLookup": on})
+    phone.route("**/api/v1/own-foods/measures", options)
+    sheet = _sheet(phone, app_url, name)
+    sheet.get_by_role("button", name="Add a pack weight").click()
+    sheet.get_by_text("Checks the packet and the list of foods. This is free.").wait_for()
+    assert sheet.get_by_text("It sends the barcode to Open Food Facts.").count() == said
 
 
 def test_an_item_and_a_spoonful_side_by_side(app_url, phone, lookup):  # noqa: F811
@@ -163,13 +198,16 @@ def test_a_search_can_be_stopped_and_is_never_repeated_by_itself(app_url, phone,
     sheet.get_by_label("Search the web for").fill("butter beans")
     sheet.get_by_role("button", name="Search the web").click()
     sheet.get_by_text("This can take up to 90 seconds").wait_for()
+    here = "() => document.activeElement.classList.contains('fl-panel')"
+    phone.wait_for_function(here)               # the button is gone, the place is not lost
     assert sheet.get_by_role("button", name="Search the web").count() == 0    # one at a time
     # It goes on while the form is closed.
     sheet.get_by_role("button", name="Cancel").click()
     sheet.get_by_role("button", name="Add a pack weight").click()
     sheet.get_by_role("button", name="Show what was found").click()
     sheet.get_by_role("button", name="Stop").click()
-    sheet.get_by_text("Search stopped. You may still be charged for it.").wait_for()
+    sheet.get_by_role("status").get_by_text("Search stopped. You may still be charged for it.").wait_for()
+    phone.wait_for_function(here)
     assert [b.get("name") for b in lookup.all] == [None, "butter beans"]
 
 

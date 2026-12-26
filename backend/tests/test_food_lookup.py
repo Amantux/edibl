@@ -584,6 +584,7 @@ def test_a_photo_row_says_so_until_a_page_says_the_same(auth_client, wire, use):
     m, = ask(auth_client, image=raw)["measures"]
     assert (m["quote"], m["caution"], len(m["sources"])) == (
         "Serving size 1 tbsp (15 g)", [], 2)
+    assert "division" not in m          # like every other measure
 
 
 @pytest.mark.parametrize("printed, grams, division", [
@@ -627,13 +628,13 @@ def test_a_weight_far_from_foodcores_says_so(auth_client, wire, use, grams, caut
 
 # --- privacy ----------------------------------------------------------------------
 
-def test_only_the_four_public_fields_leave(app, auth_client, wire, use, gid):
+def test_only_the_three_public_fields_leave(app, auth_client, wire, use, gid):
     """Everything else the household has is a canary; none may be in any request."""
     with app.app_context():
         db.session.get(Group, gid).name = "CANARY-household"
         db.session.query(User).filter_by(group_id=gid).first().name = "CANARY-user"
         loc = Location(name="CANARY-location", group_id=gid)
-        p = Product(name="Tahini", brand="Sunita", barcode="5000000000001", category="condiment",
+        p = Product(name="Tahini", brand="Sunita", barcode="5000000000001", category="CANARY-category",
                     notes="CANARY-notes", family="CANARY-family", search_text="CANARY-search",
                     nutrition={"servingSize": "CANARY"}, group_id=gid)
         db.session.add_all([loc, p])
@@ -651,11 +652,45 @@ def test_only_the_four_public_fields_leave(app, auth_client, wire, use, gid):
     everything = json.dumps(wire.requests)
     for private in ("CANARY", "7331", gid, pid, "t@t.com"):
         assert private not in everything
-    food = {"name": "Tahini", "brand": "Sunita", "category": "condiment",
-            "barcode": "5000000000001"}
-    claude = json.loads(wire.sent_to("/v1/messages")[0][2])["messages"][0]["content"]
-    assert json.loads(claude) == food
-    assert json.loads(json.loads(wire.sent_to("/responses")[0][2])["input"]) == food
+    # The whole body of each search: these three, and what is the same for every food.
+    food = {"name": "Tahini", "brand": "Sunita", "barcode": "5000000000001"}
+    model = lambda part: json.loads(wire.sent_to(part)[0][2])["model"]  # noqa: E731
+    assert json.loads(wire.sent_to("/v1/messages")[0][2]) == {
+        "model": model("/v1/messages"), "max_tokens": food_web_search._SEARCH_TOKENS,
+        "system": food_web_search._SYSTEM,
+        "messages": [{"role": "user", "content": json.dumps(food)}],
+        "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 2}]}
+    assert json.loads(wire.sent_to("/responses")[0][2]) == {
+        "model": model("/responses"), "instructions": food_web_search._SYSTEM,
+        "input": json.dumps(food),
+        "tools": [{"type": "web_search", "search_context_size": "low"}],
+        "tool_choice": "required", "max_tool_calls": 2,
+        "max_output_tokens": food_web_search._SEARCH_TOKENS, "store": False,
+        "include": ["web_search_call.results"]}
+    assert json.loads(wire.sent_to("/api/web_search")[0][2]) == {
+        "query": "Sunita Tahini serving size tablespoon cup grams net weight", "max_results": 5}
+    # The model that reads the pages gets the pages as well.
+    read = json.loads(wire.sent_to("/v1/messages")[1][2])
+    asked = json.loads(read["messages"][0]["content"])
+    assert read["system"] == food_lookup._READ_SYSTEM and asked["food"] == food
+    assert set(asked) == {"food", "excerpts"} and set(read) <= {
+        "model", "max_tokens", "system", "messages"}
+
+
+def test_a_photo_lookup_sends_only_the_photo(app, auth_client, wire, use):
+    app.config["BARCODE_LOOKUP"] = True
+    use("anthropic")
+    photo = _b64(_jpeg((0xDB, b"t")))
+    out = ask(auth_client, image=photo, web=False, barcode="5000000000001")
+    (_, _, body), = wire.requests               # the packet is not looked up again
+    body = json.loads(body)
+    assert body["system"] == food_lookup._PHOTO_SYSTEM
+    [message] = body["messages"]
+    assert message["content"] == [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": photo}},
+        {"type": "text", "text": "Copy the weights from this packet."}]
+    assert out["status"]["packet"]["reason"] == "not_asked"
+    assert "Tahini" not in json.dumps(body) and "5000000000001" not in json.dumps(body)
 
 
 def _jpeg(*segments):

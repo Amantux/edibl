@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asMeasure, foundOf, groups, itemName, itemNow, merge, notes, resolved, webLink, withItem } from '../lookup'
+import { asMeasure, ending, foundOf, groups, itemName, itemNow, merge, notes, resolved, webLink, withItem } from '../lookup'
 import { foodChanges, itemChanges, itemLine, packLine, volumeOf } from '../measure'
 
 const tbsp = 14.78676478125
@@ -73,6 +73,21 @@ describe('a second lookup', () => {
     expect(again.measures.map((m) => m.grams)).toEqual([15])
     const photo = resolved(answer({ status: { photo: ok }, measures: [spoon(15, 's1'), spoon(18, 's1')] }))
     expect(merge(resolved(answer(web)), photo).measures).toHaveLength(2)
+  })
+  it('keeps what the packet said when only a photo was read', () => {
+    const packet = resolved(answer({ measures: [spoon(15, 's1')] }))
+    const photo = merge(packet, resolved(answer({ status: { packet: not, photo: ok } })))
+    expect(photo.measures.map((m) => m.grams)).toEqual([15])
+    expect(photo.status.packet).toEqual(ok)
+    expect(merge(packet, resolved(answer())).measures).toEqual([])      // asked again: replaced
+  })
+  it('says how it ended', () => {
+    const state = { problem: '', result: {} }
+    expect(ending({ problem: '', result: null }, 0, false)).toBe('')
+    expect(ending(state, 1, true)).toBe('1 weight found.')
+    expect(ending(state, 2, true)).toBe('2 weights found.')
+    expect(ending(state, 0, true)).toBe('No weight found for this form.')
+    expect(ending({ ...state, problem: 'Search stopped.' }, 2, true)).toBe('Search stopped.')
   })
   it('gives the reason of each source with nothing, but not of one with its own button', () => {
     const empty = { status: 'empty', reason: 'no_standard_food', message: 'No exact match for this name.' }

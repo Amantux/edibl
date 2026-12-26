@@ -198,7 +198,7 @@ def _in_scope(gid):
                     ConsumptionEvent.outcome.notin_(LOSS_OUTCOMES))
             .group_by(ConsumptionEvent.product_id).subquery())
     return (db.session.query(
-                Product.id, Product.name, Product.brand, Product.family,
+                Product.id, Product.name, Product.brand, Product.barcode, Product.family,
                 Product.food_key, Product.food_key_dataset_version,
                 Product.food_match_dismissed_at,
                 FoodConcept.canonical_name.label("concept"),
@@ -247,7 +247,8 @@ def _page(gid, limit: int, offset: int) -> dict:
     for row, status in waiting[offset:offset + limit]:
         current = food_reference.food_name(row.food_key) if status == "stale" else None
         items.append({
-            "product": {"id": row.id, "name": row.name, "brand": row.brand or ""},
+            "product": {"id": row.id, "name": row.name, "brand": row.brand or "",
+                        "barcode": row.barcode or ""},
             "status": status, "uses": row.uses, "inStock": row.lots > 0,
             # What this card shows; sent back with the answer so it cannot land on
             # a product somebody else has answered meanwhile.

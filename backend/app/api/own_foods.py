@@ -1,5 +1,5 @@
 """Foods the household describes itself (services.own_foods has the rules)."""
-from flask import Blueprint, abort, jsonify, request
+from flask import Blueprint, abort, current_app, jsonify, request
 
 from ..auth import current_group, login_required
 from ..services import food_reference, item_weights, own_foods
@@ -28,7 +28,9 @@ def taken(food, product_name="", fits=True):
 @login_required
 def measure_options():
     """The form's choices: volumes, weights, and what similar foods weigh."""
-    return jsonify(own_foods.measure_options())
+    return jsonify({**own_foods.measure_options(),
+                    # "Look it up" then sends a barcode to Open Food Facts, and says so.
+                    "barcodeLookup": bool(current_app.config.get("BARCODE_LOOKUP"))})
 
 
 @bp.get("/own-foods/<food_key>")

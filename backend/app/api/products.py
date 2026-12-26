@@ -266,6 +266,17 @@ def set_pack_weight(product_id):
     return jsonify({"packWeight": item_weights.pack_out(p)})
 
 
+@bp.post("/products/<product_id>/pack-weight/confirm")
+@login_required
+def confirm_pack_weight(product_id):
+    """A person looked at a remembered pack weight and it fits, so stop asking."""
+    from ..services import item_weights
+    p = _get(product_id)
+    barcode_memory.answered(p.id, barcode_memory.PACK)
+    db.session.commit()
+    return jsonify({"packWeight": item_weights.pack_out(p)})
+
+
 @bp.get("/products/<product_id>/food-identity")
 @login_required
 def food_identity(product_id):
@@ -302,6 +313,7 @@ def food_identity(product_id):
         "packWeight": item_weights.pack_out(p),
         # Put back from an earlier answer about this barcode, and not looked at since.
         "remembered": barcode_memory.on(p),
+        "barcode": p.barcode or "",
     }
     suggest = bool(request.args.get("suggest"))
     if suggest:

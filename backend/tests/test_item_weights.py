@@ -303,14 +303,14 @@ def test_stock_tells_other_apps_what_one_weighs(auth_client, stocked):
 
 def test_an_export_carries_the_weights(auth_client, second_client, app, stocked):
     stocked("Garlic", 100, "g", GARLIC)
-    weigh(auth_client, GARLIC, one("clove", 3, source="listed"))
+    weigh(auth_client, GARLIC, one("clove", 3, source="listed"), one("bulbs", 99))
     tin = stocked("Tomatoes", 1, "tin")
     auth_client.put(f"{API}/products/{tin}/pack-weight",
                     json={"unit": "tin", "net": 400, "drained": 240, "weightUnit": "g"})
     auth_client.post(f"{API}/products/{stocked('Paste', 1, 'g')}/food-identity/own",
                      json={"name": "Gochujang", "items": [one("tube", 90)]})
     file = auth_client.get(f"{API}/export").get_json()
-    weigh(second_client, GARLIC, one("bulb", 40))
+    weigh(second_client, GARLIC, one("bulb", 40))        # already there: an import adds only
     file["itemWeights"] += ["junk", {"foodKey": 5}, {"foodKey": GARLIC, "item": "cup", "weight": 1}]
     second_client.post(f"{API}/import", json=file)
     again = second_client.get(f"{API}/export").get_json()

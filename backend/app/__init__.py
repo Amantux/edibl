@@ -169,6 +169,8 @@ def _init_schema(app):
             _maybe_boot_migrate(app)
             _run_migrations(app)
             _run_data_backfills()
+            from .auth import rotate_known_backdoor_passwords
+            rotate_known_backdoor_passwords()
             _seed_reference_data()
             from .services.bootstrap import seed_all_households
             seed_all_households()

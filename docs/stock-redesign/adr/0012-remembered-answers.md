@@ -22,7 +22,9 @@ it count as milk?" Without a memory the same question comes back with every plan
   Edibl sees a difference the person was not told of, it asks again.
 - **The assistant and MCP save an answer, and never the second one.** The assistant's tool only
   works when the question, or the person's own statement, is in the last two messages. MCP has no
-  view of the conversation, so there it takes two calls, like `delete_stock`.
+  view of the conversation, so there it takes two calls, like `delete_stock`, and takes nothing
+  from the stock. An answer that came through MCP or an API key is marked (`via`), and the
+  product says so. The server refuses the second yes from an API key.
 - **A yes is not an identity.** New stock from a receipt is not filed under a product that only
   counts as it.
 

@@ -34,6 +34,7 @@ def upgrade() -> None:
             sa.Column("counts", sa.Boolean(), nullable=False),
             sa.Column("accepted", sa.Text(), nullable=False, server_default=""),
             sa.Column("state", sa.String(64), nullable=False),
+            sa.Column("via", sa.String(16), nullable=False, server_default=""),
             sa.UniqueConstraint("product_id", "need_key",
                                 name="uq_same_food_answers_product_need"),
         )

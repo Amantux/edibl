@@ -156,7 +156,7 @@ def holds(answer: SameFoodAnswer, need: str, p) -> bool | None:
 def out(p) -> list[dict]:
     """The answers that hold for this product."""
     rows = sorted(p.same_food_answers, key=lambda a: a.need.lower())
-    return [{"need": a.need, "counts": a.counts} for a in rows
+    return [{"need": a.need, "counts": a.counts, "via": a.via} for a in rows
             if holds(a, a.need, p) is not None]
 
 
@@ -164,9 +164,8 @@ def _before(p, answer) -> dict | None:
     """What an undo has to put back."""
     if answer is None or holds(answer, answer.need, p) is None:
         return None
-    if not answer.counts:
-        return {"counts": False, "accepted": ""}
-    return {"counts": True, "accepted": warning(answer.need, p, differences(answer.need, p))}
+    return {"counts": answer.counts, "via": answer.via, "accepted": warning(
+        answer.need, p, differences(answer.need, p)) if answer.counts else ""}
 
 
 def _find(p, need) -> SameFoodAnswer | None:
@@ -174,9 +173,11 @@ def _find(p, need) -> SameFoodAnswer | None:
         group_id=p.group_id, product_id=p.id, need_key=need_key(need)).first()
 
 
-def save(p: Product, need: str, counts: bool, *, seen: str, accepted: str = "") -> dict:
+def save(p: Product, need: str, counts: bool, *, seen: str, accepted: str = "",
+         via: str = "") -> dict:
     """Keep an answer. `seen` is the state the person was asked about, `accepted` the
-    sentence they said yes to, if one was needed. Returns {before} for an undo."""
+    sentence they said yes to, if one was needed, `via` how it reached Edibl if not from
+    its own screens. Returns {before} for an undo."""
     need = " ".join((need or "").split())
     if not need or len(need) > NEED_MAX or len(need_key(need)) > 255:
         raise Refused("invalid", "Say which food was asked for.")
@@ -197,7 +198,7 @@ def save(p: Product, need: str, counts: bool, *, seen: str, accepted: str = "") 
     if row is None:
         row = SameFoodAnswer(group_id=p.group_id, product_id=p.id, need_key=need_key(need))
         db.session.add(row)
-    row.need, row.counts, row.state = need, counts, seen
+    row.need, row.counts, row.state, row.via = need, counts, seen, via
     row.accepted = "|".join(sorted(differs))
     try:
         db.session.commit()
@@ -208,12 +209,17 @@ def save(p: Product, need: str, counts: bool, *, seen: str, accepted: str = "") 
     return {"before": before}
 
 
+def how(via) -> str:
+    """`via` as it is stored: only ever a remark that Edibl did not see the answer."""
+    return via if via in ("mcp", "key") else ""
+
+
 def restore(p: Product, need: str, before) -> None:
     """Undo an answer: put back what was there before it, or nothing."""
     if not before:
         return forget(p, need)
     save(p, need, bool(before.get("counts")), seen=state(p),
-         accepted=str(before.get("accepted") or ""))
+         accepted=str(before.get("accepted") or ""), via=how(before.get("via")))
 
 
 def forget(p: Product, need: str) -> None:

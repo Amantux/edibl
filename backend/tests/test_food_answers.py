@@ -130,7 +130,7 @@ def test_a_yes_reaches_no_other_product_need_or_household(
     assert second_client.get(url).status_code == 404
     assert second_client.put(url, json={"need": "milk", "counts": False, "state": "x"}).status_code == 404
     assert second_client.delete(f"{url}?need=milk").status_code == 404
-    assert auth_client.get(url).get_json()["answers"] == [{"need": "milk", "counts": True}]
+    assert auth_client.get(url).get_json()["answers"] == [{"need": "milk", "counts": True, "via": ""}]
 
 
 @pytest.mark.parametrize("body", [
@@ -274,7 +274,7 @@ def test_changing_an_answer_says_what_to_put_back(auth_client, stock, ask, answe
     warning = answer("vegan butter", True, near).get_json()["error"]
     answer("vegan butter", True, near, accepted=warning)
     before = answer("vegan butter", False, near).get_json()["before"]
-    assert before == {"counts": True, "accepted": warning}
+    assert before == {"counts": True, "accepted": warning, "via": ""}
     assert answer("vegan butter", near=near, **before).status_code == 200
     assert _status(auth_client, "vegan butter") == "have"
     assert auth_client.delete(f"{url}?need=vegan butter").status_code == 204
@@ -310,6 +310,26 @@ def test_a_read_only_key_cannot_answer(auth_client, client, stock, ask):
                    json={"need": "milk", "counts": True, "state": near["state"]},
                    headers={"Authorization": f"Bearer {key.get_json()['token']}"})
     assert r.status_code == 403
+
+
+def test_an_api_key_cannot_give_the_second_yes_and_is_named(auth_client, client, stock, ask):
+    """Another app can hold a key that writes. What it answers is marked, and not more."""
+    stock("Moo Whole Milk")
+    butter = stock("Butter")
+    key = auth_client.post(f"{API}/tokens", json={"name": "w", "scope": "full", "access": "write"})
+    other = client.application.test_client()
+    head = {"Authorization": f"Bearer {key.get_json()['token']}"}
+    near = ask("milk")[1]
+    r = other.put(f"{API}/products/{near['productId']}/counts-as", headers=head,
+                  json={"need": "milk", "counts": True, "state": near["state"]})
+    assert r.status_code == 200
+    page = auth_client.get(f"{API}/products/{near['productId']}/counts-as").get_json()
+    assert page["answers"] == [{"need": "milk", "counts": True, "via": "key"}]
+    url = f"{API}/products/{butter['product']['id']}/counts-as"
+    body = {"need": "vegan butter", "counts": True, "state": auth_client.get(url).get_json()["state"]}
+    warning = other.put(url, headers=head, json=body).get_json()["error"]
+    assert other.put(url, headers=head, json={**body, "accepted": warning}).status_code == 409
+    assert _status(auth_client, "vegan butter") == "missing"
 
 
 # --- the assistant and MCP: only what the person said, and never the second yes ---
@@ -377,12 +397,19 @@ def test_mcp_asks_first_and_cannot_give_the_second_yes(auth_client, monkeypatch,
         return r.get_json()
     monkeypatch.setattr(edibl_mcp, "_put", put)
     tool = getattr(edibl_mcp.remember_same_food, "fn", edibl_mcp.remember_same_food)
-    stock("Moo Whole Milk")
+    lot = stock("Moo Whole Milk")
     stock("Butter")
     near = ask("milk")[1]
     args = (near["productId"], "milk", True, near["state"])
     assert "Nothing has been saved" in tool(*args) and _status(auth_client, "milk") == "check"
     assert tool(*args, confirm=True).startswith("Saved") and _status(auth_client, "milk") == "have"
+    # It took nothing, and the product says how the answer came. A change here is a person's.
+    assert _left(auth_client, lot) == 1000
+    url = f"{API}/products/{near['productId']}/counts-as"
+    assert auth_client.get(url).get_json()["answers"][0]["via"] == "mcp"
+    r = auth_client.put(url, json={"need": "milk", "counts": False, "state": near["state"]})
+    assert r.get_json()["before"] == {"counts": True, "accepted": "", "via": "mcp"}
+    assert auth_client.get(url).get_json()["answers"] == [{"need": "milk", "counts": False, "via": ""}]
     near = ask("vegan butter", "Butter")[1]
     said = tool(near["productId"], "vegan butter", True, near["state"], confirm=True)
     assert "Nothing was saved" in said and "doesn’t say it is" in said

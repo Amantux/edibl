@@ -180,7 +180,8 @@ def remember_same_food(product_id: str, need: str, counts: bool, state: str,
 
     1. Call it WITHOUT `confirm`. Nothing is saved; you get the question.
     2. Put it to the user and wait for their answer.
-    3. Only then call again with that answer and confirm=true.
+    3. Only then call again with that answer and confirm=true. That saves the answer and
+       takes nothing from the stock.
 
     Never answer on the user's behalf: a wrong yes can put an allergen in a meal. If what
     they have differs in a claim or an allergen, only they can say yes to it, in Edibl."""
@@ -190,7 +191,7 @@ def remember_same_food(product_id: str, need: str, counts: bool, state: str,
                 "their answer in `counts` and confirm=true.")
     try:
         _put(f"/products/{quote(product_id, safe='')}/counts-as",
-             {"need": need, "counts": counts, "state": state})
+             {"need": need, "counts": counts, "state": state, "via": "mcp"})
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 404:
             return "Nothing was saved: there is no such product."
@@ -201,7 +202,9 @@ def remember_same_food(product_id: str, need: str, counts: bool, state: str,
             return (f"Nothing was saved. {said['error']} You cannot answer this for the user: "
                     "tell them, and that they can say yes to it in Edibl's meal plan.")
         return f"Nothing was saved. {said['error']}"
-    return f"Saved: it {'counts' if counts else 'does not count'} as {need} from now on."
+    return (f"Saved: it {'counts' if counts else 'does not count'} as {need} from now on. "
+            "Nothing was taken from the stock. The product's page in Edibl shows that this "
+            "came through MCP, and changes it in one tap. Tell the user.")
 
 
 @mcp.tool()

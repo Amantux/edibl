@@ -86,8 +86,7 @@ def test_an_answer_is_kept_and_can_be_changed_on_the_product(plan):
 def test_what_differs_takes_a_second_yes(plan):
     row = _row(plan, "soya yogurt")
     first = row.get_by_role("button", name="Count it anyway")
-    first.click(trial=True)                 # once the page stands still
-    first.dblclick(force=True)              # the second tap answers nothing
+    first.dblclick()                        # the second tap answers nothing
     row.get_by_text("You need soy yogurt, and Yogurt doesn’t say it is. It contains milk.").wait_for()
     assert plan.evaluate("document.documentElement.scrollWidth <= innerWidth")
     row.get_by_text("short 1").wait_for()
@@ -96,6 +95,32 @@ def test_what_differs_takes_a_second_yes(plan):
     row.get_by_role("button", name="Count it anyway").click()
     row.get_by_role("button", name="Yes, count it").click()
     row.get_by_text("have it").wait_for()
+    plan.locator(".toast-item", has_text="counts as soya yogurt").get_by_role("button", name="Undo").click()
+    row.get_by_role("button", name="Count it anyway").wait_for()
+
+
+def _focused(plan):
+    return plan.evaluate("document.activeElement.innerText")
+
+
+def test_the_keyboard_can_answer_and_never_twice(plan):
+    """Enter on Yes, and Enter again: the second one lands on text, not on the next button."""
+    row = _row(plan, "soya yogurt")
+    row.get_by_role("button", name="Count it anyway").focus()
+    plan.keyboard.press("Enter")
+    warning = row.get_by_role("group", name="You need soy yogurt, and Yogurt doesn’t say it is.")
+    warning.wait_for()
+    assert _focused(plan).startswith("You need soy yogurt")
+    plan.keyboard.press("Enter")
+    assert warning.is_visible()
+    plan.keyboard.press("Tab")
+    assert _focused(plan) == "No"
+    plan.keyboard.press("Tab")
+    plan.keyboard.press("Enter")            # also within the pause: a key press is meant
+    row.get_by_text("have it").wait_for()
+    plan.wait_for_function("document.activeElement.innerText === 'soya yogurt'")
+    # Nothing on the way was disabled, which would have taken the focus and said nothing.
+    assert plan.locator("button[disabled]", has_text="Count it").count() == 0
 
 
 def test_after_cooking_a_recipe_the_question_waits_on_the_page(plan, app_url):

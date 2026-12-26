@@ -1,9 +1,9 @@
 <script setup>
 // What this product was said to count as, or not, on its own page. One tap changes it.
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { api } from '../api'
 import { dataVersion } from '../live'
-import { answer, waiting } from '../composables/useSameFood'
+import { answer, moving, pressed, saving } from '../composables/useSameFood'
 
 const props = defineProps({ product: { type: Object, required: true } })
 const known = ref(null)
@@ -21,33 +21,50 @@ watch(() => [props.product.id, dataVersion.value], ([id], was) => {
   load()
 }, { immediate: true })
 
-async function change(need, counts, accepted) {
+const HOW = { mcp: 'Answered through MCP.', key: 'Answered through another app.' }
+
+function show(line, warning) {
+  warned.value = warning
+  nextTick(() => line.focus())                 // the pressed button may be gone
+}
+async function change(event, need, counts, accepted) {
+  if (!pressed(event)) return
+  const line = event.currentTarget.closest('.line')
   const got = await answer({ productId: props.product.id, name: props.product.name, state: known.value.state },
     need, counts, accepted)
-  warned.value = got.warning ? { need, warning: got.warning } : null
+  show(line, got.warning ? { need, warning: got.warning } : null)
+}
+function refuse(event) {
+  if (pressed(event)) show(event.currentTarget.closest('.line'), null)
 }
 </script>
 
 <template>
-  <div v-for="a in known?.answers || []" :key="a.need" class="line">
+  <div v-for="a in known?.answers || []" :key="a.need" class="line" tabindex="-1" role="group"
+       :aria-label="warned?.need === a.need ? warned.warning : `${a.counts ? 'Counts as' : 'Not'} ${a.need}`">
     <template v-if="warned?.need === a.need">
-      <span class="text" role="alert">{{ warned.warning }}</span>
+      <span class="text">{{ warned.warning }}</span>
       <span class="acts">
-        <button type="button" class="linkbtn" :disabled="waiting" @click="warned = null">No</button>
-        <button type="button" class="linkbtn" :disabled="waiting" @click="change(a.need, true, warned.warning)">Yes, count it</button></span>
+        <button type="button" class="linkbtn" :aria-disabled="moving || saving" @click="refuse">No</button>
+        <button type="button" class="linkbtn" :aria-disabled="moving || saving" @click="change($event, a.need, true, warned.warning)">{{ saving ? 'Saving…' : 'Yes, count it' }}</button></span>
     </template>
     <template v-else>
-      <span class="text">{{ a.counts ? 'Counts as' : 'Not' }} {{ a.need }}</span>
-      <button type="button" class="linkbtn" :disabled="waiting"
+      <span class="text">{{ a.counts ? 'Counts as' : 'Not' }} {{ a.need }}
+        <span v-if="HOW[a.via]" class="how">{{ HOW[a.via] }}</span></span>
+      <button type="button" class="linkbtn" :aria-disabled="moving || saving"
               :aria-label="a.counts ? `Change to: not ${a.need}` : `Change to: counts as ${a.need}`"
-              @click="change(a.need, !a.counts)">Change</button>
+              @click="change($event, a.need, !a.counts)">{{ saving ? 'Saving…' : 'Change' }}</button>
     </template>
   </div>
 </template>
 
 <style scoped>
 .line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; font-size: .9rem; }
+.line:focus { outline: none; }
+.line:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 .text { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.how { display: block; color: var(--muted); }
 .acts { display: flex; gap: 24px; }
 .linkbtn { min-height: 44px; min-width: 44px; }
+[aria-disabled="true"] { opacity: .5; }
 </style>

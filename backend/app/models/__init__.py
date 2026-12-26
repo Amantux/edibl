@@ -422,6 +422,8 @@ class SameFoodAnswer(IDMixin, db.Model):
     accepted: Mapped[str] = mapped_column(Text, default="", server_default="")
     # What the product was when they answered. Another state is asked about again.
     state: Mapped[str] = mapped_column(String(64))
+    # "mcp" or "key" (another app): Edibl did not see a person answer. "" is Edibl itself.
+    via: Mapped[str] = mapped_column(String(16), default="", server_default="")
 
 
 # --------------------------------------------------------------------------- #

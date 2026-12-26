@@ -60,10 +60,15 @@ async function cookRecipe(r) {
   finally { cookingId.value = '' }
 }
 function answered(row, counts) {
-  if (counts && row.shortfall > 0) row.yes = true
+  if (counts && row.shortfall > 0) { row.yes = true; focusOn(`open-${row.name}`) }
   else drop(row)
 }
-const drop = (row) => { open.value = open.value.filter((o) => o !== row) }
+function drop(row) {
+  open.value = open.value.filter((o) => o !== row)
+  focusOn(open.value.length ? 'still-open' : 'plan-needs')
+}
+// Where the pressed button was, there is nothing now: a keyboard goes on from here.
+const focusOn = (id) => nextTick(() => document.getElementById(id)?.focus())
 async function take(row) {
   if (taking.value) return
   taking.value = true
@@ -212,9 +217,9 @@ async function remove(id) {
 
   <!-- What the recipe just cooked still has to know -->
   <div v-if="open.length" ref="openCard" class="card">
-    <h2 style="margin:0 0 4px">Still to answer</h2>
+    <h2 id="still-open" tabindex="-1" style="margin:0 0 4px">Still to answer</h2>
     <div v-for="o in open" :key="o.name" class="cookrow"><div class="cookmain">
-      <strong>{{ o.name }}</strong>
+      <strong :id="`open-${o.name}`" tabindex="-1">{{ o.name }}</strong>
       <div v-if="o.yes" class="taking">
         <button type="button" :disabled="taking" @click="take(o)">Deduct {{ o.shortfall }} {{ o.unit || '' }}</button>
         <button type="button" class="ghost" :disabled="taking" @click="drop(o)">Not now</button></div>
@@ -249,7 +254,7 @@ async function remove(id) {
 
   <div v-if="loading && !plan" class="card"><div class="muted">Loading your plan…</div></div>
   <div v-else-if="plan" class="card">
-    <div class="row"><h2 style="flex:1;margin:0">Do I have what I need?</h2>
+    <div class="row"><h2 id="plan-needs" tabindex="-1" style="flex:1;margin:0">Do I have what I need?</h2>
       <span v-if="plan.items.length" class="badge" :class="plan.canMakeAll ? 'fresh' : 'expiring'">
         {{ plan.canMakeAll ? 'All covered ✓' : [plan.shortfall.length && `${plan.shortfall.length} short`,
           plan.toCheck?.length && `${plan.toCheck.length} to check`].filter(Boolean).join(', ') }}</span></div>
@@ -258,7 +263,7 @@ async function remove(id) {
       <tbody>
         <template v-for="(it, idx) in plan.items" :key="idx">
         <tr :class="{ asks: it.nearMatches?.length }">
-          <td><strong>{{ it.name }}</strong>
+          <td><strong :id="`need-${idx}`" tabindex="-1">{{ it.name }}</strong>
             <span v-if="it.expiryConcern" class="badge expiring" style="margin-left:6px">expiring</span></td>
           <td>{{ it.need }} {{ it.unit }}</td>
           <td>{{ it.estimated && it.onHand ? 'about ' : '' }}{{ it.onHand }}</td>
@@ -268,7 +273,7 @@ async function remove(id) {
             :aria-label="`Remove ${it.name} from plan`" @click="remove(plan.planned[idx].id)">✕</button></td>
         </tr>
         <tr v-if="it.nearMatches?.length"><td colspan="5" class="asked">
-          <SameFoodAsk :need="it.name" :near="it.nearMatches" :message="it.message" /></td></tr>
+          <SameFoodAsk :need="it.name" :near="it.nearMatches" :message="it.message" @answered="focusOn(`need-${idx}`)" /></td></tr>
         </template>
       </tbody>
     </table>

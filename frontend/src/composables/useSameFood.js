@@ -6,14 +6,27 @@ import { ui } from '../ui'
 import { dataChanged } from '../live'
 
 // An answered question goes away, and the next one moves up to where the finger is. So
-// no answer is taken while the page moves, nor while one is being saved.
+// no TAP is taken for a moment after that. A key press goes to the button that has the
+// focus, wherever that moved to, so it is always meant.
 const SETTLE_MS = 600
-export const waiting = ref(false)
+export const moving = ref(false)
+export const saving = ref(false)
 let timer
 export function settle() {
-  waiting.value = true
+  moving.value = true
   clearTimeout(timer)
-  timer = setTimeout(() => { waiting.value = false }, SETTLE_MS)
+  timer = setTimeout(() => { moving.value = false }, SETTLE_MS)
+}
+
+/** Whether a press of a button counts. One that does not is never ignored in silence:
+ *  while saving the button says so, and else this does, also to a screen reader. */
+export function pressed(event) {
+  if (saving.value) return false
+  if (moving.value && event.detail > 0) {      // 0: pressed with a key
+    ui.info('The page just moved, so that tap did not count. Tap again.')
+    return false
+  }
+  return true
 }
 
 const url = (id) => `/products/${id}/counts-as`
@@ -21,9 +34,8 @@ const url = (id) => `/products/${id}/counts-as`
 /** Save an answer. Returns 'saved', the sentence a yes needs a second yes for
  *  ({ warning }), or 'failed' (said in a toast). */
 export async function answer({ productId, name, state }, need, counts, accepted) {
-  if (waiting.value) return 'failed'
-  clearTimeout(timer)
-  waiting.value = true
+  if (saving.value) return 'failed'
+  saving.value = true
   try {
     const { before } = await api.put(url(productId), { need, counts, state, accepted })
     ui.success(`${name} ${counts ? 'counts' : 'doesn’t count'} as ${need} from now on.`, {
@@ -36,7 +48,7 @@ export async function answer({ productId, name, state }, need, counts, accepted)
     ui.error(e.message || 'Your answer could not be saved.')
     dataChanged()                    // it may have changed: ask from what is there now
     return 'failed'
-  } finally { settle() }
+  } finally { saving.value = false; settle() }
 }
 
 async function undo(productId, need, state, before) {

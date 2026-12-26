@@ -6,16 +6,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../api', () => ({ api: { put: vi.fn(), del: vi.fn() } }))
-vi.mock('../../ui', () => ({ ui: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('../../ui', () => ({ ui: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }))
 
 import { api } from '../../api'
 import { ui } from '../../ui'
-import { answer, settle, waiting } from '../useSameFood'
+import { answer, moving, pressed, saving, settle } from '../useSameFood'
 
 const MOO = { productId: 'p1', name: 'Moo Whole Milk', state: 's1' }
 const undo = () => ui.success.mock.calls.at(-1)[1].action.run()
 
-beforeEach(() => { vi.useFakeTimers(); vi.resetAllMocks(); waiting.value = false })
+beforeEach(() => { vi.useFakeTimers(); vi.resetAllMocks(); moving.value = saving.value = false })
 afterEach(() => { vi.runAllTimers(); vi.useRealTimers() })
 
 describe('answer', () => {
@@ -44,23 +44,32 @@ describe('answer', () => {
     expect(ui.success).not.toHaveBeenCalled()
   })
 
-  it('ignores a double tap, also on what takes its place', async () => {
+  it('takes one answer at a time', async () => {
     let done
     api.put.mockReturnValue(new Promise((r) => { done = r }))
     const first = answer(MOO, 'milk', true)
-    await answer({ ...MOO, productId: 'p2' }, 'milk', true)      // while saving
+    expect(pressed({ detail: 1 })).toBe(false)
+    expect(pressed({ detail: 0 })).toBe(false)       // the button says "Saving…"
+    await answer({ ...MOO, productId: 'p2' }, 'milk', true)
     done({ before: null })
     await first
-    vi.advanceTimersByTime(500)
-    await answer({ ...MOO, productId: 'p2' }, 'milk', true)      // while the page moves
     expect(api.put).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('pressed, while the page moves', () => {
+  it('does not take a tap, and says so', () => {
+    settle()
+    vi.advanceTimersByTime(500)
+    expect(pressed({ detail: 1 })).toBe(false)
+    expect(ui.info).toHaveBeenCalledWith(expect.stringContaining('Tap again'))
     vi.advanceTimersByTime(200)
-    expect(waiting.value).toBe(false)
+    expect(pressed({ detail: 1 })).toBe(true)
   })
 
-  it('waits when the questions changed under the finger', async () => {
+  it('takes a key press: that button has the focus', () => {
     settle()
-    expect(await answer(MOO, 'milk', true)).toBe('failed')
-    expect(api.put).not.toHaveBeenCalled()
+    expect(pressed({ detail: 0 })).toBe(true)
+    expect(ui.info).not.toHaveBeenCalled()
   })
 })

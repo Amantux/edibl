@@ -25,8 +25,10 @@ recipe. Edibl remembers it for that product and that ingredient, for your whole 
 - **It is only about that one product.** Another milk is asked about by itself.
 - **You can change it.** Open the product in Stock: it says "Counts as milk" or "Not milk".
 - **If something important differs, Edibl says so and asks a second time**, for example
-  "Butter doesn’t say it is vegan". That second yes can only be given in Edibl itself, not by
-  the assistant.
+  "Butter doesn’t say it is vegan". That second yes can only be given on Edibl's own screens,
+  not by the assistant or another app.
+- **An AI app that uses Edibl through MCP can save your answer too.** Edibl cannot check there
+  that it asked you, so the product then says "answered through MCP".
 - **If you change the product's name, brand, group or food, or its label's allergens change,**
   Edibl asks again.
 

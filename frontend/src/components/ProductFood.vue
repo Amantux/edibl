@@ -29,7 +29,9 @@ const panel = ref('')             // 'food', 'items' or 'pack': the form open in
 watch(() => props.picking, (open) => { if (!open) { form.value = false; panel.value = '' } })
 
 // What "Look it up" is about, for the forms here.
-const subject = computed(() => ({ productId: props.product.id, name: props.product.name, brand: props.product.brand, barcode: props.product.barcode }))
+// (A stock list has no barcodes, and "Look it up" says when it sends one.)
+const full = computed(() => ({ ...props.product, barcode: identity.value?.barcode }))
+const subject = computed(() => ({ productId: full.value.id, name: full.value.name, brand: full.value.brand, barcode: full.value.barcode }))
 let unsure = []                   // the adds that got no reply; one may have landed
 
 const url = (id) => `/products/${id}/food-identity`
@@ -119,7 +121,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
                  @cancel="emit('update:picking', false)" @deleted="changed" />
     <template v-else-if="picking">
       <p v-if="identity?.food" class="muted now">Now: {{ identity.food.name }}</p>
-      <FoodPicker :product="product" :suggestions="identity?.suggestions" :strong="identity?.strong" :withheld="identity?.withheld" :matched-on="identity?.matchedOn"
+      <FoodPicker :product="full" :suggestions="identity?.suggestions" :strong="identity?.strong" :withheld="identity?.withheld" :matched-on="identity?.matchedOn"
                   :disabled="busy" :saving="saving" :add="add"
                   @choose="choose" @form="form = $event" @changed="changed" />
       <div v-if="!form" class="row back">

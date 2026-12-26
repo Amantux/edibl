@@ -16,13 +16,14 @@ export function resolved(answer) {
 
 const sameRow = (a, b) => ['amount', 'unit', 'per', 'item', 'kind', 'grams'].every((k) => a[k] === b[k])
 /** A photo or a web search is paid for, so what it found stays when the next lookup did
- *  not ask that source again, or could not. */
+ *  not ask that source again, or could not. The packet's stays when it was not asked. */
 export function merge(old, next) {
   if (!old) return next
   const kept = ['photo', 'web'].filter((k) => !['ok', 'partial', 'empty'].includes(next.status[k].status))
+  if (next.status.packet.reason === 'not_asked') kept.push('packet')
   const add = (a, b) => [...a, ...b.filter((o) => kept.includes(o.sources[0]?.kind) && !a.some((r) => sameRow(r, o)))]
   const status = { ...next.status }
-  for (const k of ['photo', 'web']) if (status[k].reason === 'not_asked') status[k] = old.status[k]
+  for (const k of ['packet', 'photo', 'web']) if (status[k].reason === 'not_asked') status[k] = old.status[k]
   return { measures: add(next.measures, old.measures), weights: add(next.weights, old.weights), foods: next.foods, status }
 }
 
@@ -90,6 +91,13 @@ export function groups(result, options) {
     const caution = (r) => [...new Set([...r.found.caution, 'sources disagree'])]
     return { ...g, differ, rows: g.rows.map((r) => ({ ...r, found: { ...r.found, caution: caution(r) } })) }
   })
+}
+
+/** How a lookup ended, in one line. `rows`: what this form can take; `state`: useFoodLookup's. */
+export function ending(state, rows, searched) {
+  if (state.problem) return state.problem
+  if (!state.result) return ''
+  return rows ? `${rows} ${rows === 1 ? 'weight' : 'weights'} found.` : `No weight found for this form${searched ? '' : ' yet'}.`
 }
 
 const NAMES = { packet: 'Packet', photo: 'Label photo', foodcore: 'List of foods', web: 'Web' }

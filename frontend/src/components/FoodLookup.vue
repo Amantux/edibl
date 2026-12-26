@@ -2,10 +2,10 @@
 // "Look it up", inside a form that weights are typed into. It shows what the packet,
 // the list of foods, a label photo and the web say, and hands ONE number at a time to
 // the form (`use`). Nothing is chosen for the person and nothing is saved here.
-import { computed, nextTick, onMounted, onUnmounted, ref, useId } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { api } from '../api'
 import { useFoodLookup } from '../composables/useFoodLookup'
-import { groups, notes } from '../utils/lookup'
+import { ending, groups, notes } from '../utils/lookup'
 import FoundFrom from './FoundFrom.vue'
 
 const props = defineProps({
@@ -35,6 +35,9 @@ async function take(row) {
   await nextTick()
   document.getElementById(`${id}-go-${row.id}`)?.focus()      // its button is gone
 }
+// Starting, stopping and ending each take away the button that was just used, and the
+// focus with it. Somebody who is typing elsewhere keeps theirs.
+watch(() => state.busy, () => { if (document.activeElement === document.body) panel.value?.focus() }, { flush: 'post' })
 const opener = ref(null)
 async function hide() { open.value = false; await nextTick(); opener.value?.focus() }
 
@@ -55,6 +58,9 @@ const others = computed(() => [...new Set(all.value.map((g) => g.kind))]
 const why = computed(() => (state.result ? notes(state.result.status) : []))
 const listed = computed(() => (props.adding ? (state.result?.foods || []).map((f) => f.name) : []))
 const searched = computed(() => state.result && state.result.status.web.reason !== 'not_asked')
+const line = computed(() => doing.value || ending(state, here.value.reduce((n, g) => n + g.rows.length, 0), searched.value))
+// The server only looks up a real product code.
+const sendsBarcode = computed(() => props.choices.barcodeLookup && /^\d{6,14}$/.test((props.subject.barcode || '').trim()))
 function pickPhoto(e) {
   const file = e.target.files?.[0]
   e.target.value = ''
@@ -66,22 +72,22 @@ function pickPhoto(e) {
   <div class="fl">
     <template v-if="!open">
       <button ref="opener" type="button" class="secondary fl-open" @click="show">{{ state.result || state.busy ? 'Show what was found' : 'Look it up' }}</button>
-      <p v-if="!state.result && !state.busy" class="fl-help">Checks the packet and the list of foods. This is free.</p>
+      <p v-if="!state.result && !state.busy" class="fl-help">Checks the packet and the list of foods. This is free.{{ sendsBarcode ? ' It sends the barcode to Open Food Facts.' : '' }}</p>
     </template>
     <section v-else ref="panel" class="fl-panel" tabindex="-1" :aria-labelledby="`${id}-t`">
       <div class="fl-head"><h4 :id="`${id}-t`">Look it up</h4>
         <button type="button" class="linkbtn" @click="hide">Hide</button></div>
 
-      <div v-if="state.busy" class="fl-busy">
-        <p role="status">{{ doing }}</p><span class="fl-secs" aria-hidden="true">{{ seconds }} s</span>
-        <button type="button" class="secondary" @click="stop">Stop</button>
+      <div class="fl-busy">
+        <!-- One line that stays, so that a screen reader hears each change of it. -->
+        <p role="status" :class="{ 'fl-problem': state.problem && !state.stopped }">{{ line }}</p>
+        <template v-if="state.busy"><span class="fl-secs" aria-hidden="true">{{ seconds }} s</span>
+          <button type="button" class="secondary" @click="stop">Stop</button></template>
+        <button v-else-if="state.problem && !state.result" type="button" class="linkbtn" @click="free">Try again</button>
       </div>
-      <p v-if="state.problem" class="fl-problem" :class="{ calm: state.stopped }" role="alert">{{ state.problem }}
-        <button v-if="!state.result && !state.busy" type="button" class="linkbtn" @click="free">Try again</button></p>
 
       <template v-if="state.result">
         <p v-if="here.length" class="fl-help">Estimates, and some can be wrong. Compare each with its quote and your packet. “Use” only fills in the form.</p>
-        <p v-else-if="!state.busy" class="fl-none">No weight found for this form{{ searched ? '' : ' yet' }}.</p>
         <div v-for="g in here" :key="g.key" class="fl-group">
           <h5 :id="`${id}-${g.key}`" :class="{ 'fl-hidden': g.rows.length === 1 }">{{ g.title }}</h5>
           <p v-if="g.differ" class="fl-caution">These don’t agree. Your packet or your scales can settle it.</p>
@@ -128,15 +134,14 @@ function pickPhoto(e) {
 .fl-head { display: flex; align-items: center; justify-content: space-between; }
 .fl-head h4 { margin: 0; font-size: 1rem; }
 .fl .linkbtn { min-height: 44px; min-width: 44px; }
-.fl-help, .fl-none { margin: 8px 0; font-size: .85rem; }
+.fl-help { margin: 8px 0; font-size: .85rem; }
 .fl > .fl-help { color: var(--muted); }
 .fl-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .fl-busy { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0; }
 .fl-busy p { flex: 1 1 180px; margin: 0; font-size: .9rem; }
 .fl-secs { min-width: 40px; text-align: right; color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; }
 .fl-busy button { min-height: 44px; }
-.fl-problem { margin: 8px 0; color: var(--danger-text); font-size: .9rem; }
-.fl-problem.calm { color: var(--text); }
+.fl-busy .fl-problem { color: var(--danger-text); }
 .fl-group { margin: 16px 0 0; }
 .fl-group h5 { margin: 0 0 8px; font-size: .8rem; font-weight: 600; }
 .fl-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
@@ -145,7 +150,8 @@ function pickPhoto(e) {
 .fl-also { font-size: .85rem; color: var(--muted); }
 .fl-caution { margin: 0 0 8px; font-size: .85rem; font-weight: 600; color: var(--warning-text); }
 .fl-use, .fl-taken { min-height: 44px; margin: auto 0 0; white-space: normal; }
-.fl-taken { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; font-size: .9rem; }
+.fl-taken .linkbtn { padding-left: 0; text-align: left; }
+.fl-taken { display: flex; flex-direction: column; align-items: flex-start; font-size: .9rem; }
 .fl-why { margin: 12px 0 0; padding: 0; list-style: none; font-size: .85rem; }
 .fl-why li { margin-bottom: 4px; }
 .fl-more { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }

@@ -317,8 +317,10 @@ def not_known(product, asked, lots) -> str | None:
 
 def unit_weights_out(product) -> list[dict]:
     """For other apps: what one of each counted unit of this product weighs. Only what
-    cooking would use too, so nothing of a food that has to be confirmed again."""
+    cooking would use too, so nothing of a food that has to be confirmed again. Asking
+    that opens the dataset, so a list of products without item weights does not ask."""
+    current = bool(product.item_weights) and food_is_current(product)
     return [{"unit": "count" if key == COUNT else name, "grams": float(grams),
              "estimated": guessed}
             for key, (name, grams, guessed) in sorted(
-                weights_for(product, food_is_current(product)).items())]
+                weights_for(product, current).items())]

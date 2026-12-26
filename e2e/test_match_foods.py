@@ -304,6 +304,20 @@ def test_what_one_clove_and_one_tin_weigh(app_url, phone, only):
     assert used["consumed"] == 0.5
 
 
+def test_an_old_tab_does_not_undo_another_devices_change(app_url, phone, only):
+    pid = _add(app_url, "Zz two tabs")
+    key = _api(app_url, "POST", f"/products/{pid}/food-identity/own", {"name": "Zz tabs food"})["foodKey"]
+    sheet = _sheet(phone, app_url, "Zz two tabs")
+    sheet.get_by_role("button", name="Edit this food").click()
+    sheet.get_by_role("button", name="Weigh a cup or spoonful").wait_for()
+    _api(app_url, "PUT", f"/own-foods/{key}", {"measures": [
+        {"kind": "volume", "amount": "1", "unit": "cup", "weight": "270", "weightUnit": "g"}]})
+    sheet.get_by_label("Name").fill("Zz tabs renamed")
+    sheet.get_by_role("button", name="Save changes").click()
+    sheet.get_by_text("1 cup weighs 270 g").wait_for()
+    assert _status(app_url, pid)[1] == "Zz tabs renamed"
+
+
 def test_adding_a_food_with_only_the_keyboard(app_url, phone, only):
     _api(app_url, "POST", "/stock", {"name": "Zz typing jar", "quantity": 1, "unit": "count"})
     phone.goto(f"{app_url}/#/match-foods")

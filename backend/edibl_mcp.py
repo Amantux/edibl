@@ -461,20 +461,21 @@ def use_stock(name: str, quantity: float, outcome: str = "eaten",
         raise
     label = product.get("name") or name
     where = f" in {location}" if location else ""
+    if res.get("consumed", 0) == 0 and res.get("notKnown"):
+        return f"Nothing was used. {res['notKnown']}"
     if res.get("consumed", 0) == 0:
         # With a scope, "none matching" would be wrong — there IS stock, just not
         # there; say so, since that's the answer the user needs.
         return (f"No {label} in {location} to use." if location
                 else f"No stock matching '{name}'.")
     used = f"{'about ' if res.get('estimated') else ''}{res['consumed']}"
-    # What was taken is counted in the lots' own unit, not the one asked for.
-    units = {d["lot"].get("unit", "") for d in res.get("draws", [])} if unit.strip() else set()
-    used += f" {units.pop()}" if len(units) == 1 else ""
+    used += f" {unit.strip()}" if unit.strip() else ""      # what was asked for, not the lots' own
     msg = (f"Used {used} of {label}{where} across "
            f"{len(res.get('draws', []))} lot(s).")
     if res.get("shortfall"):
         msg += (f" Short by {res['shortfall']}{f' {unit.strip()}' if unit.strip() else ''}"
-                + (f" (nothing else in {location})." if location else "."))
+                + (f" (nothing else in {location})." if location and not res.get("notKnown")
+                   else f". {res['notKnown']}" if res.get("notKnown") else "."))
     return msg
 
 

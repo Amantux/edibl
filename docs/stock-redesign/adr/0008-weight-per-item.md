@@ -23,8 +23,12 @@ refused to turn a count into grams, because FoodCore's figures for one item are 
 - **A weight is used only for its own item.** A slice is not a loaf. Plurals and case do not
   matter. Edibl has always treated "egg", "piece" and "count" as the same unit, so they share
   one weight, called "whole one".
-- **When both could answer, the product's pack comes before the food's "tin".** Drained comes
-  before net: a recipe asks for the chickpeas, not their water. The form says so.
+- **When both could answer, the product's pack comes before the food's "tin".**
+- **A tin weighs two things, and the question decides which.** Asked for grams from stock kept in
+  tins, it gives its drained weight: a recipe wants the chickpeas, not their water. Asked for a
+  tin from stock kept in grams, it is its net weight, because that is what was bought: 800 g is
+  two 400 g tins. When only the drained weight is known it is used there too, as an estimate.
+- **The same item is one for one.** "2 cloves" from a lot counted in cloves needs no weight.
   "Tin" is not one of the items the food form suggests, because its size is the product's; it
   can still be typed there, as a fallback for every product of that food.
 - **FoodCore's figure is offered, never used on its own.** Accepting it stores `listed`, an
@@ -34,8 +38,13 @@ refused to turn a count into grams, because FoodCore's figures for one item are 
   Before this the plan used plain units, so it could call for something that cooking then found.
   That also makes the plan use cup weights.
 - **Saving sends changes, not the whole list.** An item that is not named keeps its weight, so
-  two people, or an older app, cannot wipe each other's. The same now holds for the cup measure
-  of an own food: not sent means unchanged, and `[]` clears it.
+  two people, or an older app, cannot wipe each other's. The same now holds for the name, the
+  description and the cup measure of an own food: not sent means unchanged, and `[]` clears the
+  measure. The form sends only what the person changed.
+- **`POST /stock/consume` answers in the unit asked for.** `consumed` used to add up what each lot
+  gave, so grams and kilos were summed. `draws` still has each lot's own amount. When the weight
+  of one is missing, `notKnown` says so and where to add it.
+- **An import that does not say where a weight is from makes it an estimate.**
 - **A `stale` food's item weights are not used** until the food is confirmed, like the rest.
   The pack weight does not depend on the food and still is.
 

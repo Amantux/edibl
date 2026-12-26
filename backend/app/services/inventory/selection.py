@@ -75,24 +75,26 @@ def _converter_for(product):
 
 def factor(product, from_unit, to_unit) -> tuple[float, bool] | None:
     """(how many `to_unit` one `from_unit` of this product is, was an estimate used?), or
-    None when that is not known. The one conversion for deciding what a product's stock
+    None when that is not known. `from_unit` is what is asked for and `to_unit` what the
+    lot is kept in: a tin is not worth the same both ways. The one conversion for deciding what a product's stock
     is worth: cooking, its preview and the plan all have to give the same answer."""
-    from .. import food_reference, item_weights, own_foods
+    from .. import item_weights, own_foods
     from ..quantity import convert
     plain = convert(1, from_unit, to_unit)
     if plain is not None:                      # grams to kilos leans on nothing
         return plain, False
     if product is None:
         return None
+    counted = item_weights.same_item(from_unit, to_unit)
+    if counted is not None:
+        return counted, False
     convert_ = _converter_for(product)
     crossed = convert_(1, from_unit, to_unit)
     if crossed is not None:
         return crossed, (own_foods.is_own(product.food_key)
                          and own_foods.is_estimate(product.own_food))
-    # Like the cup measure: a food the dataset may have re-pointed is not relied on.
-    current = bool(product.food_key) and food_reference.key_is_current(
-        product.food_key, product.food_key_dataset_version or "")
-    return item_weights.factor(product, from_unit, to_unit, convert_, food=current)
+    return item_weights.factor(product, from_unit, to_unit, convert_,
+                               food=item_weights.food_is_current(product))
 
 
 def plan_consumption(lots, amount, demand_unit=None, policy=PREFER_OPEN_FEFO):

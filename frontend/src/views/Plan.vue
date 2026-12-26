@@ -52,8 +52,9 @@ async function shopRecipe(r) {
   try {
     const res = await api.post(`/cook/recipe/${r.recipeId}/shop`)
     ui.success(res.added
-      ? `Added ${res.added} missing item(s) to the shopping list.`
-      : `Nothing missing for ${r.name} — you have it all.`)
+      ? `Added ${res.added} missing item(s) to the shopping list.${toCheck(res)}`
+      : res.toCheck?.length ? `Nothing added for ${r.name}.${toCheck(res)}`
+        : `Nothing missing for ${r.name} — you have it all.`)
   } catch (e) { ui.error(e.message || 'Could not add to the shopping list.') }
   finally { cookingId.value = '' }
 }
@@ -74,8 +75,9 @@ async function ingest() {
     raw.value = ''; ui.success(`Added ${items.length} item(s) to the plan.`); await load()
   } catch (e) { ui.error(e.message || 'Could not add to the plan.') } finally { busy.value = false }
 }
+const toCheck = (r) => r.toCheck?.length ? ` ${r.toCheck.length} to check: ${r.toCheck.join(', ')}.` : ''
 async function order() {
-  try { const r = await api.post('/plan/order'); ui.success(`Added ${r.added} item(s) to the shopping list.`) }
+  try { const r = await api.post('/plan/order'); ui.success(`Added ${r.added} item(s) to the shopping list.${toCheck(r)}`) }
   catch (e) { ui.error(e.message || 'Could not order.') }
 }
 // "We don't know which one you meant" and "you're out of it" are different
@@ -93,10 +95,11 @@ function reportCook(cooked, suffix = '') {
   if (short.length) parts.push(`Short on: ${short.map((s) => s.name).join(', ')}.`)
   if (ask.length) {
     const detail = ask.map((a) => {
+      if (a.message) return a.message
       const names = (a.candidates || []).map((c) => c.name).join(' or ')
-      return names ? `${a.name} (${names})` : a.name
-    }).join('; ')
-    parts.push(`Nothing deducted for: ${detail} — say which you meant.`)
+      return `${names ? `${a.name} (${names})` : a.name} — say which you meant.`
+    }).join(' ')
+    parts.push(`Nothing deducted for: ${detail}`)
   }
   // Anything needing a decision persists until dismissed; a clean cook doesn't.
   const msg = parts.join(' ')
@@ -205,17 +208,19 @@ async function remove(id) {
   <div v-else-if="plan" class="card">
     <div class="row"><h2 style="flex:1;margin:0">Do I have what I need?</h2>
       <span v-if="plan.items.length" class="badge" :class="plan.canMakeAll ? 'fresh' : 'expiring'">
-        {{ plan.canMakeAll ? 'All covered ✓' : plan.shortfall.length + ' short' }}</span></div>
+        {{ plan.canMakeAll ? 'All covered ✓' : [plan.shortfall.length && `${plan.shortfall.length} short`,
+          plan.toCheck?.length && `${plan.toCheck.length} to check`].filter(Boolean).join(', ') }}</span></div>
     <table v-if="plan.items.length" style="margin-top:12px">
       <thead><tr><th>Ingredient</th><th>Need</th><th>On hand</th><th>Status</th><th></th></tr></thead>
       <tbody>
         <tr v-for="(it, idx) in plan.items" :key="idx">
           <td><strong>{{ it.name }}</strong>
-            <span v-if="it.expiryConcern" class="badge expiring" style="margin-left:6px">expiring</span></td>
+            <span v-if="it.expiryConcern" class="badge expiring" style="margin-left:6px">expiring</span>
+            <div v-if="it.message" class="muted sm">{{ it.message }}</div></td>
           <td>{{ it.need }} {{ it.unit }}</td>
           <td>{{ it.estimated && it.onHand ? 'about ' : '' }}{{ it.onHand }}</td>
-          <td><span class="badge" :class="it.have ? 'fresh' : 'expired'">
-            {{ it.have ? 'have it' : 'short ' + it.shortfall }}</span></td>
+          <td><span class="badge" :class="it.have ? 'fresh' : it.status === 'check' ? 'expiring' : 'expired'">
+            {{ it.have ? 'have it' : it.status === 'check' ? 'check' : 'short ' + it.shortfall }}</span></td>
           <td style="text-align:right"><button v-if="plan.planned[idx]" class="ghost sm"
             :aria-label="`Remove ${it.name} from plan`" @click="remove(plan.planned[idx].id)">✕</button></td>
         </tr>

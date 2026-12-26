@@ -29,7 +29,9 @@ don't reintroduce hardcoded hex). Radius `--radius`/`--radius-sm`; `--shadow`,
   `v-trap="closeFn"` to the inner element. The directive gives role=dialog, focus-in,
   Tab-trap, Esc-to-close, focus return, and scroll-lock. Backdrop closes via `@click.self`.
 - **Food picker** — `components/FoodPicker.vue` (suggestions + search over the reference foods).
-  It only emits `choose`; the parent saves. Used by `MatchFoods.vue` and `ProductFood.vue`.
+  It only emits `choose`; the parent saves, and passes `add` to create and match a food
+  of the household's own. `components/OwnFoodForm.vue` is that form; give it `initial`
+  (`{ name, description, measures }`) to open it filled in. Used by `MatchFoods.vue` and `ProductFood.vue`.
   The one-at-a-time flow and its state diagram live in `composables/useFoodQueue.js`.
 - **Chat bus** — `import { askEdibl } from '../chat'` opens the assistant prefilled.
 

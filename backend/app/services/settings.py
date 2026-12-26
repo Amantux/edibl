@@ -15,10 +15,11 @@ from ..models import Setting
 # background job) keeps each key separate and never sends one vendor's key to
 # another's endpoint. Home Assistant uses its Supervisor token (no stored key).
 # `llm_api_key` is the legacy single slot, kept as a read fallback for back-compat;
-# `llm_api_key_provider` records whose key it is (see bind_saved_keys).
+# `llm_api_key_provider` records whose key it is (see bind_saved_slots).
 PROVIDER_KEY_KEYS = ("openai_api_key", "anthropic_api_key", "ollama_api_key")
 LLM_KEYS = ("llm_provider", "llm_base_url", "llm_api_key", "llm_model",
-            "llm_agent_id", "llm_api_key_provider") + PROVIDER_KEY_KEYS
+            "llm_agent_id", "llm_api_key_provider", "llm_base_url_provider",
+            ) + PROVIDER_KEY_KEYS
 MYMEAL_KEYS = ("mymeal_url", "mymeal_token")
 
 
@@ -29,12 +30,22 @@ def _all(gid):
 
 def get_llm_overrides(gid):
     """Only the LLM keys the household has explicitly set (may be ''). With a
-    legacy key stored, ``llm_api_key_provider`` always says whose it is."""
+    legacy key or a base URL stored, ``llm_api_key_provider`` and
+    ``llm_base_url_provider`` always say which provider it is for."""
     d = _all(gid)
     ov = {k: d[k] for k in LLM_KEYS if k in d}
-    if d.get("llm_api_key"):
-        ov["llm_api_key_provider"] = _key_owner(d, "llm")
+    for slot in SLOTS:
+        if d.get(f"llm_{slot}"):
+            ov[f"llm_{slot}_provider"] = _slot_owner(d, "llm", slot)
     return ov
+
+
+# Single slots, one per area ("llm" = chat, plus JOB_AREAS), that are only valid
+# for the provider they were saved for: {area}_{slot}, with the provider recorded
+# in {area}_{slot}_provider. A key must not follow a provider switch to another
+# vendor, and a base URL must not either: it would then receive the new
+# provider's key.
+SLOTS = ("api_key", "base_url")
 
 
 def _chat_provider(d):
@@ -42,30 +53,48 @@ def _chat_provider(d):
     return d.get("llm_provider") or current_app.config.get("LLM_PROVIDER") or ""
 
 
-def _key_owner(d, prefix):
-    """The provider a single-slot key (``{prefix}_api_key``) belongs to: the one
-    recorded with it, else — a key stored before that was recorded — the one the
-    slot is currently used for."""
-    return (d.get(f"{prefix}_api_key_provider") or d.get(f"{prefix}_provider")
-            or _chat_provider(d))
+def _area_provider(d, prefix):
+    """The provider an area uses now; a blank job area is "same as chat"."""
+    return d.get(f"{prefix}_provider") or _chat_provider(d)
 
 
-def bind_saved_keys(gid):
-    """Record the owner of every single-slot key that has none yet (no commit).
+def _slot_owner(d, prefix, slot):
+    """The provider a slot's value belongs to: the one recorded with it, else — a
+    value stored before that was recorded — the one the area uses now."""
+    return d.get(f"{prefix}_{slot}_provider") or _area_provider(d, prefix)
+
+
+def _save_base_url(gid, prefix, url, provider=None):
+    """Store an area's base URL for the provider the area uses now (call it after
+    the provider is stored; ``provider`` is the one sent with it, if any).
+
+    A blank provider sent with the URL already stored is a form carrying along a
+    field it hides, not a choice of that URL for whichever provider "blank" now
+    means: the URL keeps the provider it was saved for."""
+    d = _all(gid)
+    if provider == "" and url and url == d.get(f"{prefix}_base_url"):
+        return
+    _set(gid, f"{prefix}_base_url", url)
+    _set(gid, f"{prefix}_base_url_provider", _area_provider(d, prefix))
+
+
+def bind_saved_slots(gid):
+    """Record the owner of every slot value that has none yet (no commit).
 
     Runs before anything that changes which provider is in effect — the setters
-    below, and startup for a changed env / add-on option — so a key never moves
-    to another vendor along with the provider."""
+    below, and startup for a changed env / add-on option — so a key or base URL
+    never moves to another vendor along with the provider."""
     d = _all(gid)
     for prefix in ("llm",) + JOB_AREAS:
-        if d.get(f"{prefix}_api_key"):
-            _set(gid, f"{prefix}_api_key_provider", _key_owner(d, prefix))
+        for slot in SLOTS:
+            if d.get(f"{prefix}_{slot}"):
+                _set(gid, f"{prefix}_{slot}_provider", _slot_owner(d, prefix, slot))
 
 
-def bind_all_saved_keys():
+def bind_all_saved_slots():
     """Startup pass over every household; idempotent."""
     for (gid,) in db.session.query(Setting.group_id).distinct().all():
-        bind_saved_keys(gid)
+        bind_saved_slots(gid)
     db.session.commit()
 
 
@@ -81,16 +110,13 @@ def set_llm(gid, provider=None, base_url=None, api_key=None, model=None, agent_i
     """Upsert LLM settings. Any arg left as None is untouched; a string (incl. '')
     is stored. Empty strings fall back to the env default at read time.
 
-    A stored base URL belongs to the provider it was saved with: changing the
-    provider without sending a base URL drops it."""
-    bind_saved_keys(gid)
-    before = _chat_provider(_all(gid))
+    A stored key or base URL is only used for the provider it was saved for."""
+    bind_saved_slots(gid)
     if provider is not None:
-        _set(gid, "llm_provider", provider.strip())
-        if base_url is None and before and _chat_provider(_all(gid)) != before:
-            _set(gid, "llm_base_url", "")
+        provider = provider.strip()
+        _set(gid, "llm_provider", provider)
     if base_url is not None:
-        _set(gid, "llm_base_url", base_url.strip())
+        _save_base_url(gid, "llm", base_url.strip(), provider)
     if model is not None:
         _set(gid, "llm_model", model.strip())
     if agent_id is not None:
@@ -98,7 +124,7 @@ def set_llm(gid, provider=None, base_url=None, api_key=None, model=None, agent_i
     if api_key is not None:
         # Store the key under the provider it belongs to, so each vendor's key stays
         # separate. Fall back to the legacy single slot only when no provider is known.
-        target = (provider.strip() if provider is not None else "") or _chat_provider(_all(gid))
+        target = _chat_provider(_all(gid))
         _set(gid, f"{target}_api_key" if target else "llm_api_key", api_key)
     db.session.commit()
 
@@ -146,12 +172,13 @@ JOB_KEYS = ("enrich_provider", "enrich_model", "organize_provider", "organize_mo
 
 JOB_AREAS = ("enrich", "organize")
 _BLANK_JOB = {"provider": None, "model": None, "base_url": None, "api_key": None,
-              "api_key_provider": None}
+              "api_key_provider": None, "base_url_provider": None}
 
 
 def job_override(gid, kind):
     """Stored async override for a background job: provider/model/base_url/api_key,
-    and ``api_key_provider``, the only provider that key may be used for.
+    and the only provider that key (``api_key_provider``) and that URL
+    (``base_url_provider``) may be used for.
 
     ``enrich`` has its own; the organize jobs (``categorize``/``cluster``) share
     ``organize``. Blank fields mean "same as chat", so an unset area behaves
@@ -172,24 +199,26 @@ def job_override(gid, kind):
         "model": d.get(f"{prefix}_model") or None,
         "base_url": d.get(f"{prefix}_base_url") or None,
         "api_key": d.get(f"{prefix}_api_key") or None,
-        "api_key_provider": (_key_owner(d, prefix) or None
-                             if d.get(f"{prefix}_api_key") else None),
+        **{f"{slot}_provider": (_slot_owner(d, prefix, slot) or None
+                                if d.get(f"{prefix}_{slot}") else None)
+           for slot in SLOTS},
     }
 
 
 def get_job_settings(gid):
-    """UI view. Never includes the API key value — only whether one is stored for
-    the provider the area uses now."""
+    """UI view of what the area uses now. Never includes the API key value — only
+    whether one is stored for its provider; a base URL saved for another provider
+    is not in use, so it is not shown."""
     d = _all(gid)
 
-    def key_set(area):
-        provider = d.get(f"{area}_provider") or _chat_provider(d)
-        return (bool(d.get(f"{area}_api_key")) and provider != "homeassistant"
-                and _key_owner(d, area) == provider)
+    def used(area, slot):
+        return (d.get(f"{area}_{slot}", "")
+                if _slot_owner(d, area, slot) == _area_provider(d, area) else "")
     return {area: {"provider": d.get(f"{area}_provider", ""),
                    "model": d.get(f"{area}_model", ""),
-                   "baseUrl": d.get(f"{area}_base_url", ""),
-                   "apiKeySet": key_set(area)}
+                   "baseUrl": used(area, "base_url"),
+                   "apiKeySet": (bool(used(area, "api_key"))
+                                 and _area_provider(d, area) != "homeassistant")}
             for area in JOB_AREAS}
 
 
@@ -201,9 +230,9 @@ def set_job_settings(gid, enrich=None, organize=None):
     The key follows the same rule as the chat provider's: a blank apiKey leaves
     the stored one alone, because the form never receives it back and treating
     blank as a clear would wipe it on every unrelated save. Clearing is explicit.
-    It is recorded as the key of the provider it is saved for.
+    Key and base URL are recorded as belonging to the provider they are saved for.
     """
-    bind_saved_keys(gid)
+    bind_saved_slots(gid)
     for area, blk in (("enrich", enrich), ("organize", organize)):
         if not isinstance(blk, dict):
             continue
@@ -212,21 +241,20 @@ def set_job_settings(gid, enrich=None, organize=None):
         if "model" in blk:
             _set(gid, f"{area}_model", str(blk.get("model") or "").strip()[:100])
         if "baseUrl" in blk:
-            _set(gid, f"{area}_base_url", str(blk.get("baseUrl") or "").strip()[:300])
+            _save_base_url(gid, area, str(blk.get("baseUrl") or "").strip()[:300],
+                           str(blk.get("provider") or "").strip() if "provider" in blk else None)
         if blk.get("clearApiKey"):
             _set(gid, f"{area}_api_key", "")
         elif blk.get("apiKey"):
-            d = _all(gid)
             _set(gid, f"{area}_api_key", str(blk["apiKey"]))
-            _set(gid, f"{area}_api_key_provider",
-                 d.get(f"{area}_provider") or _chat_provider(d))
+            _set(gid, f"{area}_api_key_provider", _area_provider(_all(gid), area))
     db.session.commit()
 
 
 def clear_llm(gid):
     """Drop all LLM overrides so the effective config falls back to the add-on /
     env defaults (the 'reset to add-on default' action)."""
-    bind_saved_keys(gid)   # a job key saved for "same as chat" must not follow
+    bind_saved_slots(gid)   # "same as chat" job keys and URLs must not follow
     (db.session.query(Setting)
      .filter(Setting.group_id == gid, Setting.key.in_(LLM_KEYS))
      .delete(synchronize_session=False))

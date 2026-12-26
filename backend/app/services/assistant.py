@@ -1194,12 +1194,12 @@ def _saved_key(ov, provider):
 
 
 def _provider_base_url(ov, provider):
-    """The base URL ``provider`` would use for chat: the UI's (it belongs to the
-    current chat provider), else the operator's LLM_BASE_URL (it belongs to
+    """The base URL ``provider`` would use for chat: the UI's if it was saved for
+    this provider, else the operator's LLM_BASE_URL (it belongs to
     LLM_PROVIDER, or to any provider when that is blank), else the default."""
     c = current_app.config
     env_provider = c.get("LLM_PROVIDER") or ""
-    if ov.get("llm_base_url") and provider == (ov.get("llm_provider") or env_provider):
+    if ov.get("llm_base_url") and ov.get("llm_base_url_provider") == provider:
         return ov["llm_base_url"]
     if c.get("LLM_BASE_URL") and env_provider in ("", provider):
         return c["LLM_BASE_URL"]
@@ -1353,7 +1353,8 @@ def job_cfg(gid, kind, opts=None):
     cluster). Precedence: per-run ``opts`` (provider/model) > the stored async
     preference for the kind > the chat provider.
 
-    An area's own key is used only for the provider it was saved for. Other keys
+    An area's own key and base URL are used only for the provider they were saved
+    for, whatever chose the provider in effect. Other keys
     are stored per-provider, so switching a job to a DIFFERENT vendor uses that
     vendor's OWN key + default base URL (never the chat provider's key). Local Ollama
     needs none; Home Assistant uses its Supervisor token. A model-only change (or the
@@ -1368,10 +1369,9 @@ def job_cfg(gid, kind, opts=None):
         pref = job_override(gid, kind)
     except Exception:  # noqa: BLE001 — no app/request context
         pref = {"provider": None, "model": None, "base_url": None, "api_key": None,
-                "api_key_provider": None}
+                "api_key_provider": None, "base_url_provider": None}
     provider = (opts.get("provider") or pref["provider"] or "").strip()
     model = (opts.get("model") or pref["model"] or "").strip()
-    base_url = (opts.get("baseUrl") or pref["base_url"] or "").strip()
     cfg = dict(base)
     if provider and provider != base["provider"]:
         d_base, d_model = _DEFAULTS.get(provider, ("", ""))
@@ -1383,6 +1383,8 @@ def job_cfg(gid, kind, opts=None):
     # Its own server / key, applied LAST so it wins over the provider defaults
     # above. This is what lets the slow async work run on a local box while chat
     # stays on something faster.
+    base_url = (opts.get("baseUrl") or (pref["base_url_provider"] == cfg["provider"]
+                                        and pref["base_url"]) or "").strip()
     if base_url:
         # Validated at the point of USE: this can also arrive through per-run
         # opts, which never pass the settings endpoint's guard. The owner
@@ -1390,9 +1392,10 @@ def job_cfg(gid, kind, opts=None):
         _assert_base_url_ok(cfg, base_url=base_url,
                             refused="the async AI server URL is not allowed")
         cfg["base_url"] = base_url
-    # Its own key, if saved for this provider; else, for a different provider or server than chat's, the
-    # household's key for that provider — not the chat cfg's, which may be another
-    # vendor's or the operator's and must not follow a different base URL.
+    # Its own key, if saved for this provider; else, for a different provider or
+    # server than chat's, the household's key for that provider — not the chat
+    # cfg's, which may be another vendor's or the operator's and must not follow a
+    # different base URL.
     own_key = (opts.get("apiKey") or (pref["api_key_provider"] == cfg["provider"]
                                       and pref["api_key"]) or "").strip()
     if own_key:
@@ -1465,7 +1468,8 @@ def settings_public(gid=None):
                                  "api_key": _saved_key(ov, p)})["api_key"])
     return {
         "provider": cfg["provider"] or "",
-        "baseUrl": ov.get("llm_base_url", ""),
+        "baseUrl": (ov.get("llm_base_url", "")
+                    if ov.get("llm_base_url_provider") == cfg["provider"] else ""),
         # Owner-level opt-in for plain-HTTP LAN base URLs (Data.vue's AI card
         # shows it next to the base URL field). Not a UI-editable setting: it
         # is an env/add-on option, read-only here.

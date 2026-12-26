@@ -14,7 +14,7 @@ def test_job_preference_unset_is_none(app, auth_client, gid):
         for kind in ("enrich", "categorize"):
             assert st.job_override(gid, kind) == {
                 "provider": None, "model": None, "base_url": None, "api_key": None,
-                "api_key_provider": None}
+                "api_key_provider": None, "base_url_provider": None}
 
 
 def test_organize_preference_shared_by_categorize_and_cluster(app, auth_client, gid):

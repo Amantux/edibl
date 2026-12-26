@@ -8,6 +8,10 @@ problem in reverse: it was used for whichever provider the UI picked.
 
 Each test asserts on what actually left the process.
 """
+import random
+import socket
+from collections import Counter
+
 import httpx
 import pytest
 
@@ -329,3 +333,255 @@ def test_the_settings_view_says_the_servers_key_is_unused(app, auth_client):
     assert auth_client.get(CHAT).get_json()["envKeyWithheld"] is False
     assert _put(auth_client, CHAT, {"baseUrl": "https://mine.example"})["envKeyWithheld"] is True
     assert _put(auth_client, CHAT, {"apiKey": K})["envKeyWithheld"] is False
+
+
+# --- a saved base URL belongs to its provider -------------------------------------------
+
+GW = "https://openai-gw.example/v1"
+
+
+@pytest.fixture
+def openai_job(app, auth_client):
+    """Chat on Anthropic; enrichment on OpenAI behind its own gateway."""
+    _env(app)
+    _put(auth_client, CHAT, {"provider": "anthropic", "baseUrl": "", "apiKey": "ANT"})
+    _put(auth_client, JOB, {"enrich": {"provider": "openai", "baseUrl": GW, "apiKey": K}})
+
+
+@pytest.mark.parametrize("body, opts", [
+    ({"provider": "anthropic", "model": ""}, None),            # a pasted settings string
+    ({"provider": "", "model": "", "baseUrl": GW}, None),      # the form's hidden field
+    ({"provider": ""}, None),
+    (None, {"provider": "anthropic"}),                         # a per-run choice
+])
+def test_a_job_url_does_not_follow_a_provider_switch(
+        app, auth_client, gid, wire, openai_job, body, opts):
+    _run_job(app, gid)
+    assert [h for h, _ in wire] == wire.leaked(K) == ["openai-gw.example"]
+    if body:
+        assert _put(auth_client, JOB, {"enrich": body})["enrich"]["baseUrl"] == ""
+    _run_job(app, gid, opts=opts)
+    assert wire.leaked("ANT") == ["api.anthropic.com"] and len(wire) == 2
+    # The URL is still there for its own provider.
+    _put(auth_client, JOB, {"enrich": {"provider": "openai"}})
+    _run_job(app, gid)
+    assert wire.leaked(K) == ["openai-gw.example"] * 2
+
+
+@pytest.mark.parametrize("stored_by_old_version", [False, True])
+def test_a_same_as_chat_job_url_does_not_follow_chat(app, auth_client, gid, wire,
+                                                     stored_by_old_version):
+    _env(app)
+    _put(auth_client, CHAT, {"provider": "openai", "apiKey": K})
+    if stored_by_old_version:
+        _store(app, gid, enrich_base_url=GW)
+    else:
+        _put(auth_client, JOB, {"enrich": {"provider": "", "baseUrl": GW}})
+    _run_job(app, gid)
+    assert wire.leaked(K) == ["openai-gw.example"]
+    _put(auth_client, CHAT, {"provider": "anthropic", "apiKey": "ANT"})
+    _run_job(app, gid)
+    assert wire.leaked("ANT") == ["api.anthropic.com"]
+
+
+@pytest.mark.parametrize("stored_by_old_version", [False, True])
+def test_a_chat_url_does_not_follow_a_changed_addon_provider(
+        app, auth_client, gid, wire, stored_by_old_version):
+    _env(app, provider="openai")
+    _store(app, gid, anthropic_api_key="ANT")
+    if stored_by_old_version:
+        _store(app, gid, llm_base_url=GW)
+    else:
+        _put(auth_client, CHAT, {"provider": "", "baseUrl": GW})
+    _restart(app)
+    _env(app, provider="anthropic")
+    _restart(app)
+    _run_chat(app, gid)
+    _run_job(app, gid)
+    assert wire.leaked("ANT") == [h for h, _ in wire] == ["api.anthropic.com"] * 2
+    assert auth_client.get(CHAT).get_json()["baseUrl"] == ""
+
+
+def test_choosing_the_same_url_for_another_provider_is_respected(
+        app, auth_client, gid, wire, openai_job):
+    """One gateway can serve several vendors; naming the provider is the choice."""
+    _put(auth_client, JOB, {"enrich": {"provider": "anthropic", "baseUrl": GW}})
+    _run_job(app, gid)
+    assert wire.leaked("ANT") == ["openai-gw.example"]
+
+
+def test_naming_the_provider_already_in_effect_keeps_the_url(app, auth_client):
+    """Add-on provider -> the same one picked in the UI is not a switch."""
+    _env(app, provider="openai")
+    _put(auth_client, CHAT, {"baseUrl": GW})
+    assert _put(auth_client, CHAT, {"provider": "openai"})["baseUrl"] == GW
+
+
+# --- the whole class: random settings histories --------------------------------------------
+
+VENDORS = ("openai", "anthropic", "ollama")
+AREAS = ("enrich", "organize")
+
+
+class _History:
+    """Drives the settings API at random. Every key and URL is named after the
+    vendor it is saved for, so the property needs no model of the code:
+    a key named for a vendor may only reach that vendor's hosts."""
+
+    def __init__(self, app, client, gid, seed):
+        self.app, self.client, self.gid = app, client, gid
+        self.rng = random.Random(seed)
+        self.env, self.ui, self.area = "", "", dict.fromkeys(AREAS, "")
+        self.log, self.n = [], 0
+        self.set_env(self.rng.choice(VENDORS + ("", "homeassistant")))
+        if self.rng.random() < 0.5:
+            self.old_install()
+
+    def set_env(self, provider):
+        """An add-on provider with its own gateway or not, and its own key."""
+        self.env = provider
+        url = (f"https://{provider}-env.example"
+               if provider in VENDORS and self.rng.random() < 0.5 else "")
+        _env(self.app, provider=provider, url=url,
+             key=f"KEY-{provider}-env" if provider in VENDORS else "")
+
+    def old_install(self):
+        """Rows of a version that recorded no provider with a key or URL."""
+        rows = {}
+        self.ui = self.rng.choice(VENDORS + ("",))
+        if self.ui:
+            rows["llm_provider"] = self.ui
+        if self.chat() in VENDORS:
+            rows["llm_base_url"] = self.url(self.chat())
+            rows["llm_api_key"] = self.key(self.chat())
+        for a in AREAS:
+            self.area[a] = self.rng.choice(VENDORS + ("",))
+            v = self.area[a] or self.chat()
+            if self.area[a]:
+                rows[f"{a}_provider"] = self.area[a]
+            if v in VENDORS:
+                rows[f"{a}_base_url"], rows[f"{a}_api_key"] = self.url(v), self.key(v)
+        self.log.append(("old install", rows))
+        _store(self.app, self.gid, **rows)
+
+    def chat(self):
+        return self.ui or self.env
+
+    def url(self, v):
+        self.n += 1
+        return f"https://{v}-{self.n}.example"
+
+    def key(self, v):
+        self.n += 1
+        return f"KEY-{v}-{self.n}"
+
+    def value(self, body, vendor):
+        """Maybe a URL and a key for the vendor this save is for."""
+        if vendor in VENDORS and self.rng.random() < 0.6:
+            body["baseUrl"] = self.url(vendor)
+        if vendor in VENDORS and self.rng.random() < 0.6:
+            body["apiKey"] = self.key(vendor)
+        return body
+
+    def echo(self, stored):
+        """The stored URL, sent along by a form that hides the field."""
+        return {"baseUrl": stored} if self.rng.random() < 0.5 else {}
+
+    def save(self, url, body, before):
+        """A URL refused for Home Assistant saves nothing, provider included."""
+        r = self.client.put(url, json=body)
+        if r.status_code == 422 and "Home Assistant provider" in r.get_json()["error"]:
+            self.ui, self.area = before
+            self.log.append("refused:")
+        else:
+            assert r.status_code == 200, r.get_json()
+
+    def step(self):
+        op = self.rng.choice(["chat", "chat-provider", "chat-blank", "chat-value", "job",
+                              "job-provider", "job-blank", "job-value", "reset", "restart",
+                              "env"])
+        a = self.rng.choice(AREAS)
+        pick = self.rng.choice(VENDORS + ("homeassistant",))
+        body, before = None, (self.ui, dict(self.area))
+        if op.startswith("chat"):
+            old = self.stored("llm_base_url")
+            if op == "chat-blank":              # a hidden field sent along, or not
+                self.ui = ""
+                body = {"provider": "", **self.echo(old)}
+            elif op == "chat-value":
+                body = self.value({}, self.chat())
+            else:
+                self.ui = pick
+                body = {"provider": pick}
+                body = self.value(body, pick) if op == "chat" else body
+            self.save(CHAT, body, before)
+        elif op.startswith("job"):
+            old = self.stored(f"{a}_base_url")
+            if op == "job-blank":
+                self.area[a] = ""
+                body = {"provider": "", "model": "", **self.echo(old)}
+            elif op == "job-value":
+                body = self.value({}, self.area[a] or self.chat())
+            else:
+                self.area[a] = pick
+                body = {"provider": pick, "model": ""}
+                body = self.value(body, pick) if op == "job" else body
+            self.save(JOB, {a: body}, before)
+        elif op == "reset":
+            self.ui = ""
+            assert self.client.delete(CHAT).status_code == 200
+        else:
+            _restart(self.app)
+            if op == "env":
+                self.set_env(pick)
+                _restart(self.app)
+        self.log.append((op, a, body, self.env))
+
+    def stored(self, key):
+        with self.app.app_context():
+            row = db.session.query(Setting).filter_by(group_id=self.gid, key=key).first()
+            return row.value if row else ""
+
+
+def _owner_of(host):
+    return next((v for v in VENDORS if host == HOSTS[v] or host.startswith(f"{v}-")), host)
+
+
+def test_no_settings_history_sends_a_key_to_another_vendor(app, auth_client, gid, wire,
+                                                           monkeypatch):
+    def no_dns(host, *a, **k):
+        if host == "localhost":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
+        raise socket.gaierror("test")
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    delivered = Counter()
+    for seed in range(25):
+        with app.app_context():
+            db.session.query(Setting).filter_by(group_id=gid).delete()
+            db.session.commit()
+        h = _History(app, auth_client, gid, seed)
+        for _ in range(12):
+            h.step()
+            wire.clear()
+            _run_chat(app, gid)
+            for kind in ("enrich", "categorize"):
+                for opts in ({}, {"provider": h.rng.choice(VENDORS + ("homeassistant",))}):
+                    with app.app_context():
+                        cfg = assistant.job_cfg(gid, kind, opts)
+                        if cfg["provider"]:
+                            assistant._complete(cfg, "s", "u", purpose="t")
+            auth_client.post("/api/v1/assistant/models", json={"provider": h.rng.choice(VENDORS)})
+            for host, hdrs in wire:
+                sent = hdrs.get("x-api-key") or hdrs.get("authorization", "").split(" ")[-1]
+                if not sent:
+                    continue
+                history = f"seed {seed}: {sent} -> {host}\n" + "\n".join(map(str, h.log))
+                if host == "supervisor":
+                    assert sent == SUPERVISOR, history
+                else:
+                    assert sent.split("-")[1] == _owner_of(host), history
+                delivered[_owner_of(host), "default" if host in HOSTS.values()
+                          else "env" if "-env." in host else "saved"] += 1
+    # Not vacuous: every vendor's key really went to each kind of place.
+    assert all(delivered[v, where] for v in VENDORS
+               for where in ("default", "env", "saved")), delivered

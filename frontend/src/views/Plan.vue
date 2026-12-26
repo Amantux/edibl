@@ -1,9 +1,11 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { nextTick, ref, watch, onMounted } from 'vue'
 import { api } from '../api'
 import { aboutLine } from '../utils/measure'
 import { ui } from '../ui'
 import { useLiveRefresh } from '../live'
+import { settle } from '../composables/useSameFood'
+import SameFoodAsk from '../components/SameFoodAsk.vue'
 const plan = ref(null)
 const integ = ref(null)
 const raw = ref('')
@@ -14,6 +16,14 @@ const cookSug = ref(null)      // {configured, reachable, suggestions[]} — "wh
 const useup = ref(null)        // recipes using soon-expiring stock
 const sugLoading = ref(false)
 const cookingId = ref('')      // recipe id currently cooking/shopping (disables its buttons)
+
+// What a recipe asked for and nothing was taken for, because a person has to say first.
+// (The plan's own questions stay in its table.)
+const open = ref([])           // [{ name, unit, shortfall, nearMatches, message, yes }]
+const openCard = ref(null)
+const taking = ref(false)
+watch(() => JSON.stringify([plan.value?.items.map((i) => [i.name, i.nearMatches]), open.value.map((o) => o.name)]),
+  settle)
 
 async function load(silent = false) {
   if (!silent) { loading.value = true; loadError.value = '' }
@@ -43,9 +53,27 @@ async function cookRecipe(r) {
   try {
     const res = await api.post(`/cook/recipe/${r.recipeId}`, { idempotencyKey })
     reportCook(res.cooked, `for ${r.name}`)
+    open.value = (res.cooked || []).filter((c) => c.nearMatches?.length)
+    if (open.value.length) nextTick(() => openCard.value?.scrollIntoView({ block: 'center' }))
     await Promise.all([load(true), loadSuggestions()])
   } catch (e) { ui.error(e.message || 'Could not cook that recipe.') }
   finally { cookingId.value = '' }
+}
+function answered(row, counts) {
+  if (counts && row.shortfall > 0) row.yes = true
+  else drop(row)
+}
+const drop = (row) => { open.value = open.value.filter((o) => o !== row) }
+async function take(row) {
+  if (taking.value) return
+  taking.value = true
+  try {
+    const r = await api.post('/plan/cook', { ingredients: [{ name: row.name, quantity: row.shortfall, unit: row.unit }] })
+    drop(row)
+    reportCook(r.cooked)
+    await load(true)
+  } catch (e) { ui.error(e.message || 'Could not deduct that ingredient.') }
+  finally { taking.value = false }
 }
 async function shopRecipe(r) {
   cookingId.value = r.recipeId
@@ -93,9 +121,12 @@ function reportCook(cooked, suffix = '') {
   const parts = [`Deducted ${used} ingredient(s)${where}.`]
   if (aboutLine(rows)) parts.push(aboutLine(rows))
   if (short.length) parts.push(`Short on: ${short.map((s) => s.name).join(', ')}.`)
-  if (ask.length) {
-    const detail = ask.map((a) => {
-      if (a.message) return a.message
+  // These can be answered on the page.
+  const here = ask.filter((a) => a.nearMatches?.length)
+  if (here.length) parts.push(`Nothing deducted for ${here.map((a) => a.name).join(', ')}: answer below.`)
+  const which = ask.filter((a) => !a.nearMatches?.length)
+  if (which.length) {
+    const detail = which.map((a) => {
       const names = (a.candidates || []).map((c) => c.name).join(' or ')
       return `${names ? `${a.name} (${names})` : a.name} — say which you meant.`
     }).join(' ')
@@ -179,6 +210,18 @@ async function remove(id) {
     </div>
   </div>
 
+  <!-- What the recipe just cooked still has to know -->
+  <div v-if="open.length" ref="openCard" class="card">
+    <h2 style="margin:0 0 4px">Still to answer</h2>
+    <div v-for="o in open" :key="o.name" class="cookrow"><div class="cookmain">
+      <strong>{{ o.name }}</strong>
+      <div v-if="o.yes" class="taking">
+        <button type="button" :disabled="taking" @click="take(o)">Deduct {{ o.shortfall }} {{ o.unit || '' }}</button>
+        <button type="button" class="ghost" :disabled="taking" @click="drop(o)">Not now</button></div>
+      <SameFoodAsk v-else :need="o.name" :near="o.nearMatches" :message="o.message" @answered="answered(o, $event)" />
+    </div><button type="button" v-if="!o.yes" class="ghost sm" :aria-label="`Leave ${o.name}`" @click="drop(o)">✕</button></div>
+  </div>
+
   <!-- Use it up — recipes that consume soon-expiring stock -->
   <div v-if="useup && useup.reachable && useup.suggestions.length" class="card">
     <h2 style="margin:0 0 4px">⏳ Use it up before it expires</h2>
@@ -210,13 +253,13 @@ async function remove(id) {
       <span v-if="plan.items.length" class="badge" :class="plan.canMakeAll ? 'fresh' : 'expiring'">
         {{ plan.canMakeAll ? 'All covered ✓' : [plan.shortfall.length && `${plan.shortfall.length} short`,
           plan.toCheck?.length && `${plan.toCheck.length} to check`].filter(Boolean).join(', ') }}</span></div>
-    <table v-if="plan.items.length" style="margin-top:12px">
+    <table v-if="plan.items.length" class="plan" style="margin-top:12px">
       <thead><tr><th>Ingredient</th><th>Need</th><th>On hand</th><th>Status</th><th></th></tr></thead>
       <tbody>
-        <tr v-for="(it, idx) in plan.items" :key="idx">
+        <template v-for="(it, idx) in plan.items" :key="idx">
+        <tr :class="{ asks: it.nearMatches?.length }">
           <td><strong>{{ it.name }}</strong>
-            <span v-if="it.expiryConcern" class="badge expiring" style="margin-left:6px">expiring</span>
-            <div v-if="it.message" class="muted sm">{{ it.message }}</div></td>
+            <span v-if="it.expiryConcern" class="badge expiring" style="margin-left:6px">expiring</span></td>
           <td>{{ it.need }} {{ it.unit }}</td>
           <td>{{ it.estimated && it.onHand ? 'about ' : '' }}{{ it.onHand }}</td>
           <td><span class="badge" :class="it.have ? 'fresh' : it.status === 'check' ? 'expiring' : 'expired'">
@@ -224,6 +267,9 @@ async function remove(id) {
           <td style="text-align:right"><button v-if="plan.planned[idx]" class="ghost sm"
             :aria-label="`Remove ${it.name} from plan`" @click="remove(plan.planned[idx].id)">✕</button></td>
         </tr>
+        <tr v-if="it.nearMatches?.length"><td colspan="5" class="asked">
+          <SameFoodAsk :need="it.name" :near="it.nearMatches" :message="it.message" /></td></tr>
+        </template>
       </tbody>
     </table>
     <div v-else class="empty"><div class="ico">🍽️</div><p>No meal plan yet. Paste ingredients above, or push them from myMeal.</p></div>
@@ -238,6 +284,10 @@ async function remove(id) {
 .cookmain strong { margin-right: 8px; }
 .cookact { display: flex; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
 .missing { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; align-items: baseline; }
+.asks td { border-bottom: none; padding-bottom: 0; }
+.asked { padding-top: 0; }
+@media (max-width: 560px) { .plan th, .plan td { padding-left: 8px; padding-right: 8px; } }
+.taking { display: flex; flex-wrap: wrap; gap: 16px; margin: 8px 0; }
 .covbar { height: 5px; background: var(--accent-soft); border-radius: 999px; margin-top: 6px; overflow: hidden; max-width: 240px; }
 .covbar .cov { display: block; height: 100%; background: var(--accent); border-radius: 999px; transition: width .2s; }
 </style>

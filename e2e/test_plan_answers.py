@@ -34,11 +34,9 @@ def plan(app_url, browser):
 
 
 def test_the_plan_asks_names_and_leaves_the_question_off_the_list(plan):
-    rows = {n: plan.locator("tr", has=plan.locator("strong", has_text=n))
-            for n in ("parmesan", "soya yogurt", "single cream")}
-    assert "Does it count as parmesan?" in rows["parmesan"].first.inner_text()
-    assert "You have Yogurt; the recipe asks for soya yogurt." in rows["soya yogurt"].inner_text()
-    assert "have it" in rows["single cream"].inner_text()
+    _row(plan, "parmesan").get_by_text("You have Moo Parmesan. Does it count as parmesan?").wait_for()
+    _row(plan, "soya yogurt").get_by_text("You have Yogurt; the recipe asks for soya yogurt.").wait_for()
+    _row(plan, "single cream").get_by_text("have it").wait_for()
     assert plan.get_by_text("1 short, 1 to check").is_visible()
     # The text wraps: nothing is pushed off a phone's screen.
     assert plan.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -49,4 +47,52 @@ def test_the_plan_asks_names_and_leaves_the_question_off_the_list(plan):
     assert toast["x"] >= 0 and toast["x"] + toast["width"] <= 390
     plan.once("dialog", lambda d: d.accept())
     plan.get_by_role("button", name="Made it").click()
-    plan.get_by_text("Nothing deducted for: You have Moo Parmesan. Does it count as parmesan?").wait_for()
+    plan.get_by_text("Nothing deducted for parmesan, soya yogurt: answer below.").wait_for()
+
+
+def _row(plan, name):
+    """The item's own row and the one below it, with what there is to answer."""
+    own = plan.locator("tr", has=plan.locator("strong", has_text=name))
+    return own.or_(own.locator("xpath=following-sibling::tr[1][td[@colspan]]"))
+
+
+def _toast(plan, text):
+    plan.locator(".toast-item", has_text=text).wait_for()
+
+
+def test_an_answer_is_kept_and_can_be_changed_on_the_product(plan):
+    row = _row(plan, "parmesan")
+    # Big enough for a thumb, and too far apart to take one for the other.
+    no, yes = (row.get_by_role("button", name=n, exact=True) for n in ("No", "Yes"))
+    a, b = no.bounding_box(), yes.bounding_box()
+    assert min(a["height"], b["height"]) >= 44 and b["x"] - (a["x"] + a["width"]) >= 16
+    yes.click()
+    _toast(plan, "Moo Parmesan counts as parmesan from now on.")
+    row.get_by_text("have it").wait_for()
+    plan.reload()
+    row.get_by_text("have it").wait_for()
+
+    plan.goto(plan.url.replace("#/plan", "#/stock"))
+    plan.get_by_placeholder("Search stock", exact=False).fill("Moo Parmesan")
+    plan.locator("tr.grp").first.click()
+    plan.locator("tr.lot", has_text="Moo Parmesan").get_by_role("button", name="⋯").click()
+    plan.get_by_text("Counts as parmesan").wait_for()
+    plan.get_by_role("button", name="Change to: not parmesan").click()
+    plan.get_by_text("Not parmesan").wait_for()
+    plan.locator(".toast-item", has_text="doesn’t count as parmesan").get_by_role("button", name="Undo").click()
+    plan.get_by_text("Counts as parmesan", exact=True).wait_for()
+
+
+def test_what_differs_takes_a_second_yes(plan):
+    row = _row(plan, "soya yogurt")
+    first = row.get_by_role("button", name="Count it anyway")
+    first.click(trial=True)                 # once the page stands still
+    first.dblclick(force=True)              # the second tap answers nothing
+    row.get_by_text("You need soy yogurt, and Yogurt doesn’t say it is. It contains milk.").wait_for()
+    assert plan.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    row.get_by_text("short 1").wait_for()
+    row.get_by_role("button", name="No", exact=True).click()
+    row.get_by_text("You have Yogurt; the recipe asks for soya yogurt.").wait_for()
+    row.get_by_role("button", name="Count it anyway").click()
+    row.get_by_role("button", name="Yes, count it").click()
+    row.get_by_text("have it").wait_for()

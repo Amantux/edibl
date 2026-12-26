@@ -100,16 +100,6 @@ def _active(gid):
             .filter_by(group_id=gid, finished=False).all())
 
 
-def _match_lots(gid, name):
-    """Raw substring match across products, FEFO-sorted. Fine for a READ (a
-    question about "milk" should summarise every milk); NOT safe for a mutation —
-    use `_lots_for_mutation`, which resolves to ONE product first."""
-    q = (name or "").lower().strip()
-    lots = [s for s in _active(gid) if s.product and q and q in s.product.name.lower()]
-    lots.sort(key=lambda s: (s.expiry_date is None, s.expiry_date or s.created_at))
-    return lots
-
-
 def _lots_for_mutation(gid, name):
     """``(lots, ask)`` — the resolved product's lots (FEFO), or a question.
 
@@ -118,11 +108,15 @@ def _lots_for_mutation(gid, name):
     of acting on whichever happens to expire first (ADR-0003). Exactly one of the
     two is non-None; `ask` is ready to return to the model as the tool result.
 
-    Reads deliberately keep `_match_lots`: summarising everything that matches is
-    the right answer to a question, and refusing one would be a regression.
+    A question ("do I have milk?") counts every product that is milk instead: see
+    `h_do_i_have`.
     """
     from . import disambiguation, matching
-    resolution = matching.resolve_for_mutation(gid, name)
+    chosen = db.session.get(Product, (name or "").strip())
+    if chosen and chosen.group_id == gid:
+        resolution = matching.Resolution(chosen, False, [])
+    else:
+        resolution = matching.resolve_for_mutation(gid, name)
     if resolution.product is None:
         if not resolution.candidates:
             return [], None          # caller emits its own "no stock matching"
@@ -130,8 +124,14 @@ def _lots_for_mutation(gid, name):
                  for c in resolution.candidates[:disambiguation.MAX_CANDIDATES]]
         # use_llm=False: this text goes straight back into the chat model, which
         # phrases the question itself — see h_record_consumption.
-        return None, disambiguation.explain_candidates(
+        why = disambiguation.explain_candidates(
             gid, name, cands, allow_autoresolve=False, use_llm=False)["reasoning"]
+        for c in cands:
+            if matching.normalize(c["name"]) == matching.normalize(name):
+                # "Milk" by Oatly: repeating its name would only ask again.
+                why += f" For {disambiguation.describe_candidate(c)}, call again with " \
+                       f"name='{c['productId']}'."
+        return None, f"{matching.near_message(resolution.candidates, name)} {why}".strip()
     lots = [s for s in resolution.product.stock if not s.finished]
     lots.sort(key=lambda s: (s.expiry_date is None, s.expiry_date or s.created_at))
     return lots, None
@@ -139,7 +139,10 @@ def _lots_for_mutation(gid, name):
 
 def _resolve_product(gid, name, category="other", family=""):
     name = (name or "").strip()
-    p = db.session.query(Product).filter_by(group_id=gid, name=name).first()
+    from .same_food import same_product
+    # "Milk" by Oatly and any other "Milk" are two products (#161).
+    p = next((p for p in db.session.query(Product).filter_by(group_id=gid, name=name)
+              if same_product(name, "", family or "", p.brand or "", p.family or "")), None)
     if not p:
         p = Product(name=name, category=(category or "other").strip(),
                     family=(family or "").strip(), group_id=gid)
@@ -151,9 +154,14 @@ def _resolve_product(gid, name, category="other", family=""):
 
 
 def h_do_i_have(gid, ingredient=""):
-    lots = _match_lots(gid, ingredient)
+    from .matching import near_message
+    from .onhand import what_there_is
+    lots, near = what_there_is(gid, ingredient)
+    if not lots and any(c.unsure for c in near):
+        return near_message(near, ingredient)
     if not lots:
-        return f"No, there's no {ingredient} in stock."
+        return (f"No, there's no {ingredient} in stock. "
+                f"{near_message(near, ingredient)}").strip()
     # Report each unit on its own: summing 2 kg + 500 g into "2.5" (or 502) lies.
     from .onhand import aggregate_on_hand
     agg = aggregate_on_hand(lots)
@@ -226,7 +234,7 @@ def h_add_stock(gid, name, quantity=1, unit="count", category="other",
 def _lot_snapshot(s):
     """Everything needed to recreate a lot on undo."""
     return {
-        "name": s.product.name if s.product else "",
+        "product_id": s.product_id, "name": s.product.name if s.product else "",
         "category": s.product.category if s.product else "other",
         "family": s.product.family if s.product else "",
         "location": s.location.name if s.location else "",
@@ -474,9 +482,7 @@ def h_group_products(gid, family, products=None):
         nm = str(raw or "").strip()
         if not nm:
             continue
-        p = (db.session.query(Product)
-             .filter(Product.group_id == gid, Product.name.ilike(f"%{nm}%"))
-             .order_by(Product.name.asc()).first())
+        p = _product_named(gid, nm)
         if not p:
             missing.append(nm)
             continue
@@ -494,17 +500,26 @@ def h_group_products(gid, family, products=None):
     return msg + ".", {"op": "restore_families", "changes": changes}
 
 
+def _product_named(gid, name):
+    """The product that is this food, in stock or not. None when only something like it is
+    there: "Almond Milk" is not the milk to keep in the house."""
+    from .matching import match_products
+    return next((c.product for c in match_products(gid, name) if c.same), None)
+
+
 def h_set_staple(gid, product, staple=True, threshold=None):
     """Mark a product as a core / always-in-stock staple (or unmark it), optionally
     setting the low-stock threshold that triggers an auto shopping-list add. Reversible."""
     nm = (product or "").strip()
     if not nm:
         return "Which product should I mark as a staple?"
-    p = (db.session.query(Product)
-         .filter(Product.group_id == gid, Product.name.ilike(f"%{nm}%"))
-         .order_by(Product.name.asc()).first())
+    p = _product_named(gid, nm)
     if not p:
-        return f"Couldn't find a product matching '{nm}'."
+        from .matching import match_products, near_names
+        near = near_names(match_products(gid, nm))
+        return (f"Couldn't find one product matching '{nm}'."
+                + (f" The closest: {near}. Ask which is meant and give its exact name."
+                   if near else ""))
     prev = {"staple": bool(p.staple), "reorder_threshold": p.reorder_threshold}
     was_staple = bool(p.staple)
     p.staple = bool(staple)
@@ -1013,8 +1028,9 @@ def apply_undo(gid, undo):
         return "Undone — the edit was reverted."
     if op == "recreate_lot":  # undo a delete
         lot = undo.get("lot") or {}
-        product = _resolve_product(gid, lot.get("name"), lot.get("category", "other"),
-                                   lot.get("family", ""))
+        product = _owned(Product, lot.get("product_id"), gid) or _resolve_product(
+            gid, lot.get("name"), lot.get("category", "other"),
+            lot.get("family", ""))
         s = StockLot(
             product_id=product.id, location_id=_find_location(gid, lot.get("location")),
             quantity=float(lot.get("quantity") or 1), unit=lot.get("unit") or "count",

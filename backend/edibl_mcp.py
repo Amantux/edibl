@@ -88,10 +88,13 @@ def _delete(path):
 # --------------------------------------------------------------------------- #
 @mcp.tool()
 def do_i_have(ingredient: str) -> dict:
-    """Do I have an ingredient, how much, and where? Use for 'do we have milk?'."""
+    """Do I have an ingredient, how much, and where? Use for 'do we have milk?'.
+    `nearMatches` are NOT the ingredient ("Milk" when asked for soya milk): name them to the
+    user, and never count or use them without asking, because of allergies."""
     d = _get("/have", {"ingredient": ingredient})
     return {"ingredient": d["ingredient"], "have": d["have"], "onHand": d["onHand"],
-            "locations": d["locations"]}
+            "locations": d["locations"], "nearMatches": d.get("nearMatches", []),
+            "message": d.get("message", "")}
 
 
 @mcp.tool()
@@ -152,14 +155,17 @@ def wine_cellar() -> list:
 @mcp.tool()
 def check_recipe(ingredients: list) -> dict:
     """Given a recipe's ingredients (from myMeal) as [{name, quantity?, unit?}],
-    report what you have, what's short, and whether you can make it now."""
+    report what you have, what's short, and whether you can make it now.
+    An item's `status` is "have", "missing" or "check". "check" means something there MAY be
+    it: put its `message` to the user as a question, and do not treat it as had."""
     return _post("/plan/check", {"ingredients": ingredients})
 
 
 @mcp.tool()
 def plan_status() -> dict:
     """The current planned demand (from myMeal) reconciled against on-hand stock:
-    per-ingredient availability, the shortfall, and canMakeAll."""
+    per-ingredient availability, the shortfall, and canMakeAll. Items with status "check"
+    are neither had nor missing: put their `message` to the user as a question."""
     return _get("/plan")
 
 
@@ -173,7 +179,8 @@ def ingest_meal_plan(items: list, meal: str = "", source_ref: str = "") -> dict:
 
 @mcp.tool()
 def order_shortfall() -> dict:
-    """Add everything the current plan is short on to the shopping list."""
+    """Add everything the current plan is short on to the shopping list. What `toCheck` names
+    was NOT added: the user may have it, so say so and ask."""
     return _post("/plan/order")
 
 
@@ -235,9 +242,16 @@ def _clarify(name, candidates):
     if not candidates:
         return f"No stock matching '{name}'."
     listed = "; ".join(_describe_candidate(c) for c in candidates)
+    # "Milk" by Oatly: repeating its name would only ask again, so give its lot's id.
+    ids = "".join(f" For {_describe_candidate(c)}, use name='{c['lotId']}'." for c in candidates
+                  if c.get("lotId") and c["name"].strip().lower() == name.strip().lower())
+    if len(candidates) == 1:
+        return (f"You have {listed}; you asked for '{name}', which may not be the same food. "
+                "Nothing was changed — ask the user whether to use it, and only if they "
+                f"agree call again with that product's exact name.{ids}")
     return (f"'{name}' matches several things: {listed}. Nothing was changed — "
             "show these to the user, ask which they mean, then call again with "
-            "that product's exact name.")
+            f"that product's exact name.{ids}")
 
 
 @mcp.tool()

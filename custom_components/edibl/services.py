@@ -65,6 +65,7 @@ def shape_do_i_have(query: str, resolved: dict) -> dict:
             "status": "needs_clarification",
             "have": None,
             "query": query,
+            "message": resolved.get("message", ""),
             "candidates": [
                 {
                     "name": c.get("name", ""),

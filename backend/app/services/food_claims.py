@@ -122,8 +122,14 @@ def _stem(word: str) -> str:
 def _plain(text) -> str:
     """Lower-case words without accents or punctuation; "G.F." and "g f" become "gf"."""
     text = unicodedata.normalize("NFKD", (text or "").lower())
-    text = "".join(c for c in text if not unicodedata.combining(c)).replace("'", "")
-    words = [_stem(w) for w in re.findall(r"[^\W_]+", text)]
+    # Only the marks Latin, Greek and Cyrillic share are accents. In other scripts a mark is
+    # a letter: without them Hindi "oil" and "sesame" were one word.
+    text = unicodedata.normalize("NFC", "".join(
+        c for c in text if not "\u0300" <= c <= "\u036f")).replace("'", "")
+    # (U+FE00 to FE0F only choose how an emoji is drawn.)
+    text = "".join(c if c.isalnum() or unicodedata.category(c) in ("Mn", "Mc")
+                   and not "\ufe00" <= c <= "\ufe0f" else " " for c in text)
+    words = [_stem(w) for w in text.split() if any(c.isalnum() for c in w)]
     text = " ".join(_SAME.get(w, w) for w in words)
     text = re.sub(r"\bsoymilk\b", "soy milk", text)
     return re.sub(r"\b([dg]) f\b", r"\1f", text)

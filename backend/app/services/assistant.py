@@ -25,7 +25,7 @@ from datetime import datetime
 
 from flask import current_app
 
-from . import ai_usage
+from . import ai_usage, openai_models
 from ..extensions import db
 from ..models import (
     OUTCOMES,
@@ -50,7 +50,7 @@ from ..services.inventory import (
     split_lot,
     thaw_lot,
 )
-from .ai_connections import VENDOR_URLS, VENDORS, resolve, server_name
+from .ai_connections import VENDOR_URLS, VENDORS, default_url, resolve, server_name
 from .ai_connections import view as connection_view
 from .sanitize import safe_upstream_detail
 from .url_guard import HA_CORE_URL, GuardRejected, same_base_url
@@ -1111,7 +1111,7 @@ def apply_undo(gid, undo):
 # the Supervisor API (no separate LLM config; requires homeassistant_api on the
 # add-on), at a fixed address: see _finish_cfg.
 _DEFAULTS = {p: (VENDOR_URLS[p], model) for p, model in (
-    ("ollama", "llama3.1"), ("openai", "gpt-4o-mini"),
+    ("ollama", "llama3.1"), ("openai", openai_models.DEFAULT_MODEL),
     ("anthropic", "claude-opus-4-8"), ("homeassistant", ""))}
 
 
@@ -1121,6 +1121,82 @@ class KeyWithheld(GuardRejected):
     later call hits too, so a job must fail with it rather than skip the item."""
 
     code = "credential_withheld"
+
+
+class ModelNotFound(GuardRejected):
+    """The provider answered that it has no such model. A GuardRejected for the same
+    reason as KeyWithheld. ``str()`` is for the person and quotes nothing upstream."""
+
+    code = "model_not_found"
+
+
+CHAT_MODEL_SETTING = "Settings → Chat assistant → Model"
+JOB_MODEL_SETTING = "Settings → AI for background tasks"
+
+
+def _default_model(provider, base_url):
+    if provider == "openai":
+        return openai_models.default_model(base_url)
+    return _DEFAULTS.get(provider, ("", ""))[1]
+
+
+def _shut_down(cfg) -> bool:
+    return cfg["provider"] == "openai" and openai_models.is_shut_down(
+        cfg.get("model"), cfg.get("base_url"))
+
+
+def shutdown_notice(cfg) -> dict | None:
+    """For the settings page, when OpenAI is shutting the chosen model down: what to
+    say, and the model to use instead."""
+    if not _shut_down(cfg):
+        return None
+    return {"use": openai_models.DEFAULT_MODEL,
+            "text": f"OpenAI's shutdown date for {cfg['model']} is "
+                    f"{openai_models.SHUTDOWN_DATE}. After that, AI features that use it "
+                    "stop working."}
+
+
+# "The model `x` does not exist" (OpenAI, vLLM), "model 'x' not found" (Ollama) and
+# "model: x" (Anthropic), but not a path with "/models/" in it.
+_NO_MODEL = re.compile(r"^model: \S|(?<![/\w])model:?\s+\S+\s+(?:does not exist|not found)", re.I)
+
+
+def _says_no_such_model(response) -> bool:
+    if response.request.method != "POST" or response.status_code not in (400, 403, 404):
+        return False
+    response.read()
+    try:
+        body = response.json()
+        error = body.get("error") or body              # vLLM may send it flat
+    except (ValueError, AttributeError):
+        return False
+    if isinstance(error, dict):
+        if error.get("code") in ("model_not_found", "DeploymentNotFound"):   # OpenAI, Azure
+            return True
+        error = error.get("message")
+    error = str(error or "")
+    return ("invalid model name" in error.lower()      # LiteLLM, with a 400
+            or response.status_code == 404 and bool(_NO_MODEL.search(error)))
+
+
+def _no_such_model(cfg) -> str:
+    model = cfg.get("model") or ""
+    openai = cfg["provider"] == "openai" and openai_models.asks_openai(cfg["base_url"])
+    if _shut_down(cfg):
+        why = f"OpenAI's shutdown date for it is {openai_models.SHUTDOWN_DATE}."
+    else:
+        why = "It may be shut down, mistyped or not open to your key."
+    return (f"{server_name(cfg['base_url'])} has no model “{model}”. {why} Choose "
+            f"{openai_models.DEFAULT_MODEL if openai and model != openai_models.DEFAULT_MODEL else 'another model'}"
+            f" in {cfg.get('model_setting') or CHAT_MODEL_SETTING}.")
+
+
+def _failure_reply(provider, exc) -> str:
+    """What chat says when the provider failed."""
+    if isinstance(exc, ModelNotFound):
+        return str(exc)
+    return (f"The '{provider}' assistant is unreachable "
+            f"({safe_upstream_detail(exc)}). {_PROVIDER_ERROR_HINT}")
 
 
 def _unused_key(cfg):
@@ -1290,6 +1366,10 @@ def _llm_client(timeout, cfg):
         if response.status_code in (401, 403) and _unused_key(cfg):
             raise KeyWithheld(f"the endpoint refused the request. {_unused_key(cfg)}")
 
+    def _explain_missing_model(response):
+        if _says_no_such_model(response):
+            raise ModelNotFound(_no_such_model(cfg))
+
     extra = cfg.get("event_hooks") or {}     # a caller's own (services/food_web_search)
     with httpx.Client(
         timeout=timeout,
@@ -1299,7 +1379,8 @@ def _llm_client(timeout, cfg):
                          cfg["base_url"],
                          allow_insecure_lan=cfg.get("allow_insecure_lan", False)),
                          *extra.get("request", ())],
-                     "response": [_explain_withheld_key, *extra.get("response", ())]},
+                     "response": [_explain_withheld_key, *extra.get("response", ()),
+                                  _explain_missing_model]},     # reads the body: last
     ) as client:
         try:
             yield client
@@ -1308,6 +1389,11 @@ def _llm_client(timeout, cfg):
             _LOGGER.warning("LLM endpoint connect failed: %s", reason)
             raise EndpointUnreachable(
                 f"could not connect to the LLM endpoint ({reason})") from exc
+
+
+def _chosen_model(ov):
+    """The chat model somebody set, or "" for the default."""
+    return ov.get("llm_model") or current_app.config.get("LLM_MODEL") or ""
 
 
 def _cfg(gid=None):
@@ -1323,11 +1409,11 @@ def _cfg(gid=None):
     c = current_app.config
     ov = _llm_overrides(gid)
     provider = ov.get("llm_provider") or c.get("LLM_PROVIDER") or ""
-    model = _DEFAULTS.get(provider, ("", ""))[1]
+    conn = resolve(ov, "chat", provider)
     return _finish_cfg({
         "provider": provider,
-        **resolve(ov, "chat", provider),
-        "model": ov.get("llm_model") or c.get("LLM_MODEL") or model,
+        **conn,
+        "model": _chosen_model(ov) or _default_model(provider, conn["base_url"]),
         "agent_id": ov.get("llm_agent_id") or c.get("LLM_AGENT_ID") or "",
         "timeout": c.get("LLM_TIMEOUT", 60),
         "max_steps": c.get("LLM_MAX_STEPS", 6),
@@ -1359,15 +1445,23 @@ def job_cfg(gid, kind, opts=None):
     # (per-group, no env fallback) would be silently dropped.
     pref = job_override(gid, kind)
     provider = opts.get("provider") or pref["provider"] or base["provider"]
-    cfg = dict(base)
-    if provider != base["provider"]:
-        cfg.update(provider=provider, model=_DEFAULTS.get(provider, ("", ""))[1])
-    cfg["model"] = opts.get("model") or pref["model"] or cfg["model"]
+    cfg = dict(base, provider=provider)
+    model = opts.get("model") or pref["model"]
+    if model:
+        cfg["model"] = model
+    if opts.get("model"):
+        cfg["model_setting"] = "the model field of this run"
+    elif pref["model"] or pref["provider"]:
+        cfg["model_setting"] = JOB_MODEL_SETTING
     if not (opts.get("provider") or pref["provider"] or opts.get("baseUrl")
             or opts.get("apiKey")):
         return cfg      # same as chat
-    cfg.update(resolve(_llm_overrides(gid), pref["area"] if pref["provider"] else "chat",
+    ov = _llm_overrides(gid)
+    cfg.update(resolve(ov, pref["area"] if pref["provider"] else "chat",
                        provider, opts.get("baseUrl") or None, opts.get("apiKey", "")))
+    if not model:       # chat's choice is for chat's provider; the default, for this server
+        cfg["model"] = ((provider == base["provider"] and _chosen_model(ov))
+                        or _default_model(provider, cfg["base_url"]))
     # Validated at the point of USE: a URL can also arrive through per-run opts,
     # which never pass the settings endpoint's guard. The owner opt-in comes from
     # the chat cfg (_cfg()), not from the per-run opts.
@@ -1444,6 +1538,7 @@ def settings_public(gid=None):
         # is an env/add-on option, read-only here.
         "allowInsecureLan": bool(current_app.config.get("LLM_ALLOW_INSECURE_LAN", False)),
         "model": ov.get("llm_model", ""),
+        "modelNotice": shutdown_notice(cfg),
         # Show the effective agent id so an add-on/env value is visible in the UI
         # (not only a UI override) — the two config surfaces then agree.
         "agentId": ov.get("llm_agent_id") or current_app.config.get("LLM_AGENT_ID", ""),
@@ -1460,7 +1555,9 @@ def settings_public(gid=None):
                      "homeassistant": False},
         "canListModels": {"ollama": True, "openai": True, "anthropic": True,
                           "homeassistant": False},
-        "defaults": {p: {"baseUrl": b, "model": m} for p, (b, m) in _DEFAULTS.items()},
+        "defaults": {p: {"baseUrl": b, "model": _default_model(
+                         p, connections.get(p, {}).get("baseUrl") or default_url(p))}
+                     for p, (b, _) in _DEFAULTS.items()},
         # AI usage settings the usage panel loads: the daily token budget (None =
         # unset), the per-provider price table ($/1M tokens, {} = none set), and
         # the ledger retention in days (default 365; 0 = keep forever). None of
@@ -1639,8 +1736,7 @@ def run_chat(gid, messages):
             reply, usage = _loop_openai_style(gid, messages, cfg, actions)
     except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
         _LOGGER.warning("assistant provider '%s' failed: %s", provider, exc)
-        return {"reply": f"The '{provider}' assistant is unreachable "
-                f"({safe_upstream_detail(exc)}). {_PROVIDER_ERROR_HINT}",
+        return {"reply": _failure_reply(provider, exc),
                 "actions": actions, "provider": f"{provider}:error",
                 "model": cfg["model"], "enabled": True}
     return {"reply": reply, "actions": actions, "provider": provider,
@@ -1682,8 +1778,7 @@ def run_chat_stream(gid, messages):
     except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
         _LOGGER.warning("assistant stream provider '%s' failed: %s", provider, exc)
         yield {"type": "done",
-               "reply": f"The '{provider}' assistant is unreachable "
-                        f"({safe_upstream_detail(exc)}). {_PROVIDER_ERROR_HINT}",
+               "reply": _failure_reply(provider, exc),
                "actions": actions, "provider": f"{provider}:error",
                "model": cfg["model"], "enabled": True}
         return
@@ -1784,6 +1879,7 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
                 # Ask for usage on the stream itself (ollama reports the counts
                 # on its done chunk instead; it ignores unknown fields anyway).
                 body["stream_options"] = {"include_usage": True}
+                body.update(openai_models.chat_params(cfg["model"], cfg["base_url"]))
             content, tool_calls, assistant_msg, (p, c) = yield from _stream_turn(
                 client, url, headers, body, is_ollama)
             _meter(cfg, "chat-stream", p, c)
@@ -1834,7 +1930,7 @@ def _complete(cfg, system, user, purpose):
         if provider == "openai":
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
             r = client.post(cfg["base_url"] + "/chat/completions", headers=headers, json={
-                "model": cfg["model"],
+                "model": cfg["model"], **openai_models.chat_params(cfg["model"], cfg["base_url"]),
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]})
             r.raise_for_status()
@@ -1960,7 +2056,7 @@ _EXTRACT_IMAGE_USER = "Extract the food/grocery items from this receipt or order
 
 def _complete_vision(cfg, system, user, image_b64, media_type, purpose):
     """One completion where the user turn includes an image. Requires a vision
-    model (gpt-4o / claude / llava). image_b64 is raw base64 (no data: prefix).
+    model (gpt-6-luna / claude / llava). image_b64 is raw base64 (no data: prefix).
 
     ``purpose`` labels the call in the household's usage ledger, exactly as in
     ``_complete`` — a vision call is one billed call like any other."""
@@ -1982,7 +2078,7 @@ def _complete_vision(cfg, system, user, image_b64, media_type, purpose):
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
             data_url = f"data:{media_type};base64,{image_b64}"
             r = client.post(cfg["base_url"] + "/chat/completions", headers=headers, json={
-                "model": cfg["model"],
+                "model": cfg["model"], **openai_models.chat_params(cfg["model"], cfg["base_url"]),
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": [
                                  {"type": "text", "text": user},
@@ -2020,7 +2116,7 @@ def extract_items(text=None, image=None, media_type="image/jpeg"):
             if cfg["provider"] == "homeassistant":
                 return {"items": [], "enabled": True, "provider": cfg["provider"],
                         "error": "Photo extraction needs a vision model — use "
-                                 "ollama/openai/anthropic (e.g. gpt-4o, claude, llava)."}
+                                 "ollama/openai/anthropic (e.g. gpt-6-luna, claude, llava)."}
             reply = _complete_vision(cfg, _EXTRACT_SYSTEM, _EXTRACT_IMAGE_USER,
                                      image, media_type or "image/jpeg",
                                      purpose="vision-extract")
@@ -2030,6 +2126,8 @@ def extract_items(text=None, image=None, media_type="image/jpeg"):
                 return {"items": [], "enabled": True, "provider": cfg["provider"],
                         "error": "empty text"}
             reply = _complete(cfg, _EXTRACT_SYSTEM, t, purpose="extract")
+    except ModelNotFound as exc:
+        return {"items": [], "enabled": True, "provider": cfg["provider"], "error": str(exc)}
     except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
         _LOGGER.warning("extract via '%s' failed: %s", cfg["provider"], exc)
         return {"items": [], "enabled": True, "provider": cfg["provider"],
@@ -2167,7 +2265,8 @@ def reconcile_units(edibl_units, mymeal_units):
 
 def classify_food(name, purpose="classify", gid=None):
     """Contextualize a food item. Returns a normalized classification dict plus a
-    `source` of llm | heuristic. Never raises — degrades to the heuristic.
+    `source` of llm | heuristic. Never raises — degrades to the heuristic — except
+    ModelNotFound for the reprocess job, which stops: every item would get it.
 
     ``purpose`` labels the usage-ledger row (the reprocess job passes 'reprocess');
     ``gid`` comes from a background job so the group's provider and the ledger
@@ -2187,6 +2286,8 @@ def classify_food(name, purpose="classify", gid=None):
             if isinstance(raw, dict):
                 return {**_normalize_classification(name, raw), "source": "llm"}
         except Exception as exc:  # noqa: BLE001 — fall back to the heuristic
+            if purpose == "reprocess" and isinstance(exc, ModelNotFound):
+                raise
             _LOGGER.info("classify via '%s' failed, using heuristic: %s", cfg["provider"], exc)
     return {**_normalize_classification(name, None), "source": "heuristic"}
 
@@ -2217,6 +2318,8 @@ def _loop_openai_style(gid, user_messages, cfg, actions, purpose="chat"):
                     "tools": _openai_tools()}
             if is_ollama:
                 body["stream"] = False
+            else:
+                body.update(openai_models.chat_params(cfg["model"], cfg["base_url"]))
             r = client.post(url, headers=headers, json=body)
             r.raise_for_status()
             data = r.json()

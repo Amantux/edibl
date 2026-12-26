@@ -330,6 +330,8 @@ class Product(IDMixin, TimestampMixin, db.Model):
         "FoodItemWeight", viewonly=True, order_by="FoodItemWeight.item",
         primaryjoin="and_(foreign(FoodItemWeight.food_key) == Product.food_key,"
                     " FoodItemWeight.group_id == Product.group_id)")
+    # The answers go with the product they are about.
+    same_food_answers = relationship("SameFoodAnswer", cascade="all, delete-orphan")
 
 
 OWN_FOOD_PREFIX = "own:"
@@ -394,6 +396,25 @@ class FoodItemWeight(IDMixin, db.Model):
     weight_unit: Mapped[str] = mapped_column(String(16))
     # "person" gave it; "listed" is FoodCore's usual weight, accepted: an estimate.
     source: Mapped[str] = mapped_column(String(16))
+
+
+class SameFoodAnswer(IDMixin, db.Model):
+    """"Does Moo Whole Milk count as milk?", answered by a person.
+
+    About ONE product and the words that were asked for, never about its food or its
+    name. See services.food_answers, the only writer."""
+    __tablename__ = "same_food_answers"
+    __table_args__ = (UniqueConstraint("product_id", "need_key",
+                                       name="uq_same_food_answers_product_need"),)
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
+    product_id: Mapped[str] = mapped_column(String(36), ForeignKey("products.id"))
+    need: Mapped[str] = mapped_column(String(200))       # as it was asked, to show
+    need_key: Mapped[str] = mapped_column(String(255))
+    counts: Mapped[bool] = mapped_column(Boolean)
+    # The differences ("asked:vegan") the person was told of and said yes to all the same.
+    accepted: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # What the product was when they answered. Another state is asked about again.
+    state: Mapped[str] = mapped_column(String(64))
 
 
 # --------------------------------------------------------------------------- #

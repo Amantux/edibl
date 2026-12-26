@@ -1106,7 +1106,9 @@ def detect():
         if not name:
             continue
         cands = matching.match_products(gid, name)
-        matched = next((c.product.id for c in cands if c.same and c.score >= 0.8), None)
+        # Butter that "counts as vegan butter" is not where new vegan butter goes.
+        matched = next((c.product.id for c in cands
+                        if c.same and c.score >= 0.8 and not c.answered), None)
         d = Detection(
             name=name, quantity=it.get("quantity"), unit=canonical_unit(it.get("unit")),
             category=(it.get("category") or "").strip(),

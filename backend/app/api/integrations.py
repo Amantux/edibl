@@ -147,16 +147,20 @@ def cook_ingredients(gid, ingredients, *, source_app="plan", idempotency_key=Non
             "matched": bool(product),
             "status": "consumed" if product else "unmatched",
         }
-        if product is None and resolution.candidates:
+        # "Not milk" was said about these; a recipe is not to ask again.
+        offered = [c for c in resolution.candidates if not c.refused]
+        if product is None and offered:
             from ..services import disambiguation
 
             row["status"] = "needs_confirmation"
             row["message"] = matching.near_message(
-                resolution.candidates, name, "the recipe asks"
+                offered, name, "the recipe asks"
             )
+            row["nearMatches"] = (matching.near_out(offered, name)
+                                  if row["message"] else [])
             row["candidates"] = [
                 disambiguation.candidate_out(c)
-                for c in resolution.candidates[: disambiguation.MAX_CANDIDATES]
+                for c in offered[: disambiguation.MAX_CANDIDATES]
             ]
         results.append(row)
     return results

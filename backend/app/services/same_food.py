@@ -590,15 +590,22 @@ def compare(need: str, name: str, brand: str = "", concept: str = "", family: st
     return answer
 
 
-def claims_agree(need: str, name: str, brand: str = "", concept: str = "",
-                 family: str = "") -> bool:
-    """Neither says what the other does not. (A plant drink is vegan without saying so.)
+def claims_apart(need: str, name: str, brand: str = "", concept: str = "",
+                 family: str = "") -> tuple[frozenset, frozenset]:
+    """(claims only the need makes, claims only the product makes). A plant drink is vegan
+    without saying so.
 
     A group can be filled in by itself, so it may say that a product is something else
     ("Butter" in the group "Vegan"), and never that it is what was asked for."""
-    def covered(claims, by):
+    def uncovered(claims, by):
         plants = {c for c in by if " " in c and not c.endswith("butter")}
-        return all(c in by or _says(c, by, plants) for c in claims)
+        return frozenset(c for c in claims if c not in by and not _says(c, by, plants))
     asked = said_by(need).claims
-    return covered(asked, said_by(name, brand).claims) and covered(
-        said_by(name, brand, concept, family).claims, asked)
+    return (uncovered(asked, said_by(name, brand).claims),
+            uncovered(said_by(name, brand, concept, family).claims, asked))
+
+
+def claims_agree(need: str, name: str, brand: str = "", concept: str = "",
+                 family: str = "") -> bool:
+    """Neither says what the other does not."""
+    return not any(claims_apart(need, name, brand, concept, family))

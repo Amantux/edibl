@@ -428,6 +428,6 @@ def have():
         "ingredient": ingredient, "have": bool(matches),
         "onHand": agg["onHand"], "unit": agg["unit"], "byUnit": agg["byUnit"],
         "locations": locations, "lots": [stock_out(s) for s in matches],
-        "nearMatches": near_out(near),
+        "nearMatches": near_out(near, ingredient),
         "message": "" if matches else near_message(near, ingredient),
     })

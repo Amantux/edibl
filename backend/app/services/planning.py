@@ -52,7 +52,7 @@ def _answer(alike, name, missing) -> dict:
     near = matching.near(alike) if missing else []
     return {"status": "have" if not missing else
                       "check" if any(c.unsure for c in near) else "missing",
-            "nearMatches": matching.near_out(near),
+            "nearMatches": matching.near_out(near, name),
             "message": matching.near_message(near, name, "the recipe asks")}
 
 

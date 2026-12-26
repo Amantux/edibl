@@ -393,14 +393,16 @@ const sheetLoc = ref('')                // location select for move
 // answer, and the panel says so), so the two must not be collapsed into one
 // falsy check.
 const sheetAllergens = ref(undefined)
+const sheetPacks = ref(1)           // packs with a barcode of their own
 async function loadSheetAllergens(productId) {
   sheetAllergens.value = undefined
+  sheetPacks.value = 1
   if (!productId) { sheetAllergens.value = null; return }
   try {
     const p = await api.get(`/products/${productId}`)
     // A sheet closed or re-opened on another item while this was in flight must
     // not have someone else's allergens written into it.
-    if (sheetFor.value?.product?.id === productId) sheetAllergens.value = p?.allergens ?? null
+    if (sheetFor.value?.product?.id === productId) { sheetAllergens.value = p?.allergens ?? null; sheetPacks.value = p?.packCount || 1 }
   } catch (e) {
     // A failed fetch is NOT "nothing declared" — leave it unknown so the panel
     // renders its unscreened notice instead of an empty, reassuring one.
@@ -514,14 +516,14 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
   <div class="page-head"><h1>{{ title }}</h1><span class="badge">{{ count }}</span>
     <div class="grow"></div>
     <button class="secondary" @click="showBulk = true">⧉ Bulk add</button>
-    <button @click="openAdd">＋ Add stock</button></div>
+    <button @click="openAdd()">＋ Add stock</button></div>
 
   <!-- Omnibox: search · add · ask -->
   <form class="omnibox" @submit.prevent="omniSubmit">
     <span aria-hidden="true">🔎</span>
     <input class="oi" v-model="omniQuery" placeholder="Search stock, or type a question / “add 2 L milk”…" />
     <button v-if="omniQuery" type="button" class="ghost sm" @click="omniQuery=''" aria-label="Clear">✕</button>
-    <button type="button" class="secondary sm" @click="openAdd">＋ Add</button>
+    <button type="button" class="secondary sm" @click="openAdd()">＋ Add</button>
     <button type="submit" class="secondary sm">Ask</button>
   </form>
 
@@ -745,7 +747,7 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
   </div>
 
   <div v-else class="empty"><div class="ico">🥫</div><p>No stock here yet.</p>
-    <button style="margin-top:10px" @click="openAdd">Add your first item</button></div>
+    <button style="margin-top:10px" @click="openAdd()">Add your first item</button></div>
 
   <!-- Action sheet: styled replacement for the old prompt() dialogs -->
   <div v-if="sheetFor" class="modal-backdrop" @click.self="closeSheet">
@@ -754,7 +756,8 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
       <p class="muted" style="margin-top:0">{{ sheetFor.quantityKind==='exact' ? (sheetFor.quantity+' '+sheetFor.unit) : sheetFor.quantityText }}
         · {{ sheetFor.storageMethod.replace('_',' ') }}<span v-if="sheetFor.packageState==='opened'"> · open</span></p>
       <p v-if="sheetNutrition" class="muted" style="margin-top:-2px;font-size:.8rem;font-variant-numeric:tabular-nums">
-        🍎 {{ sheetNutrition.text }} <span style="opacity:.7">{{ sheetNutrition.per }}</span></p>
+        🍎 {{ sheetNutrition.text }} <span style="opacity:.7">{{ sheetNutrition.per }}</span>
+        <template v-if="sheetPacks > 1"><br>From the label of its first barcode. Other packs may differ.</template></p>
 
       <!-- Grouped with the nutrition line: both are derived facts about the food
            that carry their own provenance. Menu state only, so the correct /

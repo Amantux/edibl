@@ -144,6 +144,12 @@ async function classifyAndFill() {
       ? `✨ ${c.category}${c.storageMethod ? ' · ' + c.storageMethod.replace('_', ' ') : ''}` : ''
   } catch (e) { /* silent */ } finally { if (token === classifyToken) classifying.value = false }
 }
+// On the way down, and not a held key: the Enter that opened this form ends up in here.
+function onNameEnter(e) {
+  if (e.repeat || e.isComposing) return
+  applyProductDefaults()                 // `change` comes only after this
+  add()
+}
 function onNameChange() { applyProductDefaults(); classifyAndFill() }
 
 function close() { stopScan(); emit('update:modelValue', false) }
@@ -226,7 +232,8 @@ async function lookupBarcode() {
         : hit.source === 'remembered' ? `Remembered: ${hit.name}. Check that it’s the same.`
         : hit.source === 'websearch' ? `Web guess “${hit.name}” — please verify.`
           : `Found “${hit.name}” — check details.`)
-    } else scanned.value.says = 'Barcode not recognized — fill it in and it’ll be remembered.'
+    } else scanned.value.says = res.shopMade ? 'This shop made the number itself, so Edibl can’t look it up. Fill it in.'
+      : 'Barcode not recognized — fill it in and it’ll be remembered.'
   } catch (e) { if (!late()) scanned.value = { code: '', says: '' } }     // offline: ask again next time
 }
 // Scanning works wherever the browser can open the camera. Chromium uses the
@@ -319,8 +326,9 @@ watch(() => props.modelValue, async (v) => {
   scanned.value = { code: '', says: '' }
   classifyHint.value = ''
   await nextTick(); nameInput.value?.focus()     // before the lists: later it would take the cursor away
+  form.value.productName = props.initialName || ''       // now, or it would replace what is typed meanwhile
   if (!loaded.value) await loadData(); else loadData()  // first open awaits; later refresh in bg
-  if (props.initialName) { form.value.productName = props.initialName; onNameChange() }
+  if (props.initialName && form.value.productName === props.initialName) onNameChange()
 }, { immediate: true })
 </script>
 
@@ -330,7 +338,7 @@ watch(() => props.modelValue, async (v) => {
       <h2>Add stock</h2>
       <label class="field" style="margin-bottom:6px"><span>What is it?</span>
         <input ref="nameInput" v-model="form.productName" list="dl-add-names" placeholder="e.g. Organic milk"
-          @input="onNameInput" @change="onNameChange" @keyup.enter="add" /></label>
+          @input="onNameInput" @change="onNameChange" @keydown.enter="onNameEnter" /></label>
       <p class="muted" style="font-size:.75rem;margin:0 0 12px;min-height:1.1em">
         <span v-if="classifying">✨ classifying…</span>
         <span v-else-if="classifyHint">{{ classifyHint }} — auto-filled, edit anything below.</span></p>

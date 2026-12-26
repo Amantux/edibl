@@ -64,6 +64,20 @@ describe('saveBody', () => {
     }
   })
 
+  it('sends the default on screen with a key and a blank URL', () => {
+    const shown = connections.anthropic.defaultUrl
+    const f = pick(form(), 'anthropic')
+    expect(saveBody(f, saved, connections.anthropic)).not.toHaveProperty('defaultUrl')
+    f.baseUrl = ''
+    expect(saveBody(f, saved, connections.anthropic, { confirmKey: true })).toMatchObject({ baseUrl: '', defaultUrl: shown })
+    f.apiKey = 'k'
+    expect(saveBody(f, saved, connections.anthropic).defaultUrl).toBe(shown)
+    expect(probeBody(f, connections.anthropic).defaultUrl).toBe(shown)
+    f.baseUrl = GW
+    expect(saveBody(f, saved, connections.anthropic)).not.toHaveProperty('defaultUrl')
+    expect(probeBody(f, connections.anthropic)).not.toHaveProperty('defaultUrl')
+  })
+
   it('confirms for the provider on screen', () => {
     expect(saveBody(form(), saved, connections.openai, { confirmKey: true }))
       .toEqual({ provider: 'openai', baseUrl: GW, confirmKey: true })
@@ -72,9 +86,9 @@ describe('saveBody', () => {
 
 describe('probeBody', () => {
   it('names the area, and always the URL on screen', () => {
-    expect(probeBody(form({ baseUrl: ' ', apiKey: 'k' }), 'enrich'))
+    expect(probeBody(form({ baseUrl: ' ', apiKey: 'k' }), undefined, 'enrich'))
       .toEqual({ provider: 'openai', area: 'enrich', baseUrl: '', apiKey: 'k' })
-    expect(probeBody(form({ provider: '' }), 'enrich')).toEqual({ provider: '', area: 'enrich' })
+    expect(probeBody(form({ provider: '' }), undefined, 'enrich')).toEqual({ provider: '', area: 'enrich' })
   })
 })
 

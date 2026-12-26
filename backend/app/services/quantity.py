@@ -270,6 +270,19 @@ class Quantity:
             return None
         return self.value * self._factor()
 
+    @property
+    def base_unit(self) -> Optional[str]:
+        """The unit `to_base()` is expressed in — "g", "ml" or "count" — or None.
+
+        None for every dimension that HAS no base: a pack, a serving, a
+        qualitative level and an unregistered unit only ever match
+        unit-for-unit, so there is nothing to normalise them into. `to_base()`
+        still returns a number for those (their factor is 1); a caller that
+        publishes a base amount must gate on this, or "2 can" is reported as 2
+        of nothing in particular.
+        """
+        return _BASE.get(self.dimension)
+
     def can_add(self, other: "Quantity") -> bool:
         if self.dimension != other.dimension:
             return False

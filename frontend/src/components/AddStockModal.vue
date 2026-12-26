@@ -79,15 +79,29 @@ async function loadData() {
 
 // server-side item-name autocomplete (debounced)
 const nameOptions = ref([])
+// Products here whose food the household also calls what was typed.
+const called = ref({ q: '', names: [] })
 let nameTimer = null
 function onNameInput() {
   clearTimeout(nameTimer)
   const q = (form.value.productName || '').trim()
   if (q.length < 1) { nameOptions.value = []; return }
   nameTimer = setTimeout(async () => {
-    try { nameOptions.value = (await api.get('/products/autocomplete?q=' + encodeURIComponent(q))).names || [] }
+    try {
+      const r = await api.get('/products/autocomplete?q=' + encodeURIComponent(q))
+      nameOptions.value = r.names || []
+      called.value = { q, names: r.called || [] }
+    }
     catch (e) { /* keep last */ }
   }, 180)
+}
+
+const alsoCalled = computed(() => (called.value.q === (form.value.productName || '').trim() ? called.value.names : []))
+async function useCalled(name) {
+  form.value.productName = name
+  onNameChange()
+  await nextTick()
+  nameInput.value?.focus()
 }
 
 // A unit the app filled in may be replaced by a better guess; one a person chose may not.
@@ -320,7 +334,7 @@ watch(() => props.modelValue, async (v) => {
   classifyHint.value = ''
   await nextTick(); nameInput.value?.focus()     // before the lists: later it would take the cursor away
   if (!loaded.value) await loadData(); else loadData()  // first open awaits; later refresh in bg
-  if (props.initialName) { form.value.productName = props.initialName; onNameChange() }
+  if (props.initialName) { form.value.productName = props.initialName; onNameChange(); onNameInput() }
 }, { immediate: true })
 </script>
 
@@ -331,6 +345,8 @@ watch(() => props.modelValue, async (v) => {
       <label class="field" style="margin-bottom:6px"><span>What is it?</span>
         <input ref="nameInput" v-model="form.productName" list="dl-add-names" placeholder="e.g. Organic milk"
           @input="onNameInput" @change="onNameChange" @keyup.enter="add" /></label>
+      <div role="status"><p v-if="alsoCalled.length" class="called">“{{ called.q }}” is another name for something you already have.
+        <button v-for="n in alsoCalled" :key="n" type="button" class="secondary" @click="useCalled(n)">Use {{ n }}</button></p></div>
       <p class="muted" style="font-size:.75rem;margin:0 0 12px;min-height:1.1em">
         <span v-if="classifying">✨ classifying…</span>
         <span v-else-if="classifyHint">{{ classifyHint }} — auto-filled, edit anything below.</span></p>
@@ -398,6 +414,8 @@ watch(() => props.modelValue, async (v) => {
 </template>
 
 <style scoped>
+.called { margin: 0; font-size: .9rem; }
+.called button { display: block; min-height: 44px; margin-top: 8px; max-width: 100%; overflow-wrap: anywhere; }
 .morebtn { padding-left: 0; }
 .scanbox { margin-top: 10px; }
 .scanbox video { width: 100%; border-radius: var(--radius-sm); background: #000; max-height: 240px; }

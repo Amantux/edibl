@@ -96,6 +96,7 @@ function use(food) { close(); emit('choose', food) }
           <span class="f-main">{{ f.own ? f.name : foodLabel(f.name).main }}<span
             v-if="f.own ? f.description : foodLabel(f.name).rest" class="f-rest" :class="{ clip: f.own }">{{ f.own ? f.description : foodLabel(f.name).rest }}</span>
             <span v-if="f.own" class="f-own">Added by you</span>
+            <span v-if="f.called" class="f-own">You also call it “{{ f.called }}”</span>
             <span v-if="f.before && status === 'idle'" class="f-own">Chosen before for {{ f.before }}</span></span>
           <span v-if="saving === f.foodKey" class="f-tag">Saving…</span>
           <span v-else-if="strong && i === 0 && status === 'idle'" class="f-tag">Closest match</span>

@@ -5,7 +5,10 @@
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import { api } from '../api'
 import { explain } from '../composables/useFoodQueue'
-import { asWeight, foodChanges, itemChanges, rowProblem, rowsFrom, slip, summary, volumeName, warning } from '../utils/measure'
+import { asWeight, exact, foodChanges, itemChanges, rowProblem, rowsFrom, slip, summary, volumeName, volumeOf, warning } from '../utils/measure'
+import { itemNow, sameFound, withItem } from '../utils/lookup'
+import FoodLookup from './FoodLookup.vue'
+import FoundFrom from './FoundFrom.vue'
 import ItemWeights from './ItemWeights.vue'
 
 const props = defineProps({
@@ -13,6 +16,7 @@ const props = defineProps({
   food: { type: Object, default: null },             // the stored food, when editing
   save: { type: Function, required: true },
   options: { type: Object, default: null },          // measure choices, if already loaded
+  subject: { type: Object, default: null },          // what "Look it up" looks up; none hides it
 })
 // `use`: take a food that is there already. `deleted`: this one is gone.
 const emit = defineEmits(['cancel', 'use', 'deleted'])
@@ -27,7 +31,8 @@ const weight = ref(measure ? String(measure.weight) : '')
 const weightUnit = ref(measure?.weightUnit || 'g')
 const similarTo = ref(measure?.similarTo || '')      // '' once the weight is their own
 // Can be true without `similarTo`: the food it was copied from may be off the list.
-const estimate = ref(measure?.source === 'similar')
+const estimate = ref(!!measure && measure.source !== 'person')
+const found = ref(measure?.source === 'found' ? measure.found : null)   // where it was read
 const items = ref(rowsFrom(start.items))
 let typed = ''                    // their own weight, to go back to
 // The weight is optional and takes most of a phone screen, so it opens on request.
@@ -45,7 +50,7 @@ onMounted(async () => {
 const volumes = computed(() => {
   const list = choices.value?.volumes || []
   return list.some((v) => v.amount === amount.value && v.unit === unit.value) ? list
-    : [{ label: `${amount.value} ${unit.value}`, amount: amount.value, unit: unit.value, ml: null }, ...list]
+    : [volumeOf(amount.value, unit.value, { volumes: list }), ...list]
 })
 const volume = computed(() => volumes.value.find((v) => v.amount === amount.value && v.unit === unit.value && v.ml))
 const similar = computed(() => choices.value?.similar.find((s) => s.foodKey === similarTo.value))
@@ -56,22 +61,51 @@ const inWords = computed(() => (choices.value ? summary(filled.value, choices.va
 const doubt = computed(() => (choices.value ? warning(filled.value, choices.value) : ''))
 const meant = computed(() => (doubt.value ? slip(filled.value, choices.value) : null))
 function useMeant() { weight.value = String(meant.value.weight); weightUnit.value = meant.value.unit; own() }
-function own() { similarTo.value = ''; estimate.value = false }
+function own() { similarTo.value = ''; estimate.value = false; found.value = null }
 
 // A copied figure follows the measure; a weight somebody typed is theirs and stays.
 function refill() {
   const by = similar.value?.weights[`${amount.value} ${unit.value}`]
   if (by) weight.value = String(by[weightUnit.value])
-  else if (estimate.value) own()          // the figure was copied for the other measure
+  else if (estimate.value) { weight.value = ''; own() }   // the figure was for the other measure
 }
-function pickVolume(v) { amount.value = v.amount; unit.value = v.unit; refill() }
-function pickWeightUnit(u) { weightUnit.value = u; refill() }
+function pickVolume(v) {
+  if (v.amount === amount.value && v.unit === unit.value) return
+  amount.value = v.amount; unit.value = v.unit; refill()
+}
+function pickWeightUnit(u) { if (u !== weightUnit.value) { weightUnit.value = u; refill() } }
 function pickSimilar(s) {
   if (similarTo.value === s.foodKey) { own(); weight.value = typed; return }
-  if (!similarTo.value) typed = weight.value
+  if (!similarTo.value) typed = estimate.value ? '' : weight.value
+  found.value = null
   similarTo.value = s.foodKey
   estimate.value = true
   refill()
+}
+
+// One looked-up number, taken into the form. It is still an estimate.
+function take(row) {
+  if (row.kind === 'item') { items.value = withItem(items.value, row, choices.value.items); return }
+  amount.value = row.amount
+  unit.value = row.unit
+  weight.value = String(row.grams)
+  weightUnit.value = 'g'
+  typed = similarTo.value = ''
+  estimate.value = true
+  found.value = row.found
+}
+const cupPart = ref(null)
+const itemPart = ref(null)
+function goTo(row) {
+  const el = row.kind === 'item' ? itemPart.value : cupPart.value?.$el || cupPart.value
+  el?.scrollIntoView({ block: 'center' })
+  el?.focus({ preventScroll: true })
+}
+function has(row) {
+  if (row.kind === 'item') return itemNow(items.value, row, choices.value.items)
+  const n = asWeight(weight.value)
+  return { used: amount.value === row.amount && unit.value === row.unit && n === row.grams && sameFound(found.value, row.found),
+    says: n ? `${exact(n)} ${weightUnit.value} for ${volumeName(amount.value, unit.value, choices.value)}` : '' }
 }
 
 const busy = ref(false)
@@ -98,7 +132,7 @@ async function submit(anyway = false) {
       measures: weight.value.trim() ? [{
         kind: 'volume', amount: amount.value, unit: unit.value, weight: String(asWeight(weight.value)),
         weightUnit: weightUnit.value, similarTo: similarTo.value || undefined,
-        source: estimate.value ? 'similar' : 'person' }] : [],
+        source: found.value ? 'found' : estimate.value ? 'similar' : 'person', found: found.value || undefined }] : [],
     }
     await props.save(props.food ? foodChanges(props.food, body) : body)
   } catch (e) {
@@ -157,12 +191,15 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
       <textarea v-model="description" rows="3" maxlength="500" :aria-describedby="`${id}-help`"></textarea></label>
     <p :id="`${id}-help`" class="own-help">What is it, and what is it used for? For example: Korean fermented chilli paste, spicy and a little sweet.</p>
 
-    <div v-if="choices && !weighing" class="own-closed">
-      <p v-if="inWords" class="own-words"><strong>{{ inWords }}</strong></p>
+    <FoodLookup v-if="choices && subject" :subject="subject" :choices="choices" :takes="['measure', 'item']" :adding="!food"
+                :elsewhere="{ pack: subject.productId ? 'a pack weight. To use it, open this item in Stock and choose “Pack weight”.' : '' }"
+                :now="has" @use="take" @go="goTo" />
+    <div v-if="choices && !weighing" ref="cupPart" tabindex="-1" class="own-closed">
+      <p v-if="inWords" class="own-words" role="status"><strong>{{ inWords }}</strong> <FoundFrom v-if="found" :found="found" /></p>
       <button type="button" class="secondary" :aria-expanded="false" @click="weighing = true">{{ inWords ? 'Change the weight' : 'Weigh a cup or spoonful' }}</button>
       <p v-if="!inWords" class="own-help">Optional. Lets Edibl turn cups and spoons into grams.</p>
     </div>
-    <fieldset v-else-if="choices" class="own-measure">
+    <fieldset v-else-if="choices" ref="cupPart" tabindex="-1" class="own-measure">
       <legend>How much does a cup or spoonful weigh? (optional)</legend>
       <div class="chips" role="group" aria-label="Measure">
         <button v-for="v in volumes" :key="`${v.amount} ${v.unit}`" type="button" class="pick"
@@ -188,13 +225,14 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
       <p :id="`${id}-words`" class="own-words" role="status">
         <span v-if="doubt" class="own-doubt">{{ doubt }}</span>
         <strong v-else-if="inWords">{{ inWords }}</strong>
-        <template v-else>Weigh a level cup or spoonful, or work it out from the packet. Leave it blank if you don’t know.</template>
+        <FoundFrom v-if="found" :found="found" />
+        <template v-if="!doubt && !inWords">Weigh a level cup or spoonful, or work it out from the packet. Leave it blank if you don’t know.</template>
       </p>
       <button v-if="meant" type="button" class="secondary own-meant" @click="useMeant">Use {{ meant.text }}</button>
       <p v-if="food && measure" class="own-help">A new weight is used from now on. Stock and history stay as they are.</p>
     </fieldset>
 
-    <div v-if="choices" class="own-items">
+    <div v-if="choices" ref="itemPart" tabindex="-1" class="own-items">
       <ItemWeights v-model="items" :choices="choices" />
       <p v-if="!items.length" class="own-help">Optional. For recipes that count, like “2 cloves” or “1 slice”.</p>
     </div>
@@ -240,6 +278,7 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
 .own-closed { margin-bottom: 16px; }
 .own-closed button { min-height: 44px; margin-bottom: 12px; }
 .own-items { margin-bottom: 16px; }
+.own-closed, .own-measure, .own-items { outline: none; }
 .own-items .own-help { margin: 8px 0 0; }
 .own-meant { min-height: 44px; margin: -4px 0 16px; }
 .own-what { margin: 0 0 16px; overflow-wrap: anywhere; }

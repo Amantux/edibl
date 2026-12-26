@@ -9,13 +9,13 @@ export function apiUrl(path) { return apiBase() + path }
 export function getToken() { return localStorage.getItem(TOKEN_KEY) }
 export function setToken(t) { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY) }
 
-async function request(method, path, body) {
+async function request(method, path, body, signal) {
   const headers = {}
   const token = getToken()
   if (token) headers['Authorization'] = token
   let payload
   if (body !== undefined) { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body) }
-  const res = await fetch(apiUrl(path), { method, headers, body: payload })
+  const res = await fetch(apiUrl(path), { method, headers, body: payload, signal })
   if (res.status === 401) { setToken(null); if (!location.hash.includes('/login')) location.hash = '#/login' }
   const ct = res.headers.get('content-type') || ''
   const data = ct.includes('application/json') ? await res.json() : await res.text()
@@ -28,7 +28,7 @@ async function request(method, path, body) {
 
 export const api = {
   get: (p) => request('GET', p),
-  post: (p, b) => request('POST', p, b),
+  post: (p, b, signal) => request('POST', p, b, signal),
   put: (p, b) => request('PUT', p, b),
   del: (p) => request('DELETE', p),
 }

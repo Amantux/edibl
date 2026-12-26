@@ -9,6 +9,7 @@ import { useToss } from '../composables/useToss'
 import AddStockModal from '../components/AddStockModal.vue'
 import AllergenPanel from '../components/AllergenPanel.vue'
 import ProductFood from '../components/ProductFood.vue'
+import { downscale } from '../utils/photo'
 
 const { tossing, canToss, tossLot } = useToss()
 const addInitialName = ref('')
@@ -273,20 +274,6 @@ async function extractReceipt() {
   extracting.value = true
   try { applyExtracted(await api.post('/stock/extract', { text: receiptText.value }), 'from text') }
   catch (e) { flash('Extract failed: ' + (e.message || 'error')) } finally { extracting.value = false }
-}
-function downscale(file, max, quality) {
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    img.onload = () => {
-      const scale = Math.min(1, max / Math.max(img.width, img.height))
-      const w = Math.round(img.width * scale), h = Math.round(img.height * scale)
-      const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h)
-      resolve(canvas.toDataURL('image/jpeg', quality).split(',')[1])
-    }
-    img.onerror = reject
-    img.src = URL.createObjectURL(file)
-  })
 }
 async function extractPhoto(e) {
   const file = e.target.files?.[0]; e.target.value = ''

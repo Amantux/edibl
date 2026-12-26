@@ -74,9 +74,10 @@ busy.
   they are part of the product's own name.
 
 A number is kept only if every word around it is a known measuring word or part of the
-food's own name, and the statement or the page title names the food. So "1 cup of peanut
-butter" says nothing about butter, and "white miso" says nothing about "miso paste":
-expect gaps, more than wrong rows.
+food's own name, and the statement names the food in full, or names none and the page
+title is about this food alone. So "1 cup of peanut butter" says nothing about butter, nor
+does "serving size 1 cup" on a page titled "Lemon tahini dressing" about tahini. Expect
+gaps more often than wrong rows; a person still has to check every row.
 
 `status.<source>.status` is `ok`, `empty` (looked, found nothing), `skipped` or
 `failed`. `message` can be shown as it is. Reasons:

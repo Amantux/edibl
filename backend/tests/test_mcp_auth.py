@@ -1,10 +1,24 @@
 """MCP inbound authorization: UI-minted keys (scope mcp/full) unlock the MCP
 server; rest-only keys and unknown tokens don't; the legacy static server token
 still works; and the gate only turns on once an mcp-scoped key exists."""
+import pytest
+
 import edibl_mcp
 from app.auth import _default_user
 from app.extensions import db
 from app.models import ApiToken, generate_raw_token, hash_token
+
+
+@pytest.fixture(autouse=True)
+def _acting_household(monkeypatch):
+    """These tests mint keys in the default user's household, which is the one
+    the sidecar acts as in production. There is no REST server behind the
+    sidecar here, so answer `GET /users/self` from the DB (test_mcp_household.py drives
+    the real HTTP path)."""
+    def gid():
+        with edibl_mcp._get_app().app_context():
+            return _default_user().group_id
+    monkeypatch.setattr(edibl_mcp, "_outbound_group_id", gid)
 
 
 def _add_key(app, scope):

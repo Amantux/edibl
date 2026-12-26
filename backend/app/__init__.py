@@ -174,6 +174,8 @@ def _init_schema(app):
             _seed_reference_data()
             from .services.bootstrap import seed_all_households
             seed_all_households()
+            from .auth import announce_household
+            announce_household()
 
 
 def _warn_stranded_sqlite(app, db_filename):

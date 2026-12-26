@@ -42,6 +42,10 @@ ADR-0005 named the prerequisite exactly: *"a food identity chosen once and persi
 - **The `estimated` / `inferred` refusal stays.** A persisted identity makes the *food*
   certain; it says nothing about whether foodcore applied a convention, and a bare float still
   cannot carry that. Widening it means returning the `Outcome`, not relaxing the check.
+  *Update, foodcore 0.3.0:* one narrow exception. A published weight read "as is" (powdered
+  sugar unsifted, cream unwhipped) is now labelled `inferred` with `?assumed=` in its source
+  id. 0.2.4 called the same rows `calculated`, so Edibl accepts that marker to keep weights it
+  already used. Every other `inferred` answer is still refused.
 
 ## The round-trip, and the claim this ADR corrects
 
@@ -63,6 +67,10 @@ another. Alfalfa sprouts carry *1 cup = 33 g* **and** *1 tbsp = 3 g*, though 16 
 implies 48 g. foodcore answers `tbsp→g` from the tbsp row and `g→tbsp` from the cup-derived
 density, so round-tripping compounds the gap. Errors concentrate in exactly the units recipes
 use — `tbsp` 15.9% of foods, `tsp` 6.6%, `cup` 2.0% — while `ml`/`l`/`fl oz`/`kg` are clean.
+
+*Update, foodcore 0.3.0:* both directions now read the same row, so 10 g of alfalfa is
+3.33 tbsp and converts back to 10 g. The figures above describe 0.2.4. The decision below
+stands: one conversion per lot is simpler, and does not depend on the engine inverting.
 
 **So the planner stopped using two directions at all.** It converted a lot into the demand
 unit to decide what the lot covered, and converted the demand into lot units to decide the

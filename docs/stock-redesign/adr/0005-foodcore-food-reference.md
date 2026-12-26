@@ -43,7 +43,7 @@ that logic now lives in `foodcore`, a dependency-free library both apps install.
   per-food portions that contradict each other (alfalfa sprouts: 1 cup = 33 g *and*
   1 tbsp = 3 g, where 16 tbsp/cup implies 48 g), and 4.7% of mass↔volume round-trips over the
   shipped dataset do not invert, the worst by 50%. The round-trip was removed rather than
-  bounded.
+  bounded. (Measured on foodcore 0.2.4; 0.3.0 fixed the inversion, see ADR-0006.)
 - **Nutrition stays as it is.** `_nutrition_from_off` and `foodcore.nutrition` overlap, and
   reconciling them means ranking an ODbL-licensed declared label value against a CC0-licensed
   measured one. That is a licence and precedence judgement, not an integration; its own task.

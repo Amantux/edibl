@@ -112,6 +112,7 @@ docker compose run --rm app python3 -m app.config_check
 | `EDIBL_MCP_ENABLED` | boolean | `true` | no | `mcp_enabled` | Run the MCP server so Home Assistant Assist can use Edibl as a tool. |
 | `EDIBL_MCP_HOST` | string | `0.0.0.0` | no | — | Bind address for the MCP server. |
 | `EDIBL_MCP_PORT` | enum/int | `7767` | no | — | Port for the MCP server (SSE). |
+| `EDIBL_MCP_BIND` | string | `_(empty)_` | no | — | Host address the MCP port is published on (docker-compose.yml maps it; blank there = 127.0.0.1, this host only). With any other address and DISABLE_AUTH on, the MCP server does not start without a credential: set EDIBL_MCP_SERVER_TOKEN or create a Full- or MCP-scoped API key. |
 | `EDIBL_MCP_API` | string | `_(empty)_` | no | — | Backend API URL the MCP server calls. Blank = derived from PORT. |
 | `EDIBL_MCP_API_TOKEN` | string | `_(empty)_` | **yes** | — | Token the MCP server uses when app auth is enabled. Supports `EDIBL_MCP_API_TOKEN_FILE`. |
 | `EDIBL_MCP_SERVER_TOKEN` | string | `_(empty)_` | **yes** | `mcp_server_token` | Bearer token Home Assistant must present to reach the MCP server. Supports `EDIBL_MCP_SERVER_TOKEN_FILE`. |
@@ -156,6 +157,9 @@ docker compose run --rm app python3 -m app.config_check
 - **`EDIBL_MCP_EXPOSE_EXTERNAL`** makes the MCP server reachable from outside
   Home Assistant. It is fail-closed: the server refuses to start unless a
   Full- or MCP-scoped API key already exists, so it is never open.
+- **`EDIBL_MCP_BIND`** beyond loopback makes every MCP request need a
+  credential. With `EDIBL_DISABLE_AUTH=true` and neither a server token nor a
+  Full- or MCP-scoped key, the MCP server does not start; Edibl itself does.
 - **`EDIBL_DATABASE_URL` is a secret** — it embeds the database password.
   It is redacted everywhere Edibl reports configuration.
 

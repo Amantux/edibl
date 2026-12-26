@@ -113,7 +113,15 @@ _EXPANSION_DIR = "edibl-foodcore"
 # foodcore provenance methods a bare float may carry. "estimated" is excluded:
 # it means a convention stood in for a measurement, and a float cannot say so.
 # "inferred" likewise — Edibl has no way to show either as anything but a fact.
+# One narrow exception, `_ASSUMED_STATE` below.
 _TRUSTED_METHODS = frozenset({"measured", "declared", "calculated"})
+
+# foodcore marks a PUBLISHED weight it read "as is" (powdered sugar unsifted,
+# cream unwhipped) with this in the provenance source id. Up to 0.2.4 the same
+# rows came back "calculated", so refusing them would lose weights Edibl already
+# used. It is matched on the marker, never by trusting "inferred" as a whole:
+# that would also let in rice and lentils, where raw or cooked is a guess.
+_ASSUMED_STATE = "?assumed="
 
 # A bound on the resolution cache. Food names come from user-supplied product
 # text once there is a caller, so this must not be able to grow without limit;
@@ -756,7 +764,8 @@ def _convert_with_record(value: float, from_unit: str, to_unit: str,
         _LOGGER.debug("food-aware conversion refused: %s", outcome.reason)
         return None
     method = getattr(outcome.provenance, "method", "")
-    if method not in _TRUSTED_METHODS:
+    assumed_state = _ASSUMED_STATE in getattr(outcome.provenance, "source_id", "")
+    if method not in _TRUSTED_METHODS and not assumed_state:
         _LOGGER.debug("food-aware conversion was %s, not a measurement; refused",
                       method)
         return None

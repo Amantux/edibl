@@ -9,6 +9,7 @@
   always been the same thing.
 * FoodCore's item weights are conventions ("a medium onion"), so they are offered and
   never used on their own. One a person accepts is stored as `listed`, an estimate.
+* A weight accepted from a lookup is an estimate too, and keeps where it was read.
 """
 import re
 from fractions import Fraction
@@ -94,7 +95,9 @@ def clean(items, imported=False) -> list[dict]:
         if data.get("weight") not in (None, ""):
             change.update(weight=own_foods._weight(data["weight"]),
                           weight_unit=_weight_unit(data.get("weightUnit")),
-                          source=data.get("source"))
+                          source=data.get("source"),
+                          found=own_foods.found_in(data["found"])
+                          if data.get("source") == "found" and data.get("found") else None)
             if imported and change["source"] != "person":
                 change["source"] = "listed"
         # One request may drop "clove" and add "cloves": that is one item, kept.
@@ -115,13 +118,20 @@ def of(gid, food_key) -> list[FoodItemWeight]:
             .order_by(FoodItemWeight.item).all())
 
 
-def _source(change, row) -> str:
-    """An estimate stays one until its weight changes or the person says it is theirs."""
+def _source(change, row) -> tuple[str, dict | None]:
+    """(source, where it was found). An estimate stays one until its weight changes or
+    the person says it is theirs."""
+    if change["found"]:
+        return "found", change["found"]
     if change["source"] in ("person", "listed"):
-        return change["source"]
+        return change["source"], None
     same = row is not None and (row.weight, row.weight_unit) == (
         change["weight"], change["weight_unit"])
-    return row.source if same else "person"
+    if same:
+        return row.source, row.found
+    if change["source"] == "found":
+        own_foods.found_in(None)        # refuses: a found weight has to say where
+    return "person", None
 
 
 def apply(gid, food_key, changes: list[dict]) -> None:
@@ -137,12 +147,12 @@ def apply(gid, food_key, changes: list[dict]) -> None:
             if row is not None:
                 db.session.delete(rows.pop(change["item_key"]))
             continue
-        source = _source(change, row)
+        source, found = _source(change, row)
         if row is None:
             row = rows[change["item_key"]] = FoodItemWeight(
                 group_id=gid, food_key=food_key, item_key=change["item_key"])
             db.session.add(row)
-        row.item, row.source = change["item"], source
+        row.item, row.source, row.found = change["item"], source, found
         row.weight, row.weight_unit = change["weight"], change["weight_unit"]
     db.session.flush()
 
@@ -171,7 +181,7 @@ def save(gid, food_key, changes) -> None:
 
 def are_as(gid, food_key, changes) -> bool:
     """Whether the stored weights are exactly these (see own_foods.is_described_by)."""
-    return ({(c["item_key"], c["weight"], c["weight_unit"], _source(c, None)) for c in changes
+    return ({(c["item_key"], c["weight"], c["weight_unit"], *_source(c, None)[:1]) for c in changes
              if c["weight"] is not None}
             == {(r.item_key, r.weight, r.weight_unit, r.source) for r in of(gid, food_key)})
 
@@ -182,7 +192,7 @@ def delete_all(gid, food_key) -> None:
 
 def out(row) -> dict:
     return {"item": row.item, "weight": float(row.weight), "weightUnit": row.weight_unit,
-            "source": row.source}
+            "source": row.source, **({"found": row.found} if row.found else {})}
 
 
 def listed(food_key) -> list[dict]:
@@ -201,19 +211,32 @@ def listed(food_key) -> list[dict]:
 
 # ---- packs ----
 
-def clean_pack(data) -> dict:
-    """{unit, net, drained, weightUnit} as product columns; both weights blank clears
-    it. Raises Invalid."""
+def clean_pack(data, product=None) -> dict:
+    """{unit, net, drained, weightUnit, found?} as product columns; both weights blank
+    clears it. `found` is {net|drained: where it was read, or null when it is the
+    person's own}. Without it, a weight of `product` that did not change keeps its
+    source. Raises Invalid."""
     weights = {k: None if data.get(k) in (None, "") else own_foods._weight(data[k])
                for k in ("net", "drained")}
     if not any(weights.values()):
         return {"pack_unit": "", "pack_net": None, "pack_drained": None,
-                "pack_weight_unit": ""}
+                "pack_weight_unit": "", "pack_found": None}
     if None not in weights.values() and weights["drained"] > weights["net"]:
         raise Invalid("The drained weight can’t be more than the net weight.")
+    weight_unit, found = _weight_unit(data.get("weightUnit")), {}
+    given = data.get("found") if isinstance(data.get("found"), dict) else {}
+    stored = (product.pack_found if product is not None else None) or {}
+    for k, weight in weights.items():
+        if weight is None:
+            continue
+        if k in given:
+            found[k] = own_foods.found_in(given[k]) if given[k] else None
+        elif k in stored and (getattr(product, f"pack_{k}"), product.pack_weight_unit) == (
+                weight, weight_unit):
+            found[k] = stored[k]
     return {"pack_unit": _item(data.get("unit"))[0], "pack_net": weights["net"],
-            "pack_drained": weights["drained"],
-            "pack_weight_unit": _weight_unit(data.get("weightUnit"))}
+            "pack_drained": weights["drained"], "pack_weight_unit": weight_unit,
+            "pack_found": {k: f for k, f in found.items() if f} or None}
 
 
 def pack_out(p) -> dict | None:
@@ -221,7 +244,8 @@ def pack_out(p) -> dict | None:
         return None
     return {"unit": p.pack_unit, "weightUnit": p.pack_weight_unit,
             "net": None if p.pack_net is None else float(p.pack_net),
-            "drained": None if p.pack_drained is None else float(p.pack_drained)}
+            "drained": None if p.pack_drained is None else float(p.pack_drained),
+            **({"found": p.pack_found} if p.pack_found else {})}
 
 
 # ---- converting ----
@@ -246,11 +270,12 @@ def weights_for(product, food=True, whole=False) -> dict[str, tuple[str, Fractio
             found[r.item_key] = (r.item, Fraction(r.weight) * unit_factor(r.weight_unit),
                                  r.source != "person")
     if product.pack_unit:
-        first, second = ((product.pack_net, product.pack_drained) if whole
-                         else (product.pack_drained, product.pack_net))
+        used = "net" if (product.pack_net is not None if whole
+                         else product.pack_drained is None) else "drained"
         found[split(product.pack_unit)[0]] = (
-            product.pack_unit, Fraction(second if first is None else first)
-            * unit_factor(product.pack_weight_unit), whole and first is None)
+            product.pack_unit, Fraction(getattr(product, f"pack_{used}"))
+            * unit_factor(product.pack_weight_unit),
+            used in (product.pack_found or {}) or (whole and used == "drained"))
     return found
 
 

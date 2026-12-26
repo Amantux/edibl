@@ -234,12 +234,12 @@ def delete(product_id):
 @bp.put("/products/<product_id>/pack-weight")
 @login_required
 def set_pack_weight(product_id):
-    """What one pack of this product weighs. Body: {unit, net?, drained?, weightUnit};
-    without a weight it is cleared."""
+    """What one pack of this product weighs. Body: {unit, net?, drained?, weightUnit,
+    found?}; without a weight it is cleared."""
     from ..services import item_weights
     p = _get(product_id)
     try:
-        columns = item_weights.clean_pack(_body())
+        columns = item_weights.clean_pack(_body(), p)
     except own_foods.Invalid as e:
         return jsonify({"error": str(e)}), 400
     for column, value in columns.items():
@@ -282,6 +282,7 @@ def food_identity(product_id):
         # Sent back as `expected` with an answer; see services.food_identity.
         "state": food_identity_writes.state(p),
         "packWeight": item_weights.pack_out(p),
+        "barcode": p.barcode or "",
     }
     suggest = bool(request.args.get("suggest"))
     if suggest:

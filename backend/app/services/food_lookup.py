@@ -66,7 +66,7 @@ REASONS = {
     "no_barcode": ("skipped", "There is no barcode to look up."),
     "barcode_lookup_off": ("skipped", "Barcode lookup is switched off on this server."),
     "not_found": ("empty", "Open Food Facts has nothing usable for this barcode."),
-    "no_standard_food": ("empty", "No single standard food has this name."),
+    "no_standard_food": ("empty", "No exact match for this name."),
     "reference_unavailable": ("skipped", "The food reference data is not available."),
     "no_name": ("skipped", "A name is needed to search the web."),
     "no_provider": ("skipped", "No AI provider is set up. Add one in Settings, AI."),
@@ -104,9 +104,10 @@ def _state(code=None) -> dict:
 
 
 def _public(fields) -> dict:
-    """The ONLY thing about the household's food that leaves for a provider."""
+    """The ONLY thing about the household's food that leaves for a provider. The form says
+    "name, brand and barcode": a category is free text and can be about a person."""
     return {k: plain(fields.get(k), n)
-            for k, n in (("name", 120), ("brand", 80), ("category", 40))} | {
+            for k, n in (("name", 120), ("brand", 80))} | {
         "barcode": _barcode(fields.get("barcode"))}
 
 
@@ -141,7 +142,7 @@ class _Proposal:
             if all(old[k] == row[k] for k in same):
                 better = row["quote"] and (not old["quote"] or old["caution"] and not row["caution"])
                 a, b = (row, old) if better else (old, row)
-                old.update(quote=a["quote"], caution=a["caution"],
+                old.update({k: a[k] for k in ("quote", "caution", "division") if k in a},
                            sources=list(dict.fromkeys(a["sources"] + b["sources"])))
                 return
         rows.append(row)
@@ -156,7 +157,10 @@ class _Proposal:
                                       "gramsPerMl": round(density, 3)}, ("amount", "unit", "grams"))
         else:
             self._add(self.weights, {"per": found["per"], "item": found.get("item"),
-                                     "kind": found.get("kind"), **row},
+                                     "kind": found.get("kind"), **row,
+                                     # What the source printed: 34 g for 3 cookies.
+                                     "division": {"grams": found["printed"], "count": found["count"]}
+                                     if found.get("count", 1) != 1 else None},
                       ("per", "item", "kind", "grams"))
 
     def printed(self, serving, pack, source, caution=None, kind_="net"):
@@ -456,7 +460,7 @@ def _web(out, food, cfg, budget) -> tuple[dict, list[str]]:
 
 
 def lookup(gid, fields, *, product=None, image=None, web=False) -> dict:
-    """A proposal for ``fields`` (name, brand, barcode, category). Saves nothing.
+    """A proposal for ``fields`` (name, brand, barcode). Saves nothing.
 
     ``product`` is a product of THIS household (the caller checks), used only for the
     food a person chose for it and the label text saved with it. ``image`` is what
@@ -470,7 +474,10 @@ def lookup(gid, fields, *, product=None, image=None, web=False) -> dict:
             for k in ("name", "barcode")):
         product = None
     status = {}
-    status["packet"], hit = _packet(out, fields, product.nutrition if product else None)
+    if image is not None and not web:       # sends the photo and nothing else
+        status["packet"], hit = _state("not_asked"), None
+    else:
+        status["packet"], hit = _packet(out, fields, product.nutrition if product else None)
     food = _public({**fields, "name": out.name,
                     "brand": fields.get("brand") or (hit or {}).get("brand")})
 

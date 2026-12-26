@@ -26,6 +26,15 @@ def judge(name, what=IS, used=USE):
     ("Jalapeño", "A green chilli", "Used in salsas"),
     ("Dijon mustard", "A sharp mustard", "Used in dressings"),
     ("Lard", "A soft white cooking fat", "Used in pastry and for frying."),
+    ("Rice noodles", "A thin noodle made from rice", "Used in soups, salads and stir-fries"),
+    ("Coconut yogurt", "A thick yogurt made from coconut", "Eaten with fruit or granola"),
+    ("Chickpea flour", "A fine flour of ground chickpeas", "Used for flatbreads, batters and thickening"),
+    ("Granola", "A crunchy, sweet breakfast mix", "Eaten with milk or yogurt for breakfast"),
+    ("Orzo", "A small dried grain shaped like rice", "Used in soups and salads"),
+    ("Celeriac", "A knobbly root vegetable with white flesh", "Used in soups, mashed or roasted"),
+    ("Worcestershire sauce", "A thin brown fermented sauce", "Used in stews and marinades"),
+    ("Peanut butter", "A smooth spread of ground peanuts", "Used on toast and for a thick sauce"),
+    ("Cheesecake", "A sweet baked dessert", "Served chilled with fruit"),
 ])
 def test_what_it_is_and_what_it_is_used_for(name, what, used):
     assert judge(name, what, used) == f"{what}. {used.rstrip('.')}."
@@ -40,6 +49,9 @@ def test_what_it_is_and_what_it_is_used_for(name, what, used):
     ("Celery salt", "A salt with mustard and celery"),
     ("Tahini", "A nutty paste"),
     ("Kecap manis", "A sweet soy sauce"),
+    ("Coconut yogurt", "A thick, creamy yogurt"),                   # milk?
+    ("Orzo", "A small pasta shaped like rice"),                     # pasta can have egg in it
+    ("Granola", "A crunchy mix of baked oats"),
 ])
 def test_an_allergen_the_name_does_not_show_is_refused(name, what):
     assert judge(name, what) is None
@@ -64,10 +76,39 @@ def test_claims_people_numbers_and_links_are_refused_in_both_parts(words):
 @pytest.mark.parametrize("what,used", [
     ("", ""), (IS, ""), ("", USE), (None, USE), (["A paste"], USE), (IS, {"a": 1}),
     ("Une pâte de sésame", USE), (IS, "Utilisé dans les sauces"), (IS, "Contains sesame"),
-    (IS, "Used in a mix made with almonds"), (IS, "Used as an ingredient, almonds and sugar"),
+    (IS, "Used as an ingredient, almonds and sugar"),
     ("A paste " + "very " * 40, USE)])
 def test_only_two_short_english_phrases_count(what, used):
     assert judge("Tahini", what, used) is None
+
+
+@pytest.mark.parametrize("words", [
+    # An allergen it is said to be without.
+    "Used in dishes devoid of nuts", "Used in dishes lacking wheat", "Used in cooking that skips dairy",
+    "Used in cakes with egg left out", "Used in dishes with milk missing", "Used rather than wheat",
+    "Used unlike milk", "Used like milk", "Used as milk", "Used for milk", "Used over milk",
+    "Used to replace egg", "Used in dishes with zero milk", "Used in dishes with hardly milk",
+    # People and health.
+    "Used for sore throats", "Drunk for hangovers", "Drunk against colds", "Eaten for good bones",
+    "Eaten as a dish gentle on the stomach", "Eaten and tolerated by most", "Eaten by all",
+    "Eaten during fasting", "Drunk for hay fever", "Eaten by athletes for recovery",
+    "Used for smooth skin", "Used with oil on dry skin", "Used to cut fat", "Used for", "Used for hot, cold"])
+def test_the_use_says_nothing_about_absence_people_or_health(words):
+    assert judge("Tahini", used=words) is None
+
+
+@pytest.mark.parametrize("words", ["wheaty", "milky", "cheesy", "eggy", "creamy", "buttery", "fishy",
+    "shoyu", "skyr", "labneh", "margarine", "ramen", "batter", "wafer", "cake", "Worcestershire",
+    "leche", "lait", "Milch", "Erdnuss", "pindakaas", "cookie", "mayonnaise", "mustard"])
+def test_a_hint_at_an_allergen_needs_the_name(words):
+    assert judge("Rice", "A white grain", "Used in soups")
+    assert judge("Rice", f"A white {words} grain", "Used in soups") is None
+
+
+@pytest.mark.parametrize("name,what", [("Butter", "A creamy spread"), ("Cream cheese", "A soft, milky cheese"),
+                                       ("Ramen", "A dish of ramen in hot stock")])
+def test_a_hint_the_name_shows_is_fine(name, what):
+    assert judge(name, what, "Used in cooking")
 
 
 def test_nothing_is_judged_without_the_reference_data(monkeypatch):

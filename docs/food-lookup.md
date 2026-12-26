@@ -72,10 +72,11 @@ busy.
   text from Open Food Facts or a page is never used.
 - `writtenDescription` is `{"text": "…"}` in the AI provider's own words, or null. It has no
   source: show "Written by your AI provider, not checked" with it. `food_description.py`
-  refuses the whole text unless both rules hold. What the food **is** may name an allergen only
-  if the food's own name already shows it, and then all of those. What it is **used** for may name
-  dishes; neither part may say what is not in it, list what is, say who can eat it or what it
-  replaces, or touch on diet, health, numbers or links. Word lists have gaps, so it stays "not checked".
+  refuses the whole text unless every word is on its list of plain food and cooking words. The
+  list has none for absence, people, health, diets, numbers or links. What the food **is** may show
+  an allergen only if the food's own name shows it, and then all of those. What it is **used** for
+  may name one only right after "with", "on", "in", "and", "or" or a comma, and "for" must lead to
+  a dish, a meal or a way of cooking. It can still be wrong, so it stays "not checked".
 - `otherNames` come only from FoodCore.
 - `unit` is `tsp`, `tbsp`, `cup`, `fl oz`, `ml` or `l`. `amount` can be a part (0.25 cup).
   When the source says how much its cup or spoon holds and that is not the US size, the

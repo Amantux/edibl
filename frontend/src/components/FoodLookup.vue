@@ -13,11 +13,11 @@ const props = defineProps({
   choices: { type: Object, required: true },         // GET /own-foods/measures
   takes: { type: Array, required: true },            // 'description' | 'measure' | 'item' | 'pack': what this form holds
   elsewhere: { type: Object, default: () => ({}) },  // kind -> where a weight of that kind goes
-  now: { type: Function, required: true },           // (row) => { used, says }: what the form has
+  now: { type: Function, required: true },           // (row) => { used, says, mine? }: what the form has
   called: { type: String, default: '' },             // the food's name in the form
   adding: { type: Boolean, default: false },
 })
-const emit = defineEmits(['use', 'go'])            // `go`: to where a taken number is
+const emit = defineEmits(['use', 'go', 'back'])    // `go`: to where a taken number is; `back`: their own text again
 
 const { state, free, web, photo, stop } = useFoodLookup(props.subject)
 const id = useId()
@@ -102,8 +102,9 @@ function pickPhoto(e) {
               <span v-if="r.also" class="fl-also">{{ r.also }}</span>
               <FoundFrom :found="r.found" />
               <span v-if="r.sources.length > 1" class="fl-also">Also in {{ r.sources.slice(1).map((s) => s.title).join(', ') }}</span>
-              <p v-if="now(r).used" class="fl-taken"><strong>In the form, not saved yet.</strong>
-                <button :id="`${id}-go-${r.id}`" type="button" class="linkbtn" :aria-label="`Go to it: ${r.says}`" @click="emit('go', r)">Go to it</button></p>
+              <div v-if="now(r).used" class="fl-taken"><strong>In the form, not saved yet.</strong>
+                <button :id="`${id}-go-${r.id}`" type="button" class="linkbtn" :aria-label="`Go to it: ${r.says}`" @click="emit('go', r)">Go to it</button>
+                <button v-if="now(r).mine" type="button" class="secondary" @click="emit('back')">Put my description back</button></div>
               <button v-else type="button" class="secondary fl-use" :aria-label="`${r.kind === 'description' ? 'Use as description:' : 'Use'} ${r.says}, from ${r.found.title}`"
                       @click="take(r)">{{ r.kind === 'description' && now(r).says ? 'Replace the description' : now(r).says ? `Use instead of ${now(r).says}` : r.kind === 'description' ? 'Use as description' : 'Use' }}</button>
             </li>
@@ -155,8 +156,10 @@ function pickPhoto(e) {
 .fl-also { font-size: .85rem; color: var(--muted); }
 .fl-caution { margin: 0 0 8px; font-size: .85rem; font-weight: 600; color: var(--warning-text); }
 .fl-use, .fl-taken { min-height: 44px; margin: auto 0 0; white-space: normal; }
+.fl-taken strong { flex: 1 1 100%; }
+.fl-taken .secondary { min-height: 44px; white-space: normal; }
 .fl-taken .linkbtn { padding-left: 0; text-align: left; }
-.fl-taken { display: flex; flex-direction: column; align-items: flex-start; font-size: .9rem; }
+.fl-taken { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; font-size: .9rem; }
 .fl-why { margin: 12px 0 0; padding: 0; list-style: none; font-size: .85rem; }
 .fl-why li { margin-bottom: 4px; }
 .fl-more { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }

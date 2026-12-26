@@ -84,9 +84,23 @@ function pickSimilar(s) {
   refill()
 }
 
+// A description put in by a button never costs them their own words: each text they typed
+// or changed is kept, newest last, and one button brings it back.
+const mine = ref([])
+let putIn = ''
+function describeAs(text) {
+  if (description.value.trim() && description.value !== putIn) mine.value.push(description.value)
+  description.value = putIn = text
+}
+const canPutBack = computed(() => mine.value.length > 0 && description.value !== mine.value.at(-1))
+function putBack() {
+  description.value = mine.value.pop()
+  describe.value?.focus()          // the button may be gone
+}
+
 // One looked-up number, taken into the form. It is still an estimate.
 function take(row) {
-  if (row.kind === 'description') { description.value = row.says; return }
+  if (row.kind === 'description') { describeAs(row.says); return }
   if (row.kind === 'item') { items.value = withItem(items.value, row, choices.value.items); return }
   amount.value = row.amount
   unit.value = row.unit
@@ -107,7 +121,7 @@ function goTo(row) {
 function has(row) {
   if (row.kind === 'description') {
     const now = description.value.trim()
-    return { used: now === row.says, says: now }
+    return { used: now === row.says, says: now, mine: canPutBack.value }
   }
   if (row.kind === 'item') return itemNow(items.value, row, choices.value.items)
   const n = asWeight(weight.value)
@@ -196,12 +210,13 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
       <input ref="nameBox" v-model="name" type="text" maxlength="120" autocomplete="off" required /></label>
     <label class="field"><span>Description (optional)</span>
       <textarea ref="describe" v-model="description" rows="3" maxlength="500" :aria-describedby="`${id}-help`"></textarea></label>
+    <button v-if="canPutBack" type="button" class="secondary own-back" @click="putBack">Put my description back</button>
     <p :id="`${id}-help`" class="own-help">What is it, and what is it used for? For example: Korean fermented chilli paste, spicy and a little sweet.</p>
-    <SuggestDescription :name="name" :brand="subject?.brand || ''" :now="description" @use="(text) => { description = text }" />
+    <SuggestDescription :name="name" :brand="subject?.brand || ''" :now="description" @use="describeAs" />
 
     <FoodLookup v-if="choices && subject" :subject="subject" :choices="choices" :takes="['description', 'measure', 'item']" :called="name" :adding="!food"
                 :elsewhere="{ pack: subject.productId ? 'a pack weight. To use it, open this item in Stock and choose “Pack weight”.' : '' }"
-                :now="has" @use="take" @go="goTo" />
+                :now="has" @use="take" @go="goTo" @back="putBack" />
     <div v-if="choices && !weighing" ref="cupPart" tabindex="-1" class="own-closed">
       <p v-if="inWords" class="own-words" role="status"><strong>{{ inWords }}</strong> <FoundFrom v-if="found" :found="found" /></p>
       <button type="button" class="secondary" :aria-expanded="false" @click="weighing = true">{{ inWords ? 'Change the weight' : 'Weigh a cup or spoonful' }}</button>
@@ -269,6 +284,7 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
 /* 16px: anything smaller makes iOS zoom the page when the field is tapped. */
 .own input, .own textarea { font-size: 16px; padding: 12px; }
 .own textarea { resize: vertical; }
+.own-back { min-height: 44px; margin: 0 0 16px; }
 .own-help { margin: -4px 0 16px; font-size: .85rem; color: var(--muted); }
 .own-measure { border: 0; border-top: 1px solid var(--border); margin: 0; padding: 16px 0 0; min-width: 0; }
 .own-measure legend { float: left; width: 100%; padding: 0; margin: 0 0 8px; font-size: .8rem; font-weight: 600; color: var(--muted); }

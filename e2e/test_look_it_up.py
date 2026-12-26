@@ -263,12 +263,19 @@ def test_a_description_is_offered_with_its_source_and_never_filled_in(app_url, p
     assert box.evaluate("(e) => e === document.activeElement")
     box.fill("Smooth, for toast")                               # and it can be changed
     assert use.inner_text() == "Replace the description"
+    use.click()
+    back = phone.get_by_role("button", name="Put my description back")
+    assert back.count() == 2                                    # under the box, and here
+    back.last.click()
+    assert box.input_value() == "Smooth, for toast" and back.count() == 0
+    assert box.evaluate("(e) => e === document.activeElement")
     phone.get_by_role("button", name="Add and match").click()
     phone.get_by_role("heading", name="Zz lookup jar").wait_for(state="detached")
     assert _identity(app_url, pid)["food"]["description"] == "Smooth, for toast"
 
 
 WRITTEN = "A smooth paste of ground sesame seeds. Used in sauces and dips."
+SECOND = "A thick sesame paste. Used in dressings."
 
 
 def test_a_description_is_written_only_when_asked_and_never_filled_in(app_url, phone, only):  # noqa: F811
@@ -316,7 +323,21 @@ def test_a_description_is_written_only_when_asked_and_never_filled_in(app_url, p
     replace = phone.get_by_role("button", name="Replace the description")
     replace.click()
     assert box.input_value() == WRITTEN
-    phone.get_by_role("button", name="Put mine back").click()
+    back = phone.get_by_role("button", name="Put my description back")
+    said["text"] = SECOND
+    phone.get_by_role("button", name="Suggest another description").click()
+    phone.get_by_text(SECOND).wait_for()
+    replace.click()                                             # an AI text over an AI text
+    assert box.input_value() == SECOND
+    back.click()
+    assert box.input_value() == "Mine" and back.count() == 0
+    replace.click()
+    box.fill(SECOND + " Changed")                                # still there after an edit,
+    assert back.count() == 1
+    replace.click()
+    back.click()                                                # which is not lost either
+    assert box.input_value() == SECOND + " Changed"
+    back.click()
     assert box.input_value() == "Mine"
     replace.click()
     phone.get_by_label("Name").fill("Zz other")                 # the words stay marked as the AI's
@@ -324,8 +345,8 @@ def test_a_description_is_written_only_when_asked_and_never_filled_in(app_url, p
     marked.wait_for()
     box.fill("A paste I made")
     marked.wait_for(state="detached")
-    assert phone.get_by_text(WRITTEN).count() == 0              # it was about another name
+    assert phone.get_by_text(SECOND).count() == 0              # it was about another name
     phone.get_by_role("button", name="Add and match").click()
     phone.get_by_role("heading", name="Zz written jar").wait_for(state="detached")
     assert _identity(app_url, pid)["food"]["description"] == "A paste I made"
-    assert len(sent) == 2                                       # never again by itself
+    assert len(sent) == 3                                       # never again by itself

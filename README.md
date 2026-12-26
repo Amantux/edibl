@@ -110,6 +110,14 @@ docker compose up -d --build
 until curl -fsS http://localhost:7746/api/v1/ready; do sleep 2; done
 ```
 
+### MCP from other machines
+
+`EDIBL_MCP_BIND` sets the address the MCP port is published on; the default is this
+host only. **If you publish it wider and run with `EDIBL_DISABLE_AUTH=true`, the MCP
+server now starts only with a credential**: set `EDIBL_MCP_SERVER_TOKEN` in `.env`, or create a
+Full or MCP key in **Home Assistant → Access & keys**, then restart. Clients send it
+as a Bearer token. Without one Edibl still runs, and the log says what to set.
+
 ### The first account
 
 Applies to a standalone install with authentication on (the default). On the Home

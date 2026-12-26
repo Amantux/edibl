@@ -91,7 +91,8 @@ def test_a_word_that_only_occurs_in_some_name_is_free(auth_client, flour):
 def test_a_name_that_means_another_food_here_is_refused(auth_client, flour, add_stock):
     call(auth_client, "yellow stuff")
     assert call(auth_client, "Yellow-stuff", key=HONEY, status=409)["error"] == (
-        "\u201cYellow-stuff\u201d is already another name for Chickpea flour (besan).")
+        "\u201cYellow-stuff\u201d is already another name for Chickpea flour (besan). "
+        "Try a different name.")
     mix = own(auth_client, add_stock("Tub", 1)["product"]["id"], "Zog mix")
     assert call(auth_client, "zog mixes", status=409)["error"] == (
         "\u201czog mixes\u201d already means Zog mix, a food you added. Try a different name.")
@@ -105,7 +106,8 @@ def test_a_product_of_that_name_with_another_food_stops_it(auth_client, flour, a
     pid = add_stock("Sticky gold", 1)["product"]["id"]
     match(auth_client, pid, HONEY)
     assert call(auth_client, "sticky gold", status=409)["error"] == (
-        "\u201csticky gold\u201d is one of your products, and its food is Honey.")
+        "\u201csticky gold\u201d is one of your products, and its food is Honey. "
+        "Try a different name.")
 
 
 def test_an_own_food_cannot_take_another_foods_name(auth_client, flour, add_stock):
@@ -236,6 +238,9 @@ def test_search_scans_and_receipts_find_it(auth_client, flour):
     assert out == {"names": ["Gram flour 1kg"], "called": ["Gram flour 1kg"]}
     out = auth_client.get(f"{API}/products/autocomplete?q=gram flour 1kg").get_json()
     assert out["called"] == []                          # its own name is no other name
+    call(auth_client, "yellow stuff")                   # nor is half of one
+    out = auth_client.get(f"{API}/products/autocomplete?q=yellow").get_json()
+    assert out == {"names": ["Gram flour 1kg"], "called": []}
     d = auth_client.post(f"{API}/stock/detect", json={"items": [{"name": "BESAN"}]}).get_json()
     assert d["detections"][0]["matchedProductId"] == flour
 
@@ -327,6 +332,8 @@ def test_ideas_come_from_the_list_of_foods_only(auth_client, flour, add_stock):
     call(auth_client, "bengal gram", key=raw)
     assert ideas(raw) == ["garbanzo beans"]
     assert ideas(HONEY) == []
+    # "Deer (venison), sitka, raw": the list has other venison too.
+    assert food_reference.food_name("usda:167622") and ideas("usda:167622") == []
     assert ideas(own(auth_client, add_stock("Tub", 1)["product"]["id"])) == []
 
 

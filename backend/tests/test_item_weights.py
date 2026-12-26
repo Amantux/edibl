@@ -675,7 +675,7 @@ def test_an_export_reads_all_items_at_once(auth_client, app, stocked):
 @pytest.mark.parametrize("dated", [False, True])
 @pytest.mark.parametrize("there, need, short", [
     (None, 0.004, 0.004), (0.001, 0.004, 0.003), (0.004, 0.004, 0), (0.0001 * 3, 0.0003, 0),
-    (0.1 + 0.2, 0.3, 0), (0.3, 0.1 + 0.2, 0), (1, 1.0004, 0), (1, 1.004, 0.004), (None, 0, 0),
+    (0.1 + 0.2, 0.3, 0), (0.3, 0.1 + 0.2, 0), (1, 1.0004, 0), (1, 1.004, 0.004),
     (None, 1, 1)])
 def test_a_small_need_is_judged_as_what_it_is(auth_client, app, stocked, unit, dated,
                                               there, need, short):
@@ -694,6 +694,28 @@ def test_a_small_need_is_judged_as_what_it_is(auth_client, app, stocked, unit, d
             not short, pytest.approx(short), not short)
         assert [s["quantity"] for s in plan["shortfall"]] == ([pytest.approx(short)] if short else [])
         assert ("firstShortfallDate" in row) == bool(short and dated)
+
+
+@pytest.mark.parametrize("dated", [False, True])
+@pytest.mark.parametrize("quantity", [0, None, ""])
+@pytest.mark.parametrize("there, short", [(None, 1), (0.25, 0.75), (2, 0)])
+def test_salt_to_taste_still_has_to_be_in_the_house(auth_client, app, stocked, dated,
+                                                    quantity, there, short):
+    """Apps save "to taste" as 0. It counts as one, like an amount that is not said."""
+    from app.services.planning import analyze_demand, analyze_demand_phased
+    stocked("Rice", 1, "kg")
+    if there:
+        stocked("Salt", there, "tsp")
+    when = {"neededBy": (date.today() + timedelta(days=1)).isoformat()} if dated else {}
+    asked = [{"name": "Salt", "quantity": quantity, "unit": "tsp", **when}]
+    with app.app_context():
+        gid = db.session.query(Product).first().group_id
+        plans = [analyze_demand(gid, asked), analyze_demand_phased(gid, asked)]
+    for plan in plans:
+        [row] = plan["items"]
+        assert (row["need"], row["have"], row["shortfall"], plan["canMakeAll"]) == (
+            1, not short, short, not short)
+        assert [s["quantity"] for s in plan["shortfall"]] == ([short] if short else [])
 
 
 def test_a_little_yeast_gets_on_the_shopping_list(auth_client):

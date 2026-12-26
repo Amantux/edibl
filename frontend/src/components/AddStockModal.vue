@@ -370,16 +370,15 @@ watch(() => props.modelValue, async (v) => {
 
 <template>
   <div v-if="modelValue" class="modal-backdrop" @click.self="close">
-    <div class="card modal" v-trap="close" aria-label="Add stock">
+    <div class="card modal addstock" v-trap="close" aria-label="Add stock">
       <h2>Add stock</h2>
       <label class="field" style="margin-bottom:6px"><span>What is it?</span>
         <input ref="nameInput" v-model="form.productName" list="dl-add-names" placeholder="e.g. Organic milk"
           @input="onNameInput" @change="onNameChange" @keydown.enter="onNameEnter" /></label>
-      <div role="status"><p v-if="alsoCalled.length" class="called">“{{ called.q }}” is another name for something you already have.
-        <button v-for="n in alsoCalled" :key="n" type="button" class="secondary" @click="useCalled(n)">Use {{ n }}</button></p></div>
       <!-- One line, there from the start: a line that comes later moves the buttons. -->
       <p class="muted hint">
-        <span v-if="classifying">✨ Filling in details…</span>
+        <span v-if="alsoCalled.length" class="have">You have this as {{ alsoCalled.join(' or ') }}. See below.</span>
+        <span v-else-if="classifying">✨ Filling in details…</span>
         <span v-else-if="autoFilled">✨ Filled in: {{ autoFilled }}</span></p>
       <div class="row">
         <label class="field" style="width:110px"><span>Quantity</span>
@@ -433,6 +432,9 @@ watch(() => props.modelValue, async (v) => {
         <button class="secondary" @click="close">Cancel</button>
         <button class="secondary" :disabled="!form.productName.trim()" :class="{ wait: adding }" :aria-busy="adding === 'another'" @click="addAnother">{{ adding === 'another' ? 'Adding…' : 'Add & another' }}</button>
         <button :disabled="!form.productName.trim()" :class="{ wait: adding }" class="addbtn" :aria-busy="adding === 'add'" @click="add">{{ adding === 'add' ? 'Adding…' : 'Add' }}</button></div>
+      <!-- Last, and the form hangs from the top: it comes while typing and must not move a button. -->
+      <div role="status"><p v-if="alsoCalled.length" class="called">“{{ called.q }}” is another name for something you already have.
+        <button v-for="n in alsoCalled" :key="n" type="button" class="secondary" @click="useCalled(n)">Use {{ n }}</button></p></div>
 
       <datalist id="dl-add-names"><option v-for="n in nameOptions" :key="n" :value="n" /></datalist>
       <datalist id="dl-add-cats"><option v-for="c in suggest.categories" :key="c" :value="c" /></datalist>
@@ -444,8 +446,11 @@ watch(() => props.modelValue, async (v) => {
 </template>
 
 <style scoped>
-.called { margin: 0; font-size: .9rem; }
-.called button { display: block; min-height: 44px; margin-top: 8px; max-width: 100%; overflow-wrap: anywhere; }
+.addstock { align-self: start; }
+@media (min-width: 721px) { .addstock { margin-top: 4vh; } }
+.have { font-weight: 600; color: var(--text); }
+.called { margin: 16px 0 0; font-size: .9rem; }
+.called button { display: block; min-height: 44px; margin-top: 8px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .morebtn { padding-left: 0; }
 .actions button { padding-inline: 10px; }
 .addbtn { min-width: 92px; }            /* "Adding…" fits, so nothing moves */

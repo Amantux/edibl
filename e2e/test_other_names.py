@@ -1,5 +1,5 @@
 """Another name for a food: given, found, refused when it means something else, removed."""
-from test_barcode_memory import _api, phone  # noqa: F401 — `phone` is a fixture
+from test_barcode_memory import _api, _lists_are_here, phone  # noqa: F401 — `phone` is a fixture
 
 FLOUR = "usda:174288"
 
@@ -34,10 +34,25 @@ def test_a_food_gets_another_name_and_is_found_by_it(app_url, phone):  # noqa: F
     _details(phone, app_url, "pakora").get_by_role("heading", name="Quality gram flour").wait_for()
     phone.goto(f"{app_url}/#/dashboard")
     phone.goto(f"{app_url}/#/stock?add=1")
-    phone.get_by_label("What is it?").fill("pakora powder")
+    _lists_are_here(phone)
+    name = phone.get_by_label("What is it?")
+    add = phone.get_by_role("button", name="Add", exact=True).last
+    phone.set_viewport_size({"width": 1100, "height": 900})
+    wide = add.bounding_box()
+    name.fill("pakora powder")
+    phone.get_by_role("button", name="Use Quality gram flour").wait_for()
+    assert add.bounding_box() == wide
+    phone.set_viewport_size({"width": 390, "height": 844})
+    name.fill("")
+    phone.get_by_role("button", name="Use Quality gram flour").wait_for(state="detached")
+    narrow = add.bounding_box()
+    name.fill("pakora powder")
     phone.get_by_text("“pakora powder” is another name for something you already have.").wait_for()
     use = phone.get_by_role("button", name="Use Quality gram flour")
     assert use.bounding_box()["height"] >= 44
+    phone.get_by_text("You have this as Quality gram flour. See below.").wait_for()   # above the keyboard
+    assert add.bounding_box() == narrow                      # a tap on it does not miss
+    use.scroll_into_view_if_needed()
     use.click()
     assert phone.get_by_label("What is it?").input_value() == "Quality gram flour"
 

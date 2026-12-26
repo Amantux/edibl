@@ -5,6 +5,17 @@ CI** on every release push, so Home Assistant always sees an update.
 
 ## Unreleased
 
+**OpenAI shuts down `gpt-4o-mini` on 14 January 2027, so Edibl now uses `gpt-6-luna`.**
+OpenAI also shuts down `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` that day.
+
+- **You use OpenAI and never chose a model:** nothing to do. `gpt-6-luna` costs less per
+  token. If you entered token prices under AI usage, they are now $0.10 in and $0.50 out.
+- **You chose one of those models,** in Settings or in the add-on option `llm_model`:
+  Edibl keeps your choice. Settings shows a warning beside it. Choose `gpt-6-luna`
+  before that date.
+- **When a provider says it has no such model,** Edibl now tells you so, and which setting
+  to change.
+
 **AI keys now stay with the server they were saved for.** Edibl keeps one server and
 key per provider, for chat and for each background task. Switching provider and back
 no longer mixes them up, and a key you save from now on is sent only to the server

@@ -31,12 +31,22 @@ function edits(form, conn) {
   return out
 }
 
+// With a key and a blank URL, the default server on screen: the server refuses the
+// key if that has changed since the page was loaded.
+function withDefault(body, conn) {
+  if ((body.apiKey || body.confirmKey) && !body.baseUrl && conn?.defaultUrl) {
+    body.defaultUrl = conn.defaultUrl
+  }
+  return body
+}
+
 // The body to save: changed fields only. A server or key always goes with the
 // provider it was typed for, and a key with the URL on screen: another tab may have
 // saved a different one since. `extra` is an action, such as { confirmKey: true }.
 export function saveBody(form, saved, conn, extra = {}) {
   const body = { ...edits(form, conn), ...extra }
   if (body.apiKey || body.confirmKey) body.baseUrl = typedUrl(form)
+  withDefault(body, conn)
   if (Object.keys(body).length || form.provider !== (saved?.provider || '')) {
     body.provider = form.provider
   }
@@ -47,12 +57,12 @@ export function saveBody(form, saved, conn, extra = {}) {
 }
 
 // The body to list models or test with: exactly what the form shows.
-export function probeBody(form, area) {
+export function probeBody(form, conn, area) {
   const body = { provider: form.provider }
   if (area) body.area = area
   if (VENDORS.includes(form.provider)) body.baseUrl = typedUrl(form)
   if (typedKey(form)) body.apiKey = typedKey(form)
-  return body
+  return withDefault(body, conn)
 }
 
 // An address an earlier version saved without its provider, until the user has used

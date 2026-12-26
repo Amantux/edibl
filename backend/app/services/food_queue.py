@@ -59,6 +59,9 @@ def _lookups(name, brand, concept, family):
                   flags=re.IGNORECASE)
     text = re.sub(r"\btinned\b", "canned", text, flags=re.IGNORECASE)
     text = re.sub(r"\bself[ -]raising\b", "self-rising", text, flags=re.IGNORECASE)
+    # foodcore offers a meatless food only to a name that says "meatless".
+    text = re.sub(r"\b(?:meat[ -]free|vegetarian)(?= (?:sausage|chicken))", "meatless",
+                  text, flags=re.IGNORECASE)
     words = text.split()
     yield " ".join(words), True
     yield food_claims.without_shape(" ".join(words)), False

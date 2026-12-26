@@ -119,7 +119,7 @@ llm_allow_insecure_lan: false   # set true for the http:// LAN example above
 # OpenAI (or any OpenAI-compatible endpoint):
 llm_provider: openai
 llm_api_key:  sk-...
-llm_model:    gpt-4o-mini
+llm_model:    gpt-6-luna
 
 # Reuse Home Assistant's OWN configured conversation agent (no LLM config here):
 llm_provider: homeassistant
@@ -142,7 +142,7 @@ In **Bulk add**, paste a grocery receipt / order confirmation and hit **✨ Extr
 from text**, or tap **📷 Photo** to snap the receipt — the LLM pulls out the food
 items (name / quantity / unit / category), you review the rows, then **Add all**.
 Text works with any provider (including `homeassistant`); **photo needs a
-vision-capable model** (gpt-4o, Claude, or `llava` on Ollama).
+vision-capable model** (gpt-6-luna, Claude, or `llava` on Ollama).
 
 ## Backup & export
 

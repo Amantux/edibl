@@ -286,16 +286,42 @@ def update_stock(name: str, quantity: float = None, unit: str = "",
 
 
 @mcp.tool()
-def delete_stock(name: str) -> str:
-    """Remove the soonest-to-expire lot matching `name` (discard, no history — use
-    record_consumption instead to log that it was eaten/spoiled).
-    If the name matches several different products this asks which you meant and changes NOTHING — show the options, then call again with the exact name.
+def delete_stock(name: str, confirm: bool = False) -> str:
+    """Permanently remove ONE stock lot — a discard with no history and no undo.
+    To log that food was eaten, spoiled or thrown out, use record_consumption
+    instead: that is recorded and reversible.
+
+    `name` is a food name (picks its soonest-to-expire lot) or a lot id.
+
+    This takes two calls, and that is not optional:
+
+    1. Call it WITHOUT `confirm`. Nothing is removed; you get a preview naming
+       the exact lot (product, quantity, location, expiry, lot id).
+    2. Show that preview to the user in your reply and wait for their answer.
+    3. Only if they agree, call again with the lot id from the preview as
+       `name` and confirm=true, so the lot removed is the lot they saw.
+
+    Never pass confirm=true on the first call, and never decide to confirm on
+    the user's behalf — a wrong delete cannot be recovered.
+
+    If the name matches several different products this asks which you meant
+    and removes NOTHING, even with confirm=true — show the options, then call
+    again with the exact name.
     """
     lot, candidates = _resolve_lot(name)
     if not lot:
         return _clarify(name, candidates)
+    what = f"{lot['quantity']} {lot['unit']} of {lot['product']['name']}"
+    if not confirm:
+        where = (lot.get("location") or {}).get("name") or "no location"
+        expiry = str(lot.get("expiryDate") or "")[:10] or "no expiry date"
+        return (f"About to permanently remove {what} (lot {lot['id']}, in {where}, "
+                f"expires {expiry}). There is no undo and nothing is recorded — use "
+                "record_consumption instead to log it as eaten or discarded. Nothing "
+                "has been removed yet. Show this to the user; if they agree, call "
+                f"delete_stock again with name='{lot['id']}' and confirm=true.")
     _delete(f"/stock/{lot['id']}")
-    return f"Removed {lot['quantity']} {lot['unit']} of {lot['product']['name']}."
+    return f"Removed {what}."
 
 
 @mcp.tool()

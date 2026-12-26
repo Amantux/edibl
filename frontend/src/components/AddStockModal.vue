@@ -135,6 +135,12 @@ async function classifyAndFill() {
       ? `✨ ${c.category}${c.storageMethod ? ' · ' + c.storageMethod.replace('_', ' ') : ''}` : ''
   } catch (e) { /* silent */ } finally { if (token === classifyToken) classifying.value = false }
 }
+// On the way down, and not a held key: the Enter that opened this form ends up in here.
+function onNameEnter(e) {
+  if (e.repeat || e.isComposing) return
+  applyProductDefaults()                 // `change` comes only after this
+  add()
+}
 function onNameChange() { applyProductDefaults(); classifyAndFill() }
 
 function close() { stopScan(); emit('update:modelValue', false) }
@@ -293,7 +299,7 @@ watch(() => props.modelValue, async (v) => {
       <h2>Add stock</h2>
       <label class="field" style="margin-bottom:6px"><span>What is it?</span>
         <input ref="nameInput" v-model="form.productName" list="dl-add-names" placeholder="e.g. Organic milk"
-          @input="onNameInput" @change="onNameChange" @keyup.enter="add" /></label>
+          @input="onNameInput" @change="onNameChange" @keydown.enter="onNameEnter" /></label>
       <p class="muted" style="font-size:.75rem;margin:0 0 12px;min-height:1.1em">
         <span v-if="classifying">✨ classifying…</span>
         <span v-else-if="classifyHint">{{ classifyHint }} — auto-filled, edit anything below.</span></p>

@@ -5,6 +5,9 @@ CI** on every release push, so Home Assistant always sees an update.
 
 ## Unreleased
 
+**The add buttons on the Stock page open the form again.** Typing "add butter" there and
+pressing Enter now always shows the form first, and no longer adds butter by itself.
+
 **Allergy fix, for new scans.** If a label's allergen list says "200 grams flour", that is
 now read as wheat and gluten. It was read as "gram flour", which is made of chickpeas.
 Raisins, currants, sultanas and more dried fruit now say "May contain" sulfites. Labels rarely

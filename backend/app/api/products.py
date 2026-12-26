@@ -265,7 +265,7 @@ def food_identity(product_id):
     }
     suggest = bool(request.args.get("suggest"))
     if suggest:
-        out.update(suggestions=[], strong=False)
+        out.update(suggestions=[], strong=False, withheld=False)
     try:
         # All read before any is reported: half an answer would claim to be current
         # with no food to show.
@@ -281,6 +281,9 @@ def food_identity(product_id):
     return jsonify(out)
 
 
+EXPECTED_MAX = 512     # a real one is under 300 characters
+
+
 def _expected():
     """The state the person was looking at, if the client sent one (optional).
 
@@ -288,9 +291,12 @@ def _expected():
     and the check would then be skipped without anyone knowing.
     """
     if request.method == "DELETE":
+        text = request.args.get("expected", "null")
+        if len(text) > EXPECTED_MAX:
+            abort(400)
         try:
-            expected = json.loads(request.args.get("expected", "null"))
-        except ValueError:
+            expected = json.loads(text)
+        except (ValueError, RecursionError):
             abort(400)
     else:
         data = request.get_json(silent=True)

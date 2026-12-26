@@ -336,7 +336,7 @@ def _item(m, food) -> dict | None:
             n == 1 or m["serving"] or m["grams2"] or food.own):
         return None
     return {"per": "item", "item": m["food"].lower(), "grams": round(grams / n, 2),
-            "printed": grams}
+            "count": n, "printed": grams}
 
 
 def _pack(kind, first, second=None) -> dict | None:

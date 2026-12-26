@@ -109,10 +109,7 @@ def consume_preview(candidates, products_by_id, quantity, unit=None,
     different lot than the confirmed call then drew.
 
     `wouldConsume`/`shortfall` are in the DEMAND unit and the row carries that
-    `unit`, because the real response reports `consumed` as a sum of per-lot
-    takes in LOT units — "would use 500 (g)" next to "used 0.5 (kg)" is the same
-    draw at two scales, and a preview that reads as a different number is worse
-    than none.
+    `unit`, like `consumed` in the real response. `fromLots` is in each lot's own.
     """
     from .inventory import selection
     out = []

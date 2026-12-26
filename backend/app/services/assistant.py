@@ -50,10 +50,10 @@ from ..services.inventory import (
     split_lot,
     thaw_lot,
 )
-from .ai_connections import VENDOR_URLS, VENDORS, resolve, server_name
+from .ai_connections import VENDOR_URLS, VENDORS, default_url, resolve, server_name
 from .ai_connections import view as connection_view
 from .sanitize import safe_upstream_detail
-from .url_guard import HA_CORE_URL, GuardRejected, same_base_url, same_origin
+from .url_guard import HA_CORE_URL, GuardRejected, same_base_url
 
 _LOGGER = logging.getLogger("edibl.assistant")
 
@@ -1134,45 +1134,55 @@ CHAT_MODEL_SETTING = "Settings → Chat assistant → Model"
 JOB_MODEL_SETTING = "Settings → AI for background tasks"
 
 
-def _asks_openai(cfg) -> bool:
-    """OpenAI itself, not a server that speaks its protocol."""
-    if cfg.get("provider") != "openai":
-        return False
-    try:
-        return same_origin(cfg.get("base_url") or "", VENDOR_URLS["openai"])
-    except ValueError:
-        return False
+def _default_model(provider, base_url):
+    if provider == "openai":
+        return openai_models.default_model(base_url)
+    return _DEFAULTS.get(provider, ("", ""))[1]
+
+
+def _shut_down(cfg) -> bool:
+    return cfg["provider"] == "openai" and openai_models.is_shut_down(
+        cfg.get("model"), cfg.get("base_url"))
 
 
 def shutdown_notice(cfg) -> dict | None:
     """For the settings page, when OpenAI is shutting the chosen model down: what to
     say, and the model to use instead."""
-    if not (_asks_openai(cfg) and openai_models.is_shut_down(cfg.get("model"))):
+    if not _shut_down(cfg):
         return None
     return {"use": openai_models.DEFAULT_MODEL,
-            "text": f"OpenAI shuts {cfg['model']} down on {openai_models.SHUTDOWN_DATE}. "
-                    "AI features that use it stop working then."}
+            "text": f"OpenAI's shutdown date for {cfg['model']} is "
+                    f"{openai_models.SHUTDOWN_DATE}. After that, AI features that use it "
+                    "stop working."}
+
+
+# "The model `x` does not exist" (OpenAI, vLLM), "model 'x' not found" (Ollama) and
+# "model: x" (Anthropic), but not a path with "/models/" in it.
+_NO_MODEL = re.compile(r"^model: \S|(?<![/\w])model:?\s+\S+\s+(?:does not exist|not found)", re.I)
 
 
 def _says_no_such_model(response) -> bool:
-    """OpenAI: code "model_not_found". Anthropic and Ollama: a 404 about a "model"."""
     if response.request.method != "POST" or response.status_code not in (400, 403, 404):
         return False
     response.read()
     try:
-        error = response.json().get("error")
+        body = response.json()
+        error = body.get("error") or body              # vLLM may send it flat
     except (ValueError, AttributeError):
         return False
     if isinstance(error, dict):
-        if error.get("code") == "model_not_found":
+        if error.get("code") in ("model_not_found", "DeploymentNotFound"):   # OpenAI, Azure
             return True
         error = error.get("message")
-    return response.status_code == 404 and "model" in str(error or "").lower()
+    error = str(error or "")
+    return ("invalid model name" in error.lower()      # LiteLLM, with a 400
+            or response.status_code == 404 and bool(_NO_MODEL.search(error)))
 
 
 def _no_such_model(cfg) -> str:
-    model, openai = cfg.get("model") or "", _asks_openai(cfg)
-    if openai and openai_models.is_shut_down(model):
+    model = cfg.get("model") or ""
+    openai = cfg["provider"] == "openai" and openai_models.asks_openai(cfg["base_url"])
+    if _shut_down(cfg):
         why = f"OpenAI's shutdown date for it is {openai_models.SHUTDOWN_DATE}."
     else:
         why = "It may be shut down, mistyped or not open to your key."
@@ -1381,6 +1391,11 @@ def _llm_client(timeout, cfg):
                 f"could not connect to the LLM endpoint ({reason})") from exc
 
 
+def _chosen_model(ov):
+    """The chat model somebody set, or "" for the default."""
+    return ov.get("llm_model") or current_app.config.get("LLM_MODEL") or ""
+
+
 def _cfg(gid=None):
     """Effective config: UI overrides > add-on/env > provider default. Pass ``gid``
     from a background job so it honours that group's UI-configured provider (the
@@ -1394,11 +1409,11 @@ def _cfg(gid=None):
     c = current_app.config
     ov = _llm_overrides(gid)
     provider = ov.get("llm_provider") or c.get("LLM_PROVIDER") or ""
-    model = _DEFAULTS.get(provider, ("", ""))[1]
+    conn = resolve(ov, "chat", provider)
     return _finish_cfg({
         "provider": provider,
-        **resolve(ov, "chat", provider),
-        "model": ov.get("llm_model") or c.get("LLM_MODEL") or model,
+        **conn,
+        "model": _chosen_model(ov) or _default_model(provider, conn["base_url"]),
         "agent_id": ov.get("llm_agent_id") or c.get("LLM_AGENT_ID") or "",
         "timeout": c.get("LLM_TIMEOUT", 60),
         "max_steps": c.get("LLM_MAX_STEPS", 6),
@@ -1430,10 +1445,10 @@ def job_cfg(gid, kind, opts=None):
     # (per-group, no env fallback) would be silently dropped.
     pref = job_override(gid, kind)
     provider = opts.get("provider") or pref["provider"] or base["provider"]
-    cfg = dict(base)
-    if provider != base["provider"]:
-        cfg.update(provider=provider, model=_DEFAULTS.get(provider, ("", ""))[1])
-    cfg["model"] = opts.get("model") or pref["model"] or cfg["model"]
+    cfg = dict(base, provider=provider)
+    model = opts.get("model") or pref["model"]
+    if model:
+        cfg["model"] = model
     if opts.get("model"):
         cfg["model_setting"] = "the model field of this run"
     elif pref["model"] or pref["provider"]:
@@ -1441,8 +1456,12 @@ def job_cfg(gid, kind, opts=None):
     if not (opts.get("provider") or pref["provider"] or opts.get("baseUrl")
             or opts.get("apiKey")):
         return cfg      # same as chat
-    cfg.update(resolve(_llm_overrides(gid), pref["area"] if pref["provider"] else "chat",
+    ov = _llm_overrides(gid)
+    cfg.update(resolve(ov, pref["area"] if pref["provider"] else "chat",
                        provider, opts.get("baseUrl") or None, opts.get("apiKey", "")))
+    if not model:       # chat's choice is for chat's provider; the default, for this server
+        cfg["model"] = ((provider == base["provider"] and _chosen_model(ov))
+                        or _default_model(provider, cfg["base_url"]))
     # Validated at the point of USE: a URL can also arrive through per-run opts,
     # which never pass the settings endpoint's guard. The owner opt-in comes from
     # the chat cfg (_cfg()), not from the per-run opts.
@@ -1536,7 +1555,9 @@ def settings_public(gid=None):
                      "homeassistant": False},
         "canListModels": {"ollama": True, "openai": True, "anthropic": True,
                           "homeassistant": False},
-        "defaults": {p: {"baseUrl": b, "model": m} for p, (b, m) in _DEFAULTS.items()},
+        "defaults": {p: {"baseUrl": b, "model": _default_model(
+                         p, connections.get(p, {}).get("baseUrl") or default_url(p))}
+                     for p, (b, _) in _DEFAULTS.items()},
         # AI usage settings the usage panel loads: the daily token budget (None =
         # unset), the per-provider price table ($/1M tokens, {} = none set), and
         # the ledger retention in days (default 365; 0 = keep forever). None of
@@ -1858,7 +1879,7 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
                 # Ask for usage on the stream itself (ollama reports the counts
                 # on its done chunk instead; it ignores unknown fields anyway).
                 body["stream_options"] = {"include_usage": True}
-                body.update(openai_models.chat_params(cfg["model"]))
+                body.update(openai_models.chat_params(cfg["model"], cfg["base_url"]))
             content, tool_calls, assistant_msg, (p, c) = yield from _stream_turn(
                 client, url, headers, body, is_ollama)
             _meter(cfg, "chat-stream", p, c)
@@ -1909,7 +1930,7 @@ def _complete(cfg, system, user, purpose):
         if provider == "openai":
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
             r = client.post(cfg["base_url"] + "/chat/completions", headers=headers, json={
-                "model": cfg["model"], **openai_models.chat_params(cfg["model"]),
+                "model": cfg["model"], **openai_models.chat_params(cfg["model"], cfg["base_url"]),
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]})
             r.raise_for_status()
@@ -2057,7 +2078,7 @@ def _complete_vision(cfg, system, user, image_b64, media_type, purpose):
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
             data_url = f"data:{media_type};base64,{image_b64}"
             r = client.post(cfg["base_url"] + "/chat/completions", headers=headers, json={
-                "model": cfg["model"], **openai_models.chat_params(cfg["model"]),
+                "model": cfg["model"], **openai_models.chat_params(cfg["model"], cfg["base_url"]),
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": [
                                  {"type": "text", "text": user},
@@ -2244,7 +2265,8 @@ def reconcile_units(edibl_units, mymeal_units):
 
 def classify_food(name, purpose="classify", gid=None):
     """Contextualize a food item. Returns a normalized classification dict plus a
-    `source` of llm | heuristic. Never raises — degrades to the heuristic.
+    `source` of llm | heuristic. Never raises — degrades to the heuristic — except
+    ModelNotFound for the reprocess job, which stops: every item would get it.
 
     ``purpose`` labels the usage-ledger row (the reprocess job passes 'reprocess');
     ``gid`` comes from a background job so the group's provider and the ledger
@@ -2264,6 +2286,8 @@ def classify_food(name, purpose="classify", gid=None):
             if isinstance(raw, dict):
                 return {**_normalize_classification(name, raw), "source": "llm"}
         except Exception as exc:  # noqa: BLE001 — fall back to the heuristic
+            if purpose == "reprocess" and isinstance(exc, ModelNotFound):
+                raise
             _LOGGER.info("classify via '%s' failed, using heuristic: %s", cfg["provider"], exc)
     return {**_normalize_classification(name, None), "source": "heuristic"}
 
@@ -2295,7 +2319,7 @@ def _loop_openai_style(gid, user_messages, cfg, actions, purpose="chat"):
             if is_ollama:
                 body["stream"] = False
             else:
-                body.update(openai_models.chat_params(cfg["model"]))
+                body.update(openai_models.chat_params(cfg["model"], cfg["base_url"]))
             r = client.post(url, headers=headers, json=body)
             r.raise_for_status()
             data = r.json()

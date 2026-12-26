@@ -84,7 +84,7 @@ def _job_settings_view():
     for area in ("enrich", "organize"):
         try:
             notice = (assistant.shutdown_notice(assistant.job_cfg(gid, area))
-                      if view[area]["model"] else None)
+                      if view[area]["model"] or view[area]["provider"] else None)
         except GuardRejected:       # its server is refused; the job itself says so
             notice = None
         view[area]["modelNotice"] = notice

@@ -146,7 +146,8 @@ llm_model:    llama3.1
 ```
 
 **OpenAI-compatible** — `llm_provider: openai`, set `llm_api_key`, `llm_model`
-(`gpt-6-luna`), and `llm_base_url` if you use a compatible gateway. OpenAI shuts down
+(blank = `gpt-6-luna`), and `llm_base_url` if you use a compatible gateway (then set the
+model name it knows; blank = `gpt-4o-mini`). OpenAI shuts down
 `gpt-4o-mini`, `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` on 14 January 2027.
 
 **Anthropic** — `llm_provider: anthropic`, set `llm_api_key`, `llm_model`

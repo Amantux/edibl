@@ -649,8 +649,9 @@ def test_a_key_for_one_provider_leaves_anothers_older_key_and_address(app, auth_
     assert view["anthropic"]["keyUnconfirmed"] and view["anthropic"]["olderUrl"] == GW
     assert not (view["openai"]["keyUnconfirmed"] or view["openai"]["olderUrl"])
     # Also when the new key is for the remembered address: the older one may be too.
-    _put(auth_client, CHAT, {"provider": "ollama", "baseUrl": GW, "apiKey": "K2"})
-    assert _older(app, gid) == (True, True)
+    view = _put(auth_client, CHAT, {"provider": "ollama", "baseUrl": GW, "apiKey": "K2"})
+    assert view["connections"]["anthropic"]["keyUnconfirmed"]
+    assert view["connections"]["anthropic"]["olderUrl"] == GW
     _put(auth_client, CHAT, {"provider": "anthropic", "baseUrl": GW, "confirmKey": True})
     _run_chat(app, gid)
     assert wire.leaked("OLD-KEY") == ["gw.example"]
@@ -747,10 +748,11 @@ def test_overlapping_saves_keep_both_edits(app, auth_client, gid, monkeypatch, f
 
     def save(name, **kwargs):
         with app.app_context():
-            settings.get_llm_overrides(gid)         # a request reads before it saves
+            # A request may have read the rows, and still hold them, before it saves.
+            held = db.session.query(Setting).filter_by(group_id=gid).all()
             try:
                 settings.set_llm(gid, provider="openai", **kwargs)
-                bodies[name] = "ok"
+                bodies[name] = "ok" if len(held) == (0 if first else 3) else held
             except Exception as exc:  # noqa: BLE001 — reported by the assert
                 bodies[name] = repr(exc)
     monkeypatch.setattr(ai_connections, "_edited", slow)

@@ -11,8 +11,8 @@
   results, and a model reading hostile pages gets no tool but the search.
   https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool
 - **OpenAI** ``web_search`` in the Responses API, asking for ``web_search_call.results``
-  (snippets). When none come back, only the model's own cited sentences are left:
-  those are marked ``checkable=False``.
+  (snippets). When none come back there is nothing: the model's own sentences about a
+  page are not the page's words.
   https://developers.openai.com/api/docs/guides/tools-web-search
 
 A provider's own search runs only against the vendor's own server. A gateway that
@@ -47,13 +47,11 @@ _SEARCH_TOKENS = 4096
 
 @dataclass(frozen=True)
 class Evidence:
-    """What the search returned of one page. ``checkable``: the text is the page's own
-    words, not a model's account of them."""
+    """What the search returned of one page: ``text`` is the page's own words."""
 
     url: str
     title: str          # safe to show
     text: str
-    checkable: bool = True
 
 
 class SearchUnavailable(Exception):
@@ -167,9 +165,9 @@ def _dicts(value) -> list[dict]:
 
 
 def _collect(rows) -> list[Evidence]:
-    """(url, title, text, checkable) rows as evidence: one entry per page, bounded."""
+    """(url, title, text) rows as evidence: one entry per page, bounded."""
     pages = {}
-    for url, title, text, checkable in islice(rows, MAX_ROWS):
+    for url, title, text in islice(rows, MAX_ROWS):
         url, text = _link(url), lines(text)
         if len(text) >= TEXT_MAX:
             text += " ..."          # cut: what stands there may be half a statement
@@ -182,8 +180,8 @@ def _collect(rows) -> list[Evidence]:
             text = f"{old[1]} • {text}"
         elif old:
             text = old[1]
-        pages[url] = (label(title, 120), text, checkable)
-    return [Evidence(u, t or urlsplit(u).hostname, x, c) for u, (t, x, c) in pages.items()]
+        pages[url] = (label(title, 120), text)
+    return [Evidence(u, t or urlsplit(u).hostname, x) for u, (t, x) in pages.items()]
 
 
 def kind(cfg) -> str:
@@ -231,7 +229,7 @@ def _ollama(cfg, food, budget):
     finally:
         # Not a model call, so no tokens; still one call to a paid service.
         ai_usage.record(cfg.get("gid"), PURPOSE, "ollama", "web_search")
-    return _collect((r.get("url"), r.get("title"), r.get("content"), True)
+    return _collect((r.get("url"), r.get("title"), r.get("content"))
                     for r in enrich.rank_results(
                         [r for r in _dicts(results) if _link(r.get("url"))]))
 
@@ -285,7 +283,7 @@ def _anthropic(cfg, food, budget):
                 errors += 1
         for c in _dicts(block.get("citations")):
             if c.get("type") == "web_search_result_location" and c.get("url") in returned:
-                rows.append((c["url"], c.get("title"), _cited(c.get("cited_text")), True))
+                rows.append((c["url"], c.get("title"), _cited(c.get("cited_text"))))
     # "pause_turn": the search would have gone on.
     budget.partial = data.get("stop_reason") in ("pause_turn", "max_tokens")
     if errors and not returned:
@@ -302,13 +300,6 @@ def _cited(text) -> str:
     return text if re.search(r"[.!?]$", text) and len(text) < 145 else f"{text} ..."
 
 
-def _untagged(url) -> str:
-    """OpenAI adds ``utm_source`` to the links it cites; the search's own have none."""
-    url = str(url or "")
-    bare = re.sub(r"(?<=[?&])utm_source=[^&#]*&?", "", url)
-    return url if bare == url else re.sub(r"[?&](?=#|$)", "", bare)
-
-
 def _openai(cfg, food, budget):
     headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
     data = _post(cfg, "/responses", headers,
@@ -316,25 +307,14 @@ def _openai(cfg, food, budget):
                   "tools": [{"type": "web_search", "search_context_size": "low"}],
                   "tool_choice": "required", "max_tool_calls": MAX_SEARCHES,
                   "max_output_tokens": _SEARCH_TOKENS, "store": False,
-                  "include": ["web_search_call.results", "web_search_call.action.sources"]},
+                  "include": ["web_search_call.results"]},
                  budget)
-    returned, snippets, cited = set(), [], []
+    rows = []
     for item in _dicts(data.get("output")):
         if item.get("type") == "web_search_call":
             action = item.get("action") if isinstance(item.get("action"), dict) else {}
             budget.searches += action.get("type") == "search"
-            returned |= {_untagged(s.get("url")) for s in _dicts(action.get("sources"))}
-            for r in _dicts(item.get("results")):
-                returned.add(_untagged(r.get("url")))
-                snippets.append((r.get("url"), r.get("title"), r.get("snippet"), True))
-        for part in _dicts(item.get("content")):
-            text = part.get("text") if isinstance(part.get("text"), str) else ""
-            for a in _dicts(part.get("annotations")):
-                if a.get("type") == "url_citation" and isinstance(a.get("start_index"), int):
-                    # The line the citation closes, in the model's words.
-                    line = text[:max(0, a["start_index"])].rstrip().rsplit("\n", 1)[-1][-400:]
-                    cited.append((_untagged(a.get("url")), a.get("title"), line, False))
+            rows += [(r.get("url"), r.get("title"), r.get("snippet"))
+                     for r in _dicts(item.get("results"))]
     budget.partial = data.get("status") == "incomplete"
-    pages = _collect(snippets)
-    # A link counts only if the search itself reported it.
-    return pages or _collect(c for c in cited if c[0] in returned)
+    return _collect(rows)

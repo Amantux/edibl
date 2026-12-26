@@ -4,10 +4,10 @@ Three sources, best first: the packet (Open Food Facts serving text, a label
 photo), FoodCore, then a web search that the household's own AI provider reads.
 Nothing here writes to the database except the AI-usage ledger.
 
-What keeps a proposal honest is in ``food_evidence``: a number is parsed by code
-from the source's own words, and a model can only point at the passage. The rest
-is here: what is sent out (``_public``), what may be called, and how sources that
-disagree are shown (both, flagged; never averaged).
+Every number is a suggestion that a person accepts one by one, shown with the sentence
+it came from. ``food_evidence`` parses it from the source's own words; a model can only
+point at the passage. The rest is here: what is sent out (``_public``), what may be
+called, and the ``caution`` on a row. Sources that disagree are both shown.
 
 The model that reads web text (``_read``) has no tools, no ids, no links and no
 household data. It can only return JSON, and everything in it is checked again.
@@ -20,12 +20,15 @@ import json
 import logging
 import re
 import struct
+import time
 from urllib.parse import urlsplit
+
+import httpx
 
 from . import assistant, food_reference
 from .ai_usage import today_tokens
-from .food_evidence import (DISAGREEMENT, Subject, facts, focus, food_words, millilitres,
-                            normalise, pack_field, plain, quoted, supported)
+from .food_evidence import (DISAGREEMENT, Subject, facts, focus, label, millilitres, normalise,
+                            pack_field, plain, quoted, supported)
 from .food_web_search import (PURPOSE, Budget, SearchUnavailable, counted, failure_code,
                               kind, search)
 from .settings import get_ai_budget
@@ -35,6 +38,27 @@ _LOGGER = logging.getLogger("edibl.food_lookup")
 # Under gunicorn's 120 s worker timeout, with room for the barcode lookup.
 SECONDS = 80
 IMAGE_MAX = 5 * 1024 * 1024
+# How long, and how much, Open Food Facts may answer here.
+_OFF_SECONDS, _OFF_MAX = 10, 2 * 1024 * 1024
+
+# Why a row needs a second look. Shown as they are.
+PHOTO, UNUSUAL, VARIETY, DISAGREE = (
+    "read from a photo", "far from the usual weight", "may be another variety",
+    "sources disagree")
+FAR = 0.25                  # from FoodCore's figure
+
+# Open Food Facts categories that only say what kind of food this is. Anyone can edit the
+# product's own, and many are about diet, health, age or how it was made.
+KINDS = frozenset(
+    "almonds apples bananas basmati-rices beans beers biscuits black-teas breads breakfast-cereals "
+    "butters canned-fishes canned-tunas canned-vegetables cheeses chickpeas chocolates "
+    "chocolate-spreads cocoa-powders coffees cookies couscous crackers creams dried-fruits eggs "
+    "fishes flours fruit-juices fruits green-teas ground-coffees hams honeys ice-creams jams "
+    "ketchup lentils maple-syrups marmalades mayonnaises milks mueslis mustards noodles nuts oats "
+    "olive-oils olives pastas peanut-butters pickles pizzas potato-crisps potatoes rices "
+    "rolled-oats salts sauces sausages soups soy-sauces spaghetti spices sugars syrups tahini teas "
+    "tomato-pastes tomato-sauces tomatoes tunas vegetable-oils vegetables vinegars walnuts "
+    "wheat-flours wines yogurts".split())
 
 # Why a source has nothing to show: code -> (status, what to tell the person).
 REASONS = {
@@ -111,62 +135,51 @@ class _Proposal:
 
     @staticmethod
     def _add(rows, row, same):
-        """Append, or credit the row that already says this to one more source."""
+        """Append, or credit the row that already says this to one more source. The first
+        source is the one the quote and the caution are from."""
         for old in rows:
             if all(old[k] == row[k] for k in same):
-                old["sources"] += [s for s in row["sources"] if s not in old["sources"]]
-                if row["verified"] and not old["verified"]:
-                    # The words shown have to be the ones that were checked.
-                    old["verified"], old["quote"] = True, row["quote"]
+                better = row["quote"] and (not old["quote"] or old["caution"] and not row["caution"])
+                a, b = (row, old) if better else (old, row)
+                old.update(quote=a["quote"], caution=a["caution"],
+                           sources=list(dict.fromkeys(a["sources"] + b["sources"])))
                 return
         rows.append(row)
 
-    def measure(self, found, source, quote=None, verified=True):
-        ml = millilitres(found["amount"], found["unit"])
-        self._add(self.measures, {
-            "amount": found["amount"], "unit": found["unit"], "grams": found["grams"],
-            "gramsPerMl": round(found["grams"] / ml, 3), "quote": quote,
-            "verified": verified, "conflict": False, "sources": [source],
-        }, ("amount", "unit", "grams"))
-
-    def weight(self, per, found, source, quote=None, verified=True):
-        self._add(self.weights, {
-            "per": per, "item": found.get("item"), "kind": found.get("kind"),
-            "grams": found["grams"], "quote": quote, "verified": verified,
-            "conflict": False, "sources": [source],
-        }, ("per", "item", "kind", "grams"))
-
-    def add(self, found, text, source, verified=True):
-        """One fact as ``food_evidence`` read it from ``text``."""
+    def add(self, found, source, quote=None, caution=None):
+        row = {"grams": found["grams"], "quote": quote, "caution": caution, "sources": [source]}
         if found["per"] == "measure":
-            self.measure(found, source, quoted(text, found), verified)
+            amount, unit = found["amount"], found["unit"]
+            density = found["grams"] / millilitres(amount, unit)
+            self._add(self.measures, {"amount": amount, "unit": unit, **row,
+                                      "gramsPerMl": round(density, 3)}, ("amount", "unit", "grams"))
         else:
-            self.weight(found["per"], found, source, quoted(text, found), verified)
+            self._add(self.weights, {"per": found["per"], "item": found.get("item"),
+                                     "kind": found.get("kind"), **row},
+                      ("per", "item", "kind", "grams"))
 
-    def printed(self, serving, pack, source, verified=True, kind_="net"):
+    def printed(self, serving, pack, source, caution=None, kind_="net"):
         """What a packet says. A bare "30 g" serving is not a measure of anything."""
         serving, pack = normalise(serving), normalise(pack)
-        for text, found in ((serving, facts(serving, Subject(self.name, sure=True))),
+        for text, found in ((serving, facts(serving, Subject(self.name, own=True))),
                             (pack, pack_field(pack, kind_))):
             for f in found:
-                self.add(f, text, source, verified)
+                self.add(f, source, quoted(text, f), caution)
 
-    def also_called(self, name, source):
-        """Another name for the food, from Open Food Facts or FoodCore."""
-        if (name := food_words(name)) and name.lower() not in (
-                self.name.lower(), *(o["name"].lower() for o in self.other_names)):
-            self.other_names.append({"name": name, "sources": [source]})
-
-    def flag_conflicts(self):
-        """Mark every row another one disagrees with. All of them stay."""
-        for a in self.measures:
-            a["conflict"] = any(_apart(a["gramsPerMl"], b["gramsPerMl"]) > DISAGREEMENT
-                                for b in self.measures)
-        for a in self.weights:
-            a["conflict"] = any(_apart(a["grams"], b["grams"]) > DISAGREEMENT
-                                for b in self.weights
-                                if (a["per"], a["item"], a["kind"])
-                                == (b["per"], b["item"], b["kind"]))
+    def warn(self, usual):
+        """Give every row without one its caution. ``usual``: FoodCore's grams per ml."""
+        def differ(a, rows, *same, size="grams"):
+            return any(_apart(a[size], b[size]) > DISAGREEMENT for b in rows
+                       if all(a[k] == b[k] for k in same))
+        # Before any is changed: a row counts whatever its own caution is.
+        far = [a for a in self.measures if usual and a["caution"] != PHOTO and all(
+            abs(a["gramsPerMl"] - u) > FAR * u for u in usual)]
+        apart = [a for a in self.measures if differ(a, self.measures, size="gramsPerMl")]
+        apart += [a for a in self.weights if differ(a, self.weights, "per", "item", "kind")]
+        for a in far:
+            a["caution"] = UNUSUAL
+        for a in apart:
+            a["caution"] = a["caution"] or DISAGREE
 
 
 def _apart(a, b) -> float:
@@ -176,30 +189,50 @@ def _apart(a, b) -> float:
 # --- source 1: the packet -----------------------------------------------------------
 
 
+def _off_answer(url, keep):
+    """The JSON at ``url``, also put in ``keep``. Bounded: httpx's own timeout starts
+    again with every byte."""
+    end, body = time.monotonic() + _OFF_SECONDS, bytearray()
+    with httpx.stream("GET", url, timeout=6, headers={"User-Agent": "Edibl/1.0"}) as r:
+        r.raise_for_status()
+        # Unpacked bytes: this server compresses even when asked not to.
+        for chunk in r.iter_bytes():
+            body += chunk
+            if len(body) > _OFF_MAX or time.monotonic() > end:
+                raise ValueError("answer too large or too slow")
+    keep.update(json.loads(body))
+    return keep
+
+
 def _packet(out, fields, stored) -> tuple[dict, dict | None]:
     """Serving and pack text for the barcode. ``stored`` is what an earlier scan saved."""
     from flask import current_app
 
     from .barcode import _from_off
-    code, hit = _barcode(fields.get("barcode")), None
+    code, hit, answer = _barcode(fields.get("barcode")), None, {}
     if code and current_app.config.get("BARCODE_LOOKUP"):
         try:
-            hit = _from_off(code)
+            hit = _from_off(code, lambda url: _off_answer(url, answer))
         except Exception as exc:  # noqa: BLE001 - an answer of an unexpected shape
             _LOGGER.info("food lookup: packet: %s", type(exc).__name__)
+    product = answer["product"] if hit else {}
     printed = ((hit or {}).get("nutrition") or stored or {}).get("servingSize") or ""
-    pack = (hit or {}).get("packSize") or ""
+    # Half of a text that is too long could say something else.
+    pack = str(product.get("quantity") or "")
     if hit and not out.name:
         out.name = plain(hit["name"], 120)
     if printed or hit:
         source = out.source(
             "packet", *(("Open Food Facts", f"https://world.openfoodfacts.org/product/{code}")
                         if hit else ("Saved label text", None)))
-        out.printed(printed, pack, source)
-        if hit:
-            out.also_called(hit["genericName"], source)
-            if hit["description"]:
-                out.description = {"text": hit["description"], "sources": [source]}
+        out.printed(printed, pack if len(pack) <= 60 else "", source)
+        tags = product.get("categories_tags")
+        # The most exact category comes last.
+        for tag in reversed(tags if isinstance(tags, list) else []):
+            if str(tag).startswith("en:") and str(tag)[3:] in KINDS:
+                out.description = {"text": tag[3:].replace("-", " ").capitalize(),
+                                   "sources": [source]}
+                break
         if out.measures or out.weights or out.description:
             return _state(), hit
     return _state("not_found" if code and current_app.config.get("BARCODE_LOOKUP")
@@ -303,30 +336,33 @@ def _photo(out, image, cfg, budget) -> dict:
         return _failed("photo", exc)
     text = {k: v[:120] for k, v in said.items() if isinstance(v, str)}
     before = len(out.measures) + len(out.weights)
-    # verified=False: nothing but the model has read the photo.
     source = out.source("photo", "Label photo")
-    out.printed(text.get("servingSize"), text.get("netWeight"), source, verified=False)
-    out.printed("", text.get("drainedWeight"), source, verified=False, kind_="drained")
+    out.printed(text.get("servingSize"), text.get("netWeight"), source, PHOTO)
+    out.printed("", text.get("drainedWeight"), source, PHOTO, "drained")
     return _state(None if len(out.measures) + len(out.weights) > before else "no_results")
 
 
 # --- source 2: FoodCore ---------------------------------------------------------------
 
 
-def _reference(out, identity) -> dict:
+def _reference(out, identity) -> tuple[dict, list[float]]:
     """Household measures of the standard food this IS: chosen by a person, or a name
-    FoodCore is certain of. Never of a food that is only suggested."""
+    FoodCore is certain of. Never of a food that is only suggested. Also its grams per
+    ml, to compare other rows with."""
     if food_reference._dataset() is None:
-        return _state("reference_unavailable")
+        return _state("reference_unavailable"), []
     if identity is None:
-        return _state("no_standard_food")
-    out.also_called(identity["name"], out.source("foodcore", identity["name"]))
+        return _state("no_standard_food"), []
+    source, usual = out.source("foodcore", identity["name"]), []
+    if (name := label(identity["name"], 120)) and name.lower() != out.name.lower():
+        out.other_names.append({"name": name, "sources": [source]})
     for unit in ("tsp", "tbsp", "cup"):
         grams = food_reference.convert_amount_for_key(1, unit, "g", identity["foodKey"])
         if grams:
-            out.measure({"amount": 1.0, "unit": unit, "grams": round(grams, 2)},
-                        out.source("foodcore", identity["name"]))
-    return _state()
+            usual.append(grams / millilitres(1, unit))
+            out.add({"per": "measure", "amount": 1.0, "unit": unit, "grams": round(grams, 2)},
+                    source)
+    return _state(), usual
 
 
 def _foods(name, identity, chosen, suggested) -> list[dict]:
@@ -408,8 +444,8 @@ def _web(out, food, cfg, budget) -> tuple[dict, list[str]]:
             continue
         p = pages[i - 1]
         if found := supported(c, p.text, about[i - 1]):
-            out.add(found, p.text, out.source("web", p.title, p.url),
-                    p.checkable and found["sure"])
+            out.add(found, out.source("web", p.title, p.url), quoted(p.text, found),
+                    VARIETY if found["variety"] else None)
     names = [n for n in _list(said, "standardFoods", 3) if isinstance(n, str)]
     anything = names or any(s["kind"] == "web" for s in out.sources)
     return _state("search_incomplete" if budget.partial else None if anything
@@ -419,7 +455,7 @@ def _web(out, food, cfg, budget) -> tuple[dict, list[str]]:
 # --- the lookup ----------------------------------------------------------------------------
 
 
-def lookup(gid, fields, *, product=None, image=None, web=True) -> dict:
+def lookup(gid, fields, *, product=None, image=None, web=False) -> dict:
     """A proposal for ``fields`` (name, brand, barcode, category). Saves nothing.
 
     ``product`` is a product of THIS household (the caller checks), used only for the
@@ -452,7 +488,7 @@ def lookup(gid, fields, *, product=None, image=None, web=True) -> dict:
                 else None)
     status["photo"] = (_state("not_asked") if image is None else _state(code)
                        if (code := blocked()) else _photo(out, image, cfg, budget))
-    status["foodcore"] = _reference(out, identity)
+    status["foodcore"], usual = _reference(out, identity)
     suggested = []
     skip = ("not_asked" if not web else "no_name" if not out.name else blocked()
             or (None if kind(cfg) else "search_unsupported"))
@@ -460,7 +496,7 @@ def lookup(gid, fields, *, product=None, image=None, web=True) -> dict:
         status["web"] = _state(skip)
     else:
         status["web"], suggested = _web(out, food, cfg, budget)
-    out.flag_conflicts()
+    out.warn(usual)
     used = {i for r in [*out.measures, *out.weights, *out.other_names,
                         *filter(None, [out.description])] for i in r["sources"]}
     return {

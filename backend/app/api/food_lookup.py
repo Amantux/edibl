@@ -47,8 +47,8 @@ def lookup():
     """Body: {productId?, name?, brand?, barcode?, category?, image?, web?}.
 
     With a ``productId`` its saved fields are the starting point and any field sent
-    replaces them. ``image`` is a base64 JPEG or PNG of the label. ``web: false``
-    leaves the web search out. Nothing is saved; docs/food-lookup.md has the
+    replaces them. ``image`` is a base64 JPEG or PNG of the label. The web is
+    searched only with ``web: true``: that costs money. Nothing is saved; docs/food-lookup.md has the
     response shape."""
     from ..services import food_lookup
 
@@ -80,4 +80,4 @@ def lookup():
         except food_lookup.BadImage as exc:
             return jsonify({"error": str(exc)}), 422
         return jsonify(food_lookup.lookup(current_group().id, fields, product=product,
-                                          image=image, web=data.get("web") is not False))
+                                          image=image, web=data.get("web") is True))

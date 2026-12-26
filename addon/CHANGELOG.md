@@ -3,6 +3,30 @@
 All notable changes to the Edibl add-on. The patch version is **auto-bumped by
 CI** on every release push, so Home Assistant always sees an update.
 
+## Unreleased
+
+**Check your AI and myMeal settings after this update.** API keys now go only to
+the server they were set up for. Most installs need no change. If chat, background
+tasks or myMeal stop working, one of these is the likely reason:
+
+- **You typed a base URL or picked a provider in Edibl, but the key is in the
+  add-on options (`llm_api_key`).** That key is now sent only to the add-on's own
+  `llm_provider` and `llm_base_url`. Enter the key in **Settings → Chat assistant →
+  API key**, or set the provider and base URL in the add-on options too. A server
+  that needs no key keeps working.
+- **You typed the myMeal URL in Edibl, but its token comes from
+  `EDIBL_MYMEAL_TOKEN`.** Enter the token next to the URL in **Settings → myMeal**.
+- **You picked a different provider in Edibl than the add-on's `llm_provider`, and
+  relied on `llm_base_url`.** That address is now used only for `llm_provider`.
+  Enter it in **Settings → Chat assistant → Base URL**.
+- **You switched providers in the past.** A saved key or base URL now stays with the
+  provider it was saved for. If Settings shows no saved key for your provider, or
+  says an older key is not used, enter the key again. For background tasks, check
+  the server and key under **Settings → AI for background tasks**.
+
+These changes stop a URL typed in Edibl, or a switch of provider, from sending your
+key to the wrong server.
+
 ## 1.6.0 — Stable release
 
 A stability milestone bringing this cycle's work together.

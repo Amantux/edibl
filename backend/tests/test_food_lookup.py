@@ -520,7 +520,8 @@ def test_a_description_is_only_a_plain_kind_of_food(app, auth_client, wire, use,
 
 
 def test_no_kind_of_food_is_about_diet_health_or_age():
-    for word in ("free", "baby", "infant", "diet", "substitute", "plant", "organic", "natural",
+    for word in ("allerg", "gluten", "lactose", "dairy", "contain", "trace", "health", "safe", "fat",
+                 "halal", "kosher", "protein", "fibre", "sugar-", "free", "baby", "infant", "diet", "substitute", "plant", "organic", "natural",
                  "supplement", "light", "low", "vegan", "raw", "energy", "sweetener", "herbal"):
         assert not [k for k in food_lookup.KINDS if word in k]
 

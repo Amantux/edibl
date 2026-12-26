@@ -85,6 +85,7 @@ function pickSimilar(s) {
 
 // One looked-up number, taken into the form. It is still an estimate.
 function take(row) {
+  if (row.kind === 'description') { description.value = row.says; return }
   if (row.kind === 'item') { items.value = withItem(items.value, row, choices.value.items); return }
   amount.value = row.amount
   unit.value = row.unit
@@ -94,14 +95,19 @@ function take(row) {
   estimate.value = true
   found.value = row.found
 }
+const describe = ref(null)
 const cupPart = ref(null)
 const itemPart = ref(null)
 function goTo(row) {
-  const el = row.kind === 'item' ? itemPart.value : cupPart.value?.$el || cupPart.value
+  const el = row.kind === 'description' ? describe.value : row.kind === 'item' ? itemPart.value : cupPart.value?.$el || cupPart.value
   el?.scrollIntoView({ block: 'center' })
   el?.focus({ preventScroll: true })
 }
 function has(row) {
+  if (row.kind === 'description') {
+    const now = description.value.trim()
+    return { used: now === row.says, says: now ? 'what you wrote' : '' }
+  }
   if (row.kind === 'item') return itemNow(items.value, row, choices.value.items)
   const n = asWeight(weight.value)
   return { used: amount.value === row.amount && unit.value === row.unit && n === row.grams && sameFound(found.value, row.found),
@@ -188,10 +194,10 @@ const some = (names) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and
     <label class="field"><span>Name</span>
       <input ref="nameBox" v-model="name" type="text" maxlength="120" autocomplete="off" required /></label>
     <label class="field"><span>Description (optional)</span>
-      <textarea v-model="description" rows="3" maxlength="500" :aria-describedby="`${id}-help`"></textarea></label>
+      <textarea ref="describe" v-model="description" rows="3" maxlength="500" :aria-describedby="`${id}-help`"></textarea></label>
     <p :id="`${id}-help`" class="own-help">What is it, and what is it used for? For example: Korean fermented chilli paste, spicy and a little sweet.</p>
 
-    <FoodLookup v-if="choices && subject" :subject="subject" :choices="choices" :takes="['measure', 'item']" :adding="!food"
+    <FoodLookup v-if="choices && subject" :subject="subject" :choices="choices" :takes="['description', 'measure', 'item']" :adding="!food"
                 :elsewhere="{ pack: subject.productId ? 'a pack weight. To use it, open this item in Stock and choose “Pack weight”.' : '' }"
                 :now="has" @use="take" @go="goTo" />
     <div v-if="choices && !weighing" ref="cupPart" tabindex="-1" class="own-closed">

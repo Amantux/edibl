@@ -11,7 +11,7 @@ import FoundFrom from './FoundFrom.vue'
 const props = defineProps({
   subject: { type: Object, required: true },         // { productId?, foodKey?, name, brand, barcode }
   choices: { type: Object, required: true },         // GET /own-foods/measures
-  takes: { type: Array, required: true },            // 'measure' | 'item' | 'pack': what this form holds
+  takes: { type: Array, required: true },            // 'description' | 'measure' | 'item' | 'pack': what this form holds
   elsewhere: { type: Object, default: () => ({}) },  // kind -> where a weight of that kind goes
   now: { type: Function, required: true },           // (row) => { used, says }: what the form has
   adding: { type: Boolean, default: false },
@@ -55,10 +55,12 @@ const all = computed(() => (state.result ? groups(state.result, props.choices) :
 const here = computed(() => all.value.filter((g) => props.takes.includes(g.kind)))
 const others = computed(() => [...new Set(all.value.map((g) => g.kind))]
   .filter((k) => !props.takes.includes(k) && props.elsewhere[k]).map((k) => props.elsewhere[k]))
+const weights = computed(() => here.value.filter((g) => g.kind !== 'description').reduce((n, g) => n + g.rows.length, 0))
+const described = computed(() => here.value.some((g) => g.kind === 'description'))
 const why = computed(() => (state.result ? notes(state.result.status) : []))
 const listed = computed(() => (props.adding ? (state.result?.foods || []).map((f) => f.name) : []))
 const searched = computed(() => state.result && state.result.status.web.reason !== 'not_asked')
-const line = computed(() => doing.value || ending(state, here.value.reduce((n, g) => n + g.rows.length, 0), searched.value))
+const line = computed(() => doing.value || ending(state, weights.value, searched.value, described.value))
 // The server only looks up a real product code.
 const sendsBarcode = computed(() => props.choices.barcodeLookup && /^\d{6,14}$/.test((props.subject.barcode || '').trim()))
 function pickPhoto(e) {
@@ -87,9 +89,10 @@ function pickPhoto(e) {
       </div>
 
       <template v-if="state.result">
-        <p v-if="here.length" class="fl-help">Estimates, and some can be wrong. Compare each with its quote and your packet. “Use” only fills in the form.</p>
+        <p v-if="weights" class="fl-help">Estimates, and some can be wrong. Compare each with its source and your packet. “Use” only fills in the form.</p>
+        <p v-else-if="described" class="fl-help">It can be wrong, so compare it with your packet. “Use” only fills in the form.</p>
         <div v-for="g in here" :key="g.key" class="fl-group">
-          <h5 :id="`${id}-${g.key}`" :class="{ 'fl-hidden': g.rows.length === 1 }">{{ g.title }}</h5>
+          <h5 :id="`${id}-${g.key}`" :class="{ 'fl-hidden': g.rows.length === 1 && !described }">{{ g.title }}</h5>
           <p v-if="g.differ" class="fl-caution">These don’t agree. Your packet or your scales can settle it.</p>
           <ul class="fl-rows" :aria-labelledby="`${id}-${g.key}`">
             <li v-for="r in g.rows" :key="r.id" class="fl-row">
@@ -99,8 +102,8 @@ function pickPhoto(e) {
               <span v-if="r.sources.length > 1" class="fl-also">Also in {{ r.sources.slice(1).map((s) => s.title).join(', ') }}</span>
               <p v-if="now(r).used" class="fl-taken"><strong>In the form, not saved yet.</strong>
                 <button :id="`${id}-go-${r.id}`" type="button" class="linkbtn" :aria-label="`Go to it: ${r.says}`" @click="emit('go', r)">Go to it</button></p>
-              <button v-else type="button" class="secondary fl-use" :aria-label="`Use ${r.says}, from ${r.found.title}`"
-                      @click="take(r)">{{ now(r).says ? `Use instead of ${now(r).says}` : 'Use' }}</button>
+              <button v-else type="button" class="secondary fl-use" :aria-label="`${r.kind === 'description' ? 'Use as description:' : 'Use'} ${r.says}, from ${r.found.title}`"
+                      @click="take(r)">{{ now(r).says ? `Use instead of ${now(r).says}` : r.kind === 'description' ? 'Use as description' : 'Use' }}</button>
             </li>
           </ul>
         </div>

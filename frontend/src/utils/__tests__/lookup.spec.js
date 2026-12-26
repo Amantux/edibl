@@ -81,6 +81,14 @@ describe('a second lookup', () => {
     expect(photo.status.packet).toEqual(ok)
     expect(merge(packet, resolved(answer())).measures).toEqual([])      // asked again: replaced
   })
+  it('has the description as a row of its own, kept when the packet was not asked again', () => {
+    const packet = resolved({ ...answer(), description: { text: 'Honeys', sources: ['s1'] } })
+    const [g] = groups(merge(packet, resolved(answer({ status: { packet: not, web: ok } }))), options)
+    expect([g.kind, g.rows[0].says, g.rows[0].found.title]).toEqual(['description', 'Honeys', packet.description.sources[0].title])
+    expect(merge(packet, resolved(answer())).description).toBe(null)      // asked again: gone
+    expect(ending({ problem: '', result: {} }, 1, true, true)).toBe('1 weight and a description found.')
+    expect(ending({ problem: '', result: {} }, 0, true, true)).toBe('A description found. No weight found for this form.')
+  })
   it('says how it ended', () => {
     const state = { problem: '', result: {} }
     expect(ending({ problem: '', result: null }, 0, false)).toBe('')

@@ -232,3 +232,33 @@ def test_a_label_photo_is_turned_upright_and_loses_its_metadata(app_url, phone, 
         i.onload = () => done([i.width, i.height]); i.src = 'data:image/jpeg;base64,' + b })""", image)
     assert size == [20, 60]
     assert b"Exif" not in base64.b64decode(image)
+
+
+def test_a_description_is_offered_with_its_source_and_never_filled_in(app_url, phone, only):  # noqa: F811
+    pid = _api(app_url, "POST", "/stock", {"name": "Zz lookup jar", "quantity": 1,
+                                           "unit": "jar"})["product"]["id"]
+    packet = {"id": "s1", "kind": "packet", "title": "Open Food Facts",
+              "url": "https://world.openfoodfacts.org/product/5000000000001"}
+    told = {**_answer(), "sources": [packet], "description": {"text": "Peanut butters", "sources": ["s1"]}}
+    phone.route("**/api/v1/products/lookup", lambda r: r.fulfill(json=told))
+    phone.goto(f"{app_url}/#/match-foods")
+    phone.get_by_role("heading", name="Zz lookup jar").wait_for()
+    phone.wait_for_timeout(500)
+    phone.get_by_role("button", name="Add a food").click()
+    phone.get_by_label("Name").fill("Zz toast topping")
+    box = phone.get_by_role("textbox", name="Description")
+    phone.get_by_role("button", name="Look it up").click()
+    use = phone.get_by_role("button", name="Use as description: Peanut butters, from Open Food Facts")
+    use.wait_for()
+    phone.get_by_text("A description found. No weight found for this form yet.").wait_for()
+    assert phone.get_by_role("link", name="Open Food Facts").get_attribute("href") == packet["url"]
+    assert box.input_value() == ""                              # only when it is asked for
+    use.click()
+    assert box.input_value() == "Peanut butters"
+    phone.get_by_role("button", name="Go to it: Peanut butters").click()
+    assert box.evaluate("(e) => e === document.activeElement")
+    box.fill("Smooth, for toast")                               # and it can be changed
+    assert use.inner_text() == "Use instead of what you wrote"
+    phone.get_by_role("button", name="Add and match").click()
+    phone.get_by_role("heading", name="Zz lookup jar").wait_for(state="detached")
+    assert _identity(app_url, pid)["food"]["description"] == "Smooth, for toast"

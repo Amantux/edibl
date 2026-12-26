@@ -5,6 +5,9 @@ CI** on every release push, so Home Assistant always sees an update.
 
 ## Unreleased
 
+**"Look it up" also offers a description** for a food you add yourself. It is a few plain words
+from the packet's category on Open Food Facts, and it goes into the form only when you choose it.
+
 **Give the weight of one item or one pack.** Tell Edibl what one clove or one tin weighs,
 and it can use that when a recipe asks for grams and you count pieces, or the other way round.
 

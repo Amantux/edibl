@@ -382,6 +382,17 @@ describe('adding a food of your own', () => {
     expect(q.last.value.kind).toBe('taken')
   })
 
+  it('does not take a food that was only chosen for the one being added', async () => {
+    const q = await open()
+    api.put.mockRejectedValueOnce(new Error('network'))
+    await act(q, 'choose', { foodKey: 'own:9', name: 'Miso' })
+    api.post.mockRejectedValueOnce(refuse(409, 'x', { current: holds('own:9'), yours: null }))
+    api.post.mockResolvedValueOnce({ undo: { replacing: holds('own:1'), restore: holds('own:9'), added: true } })
+    await act(q, 'add', body)
+    expect(api.post.mock.calls[1][1].expected).toEqual(holds('own:9'))
+    expect(q.last.value.undo.replacing).toEqual(holds('own:1'))
+  })
+
   it('does not claim a different answer as its own', async () => {
     const q = await open()
     api.post.mockRejectedValueOnce(new Error('network'))

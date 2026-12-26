@@ -18,23 +18,24 @@ def answers(product_id):
 @bp.put("/products/<product_id>/counts-as")
 @login_required
 def answer(product_id):
-    """Body: {need, counts, state, accepted?}. `counts` has to be true or false: nothing
-    left out or misspelt is a yes. 409 `differs` carries the sentence to put to the person;
+    """Body: {need, counts, state, shown?, accepted?}. `counts` has to be true or false:
+    nothing left out or misspelt is a yes. `shown` is the answer that was on the page, if
+    any: 409 `answered` if somebody has given another one since. 409 `differs` carries the sentence to put to the person;
     their second yes sends it back as `accepted`. That one is only taken from Edibl's own
     screens: not from MCP (`via`: "mcp"), nor with an API key."""
     p = _get(product_id)
     data = _body()
     need, counts = data.get("need"), data.get("counts")
     if not isinstance(need, str) or not isinstance(counts, bool) \
-            or not isinstance(data.get("state"), str):
+            or not isinstance(data.get("state"), str) \
+            or data.get("shown") not in (None, True, False):
         abort(400)
-    via = food_answers.how(data.get("via"))
-    if "token_access" in g:                     # an API key: some app, and not a screen of ours
-        via = via or "key"
+    if "token_access" in g:
         data["accepted"] = ""
     try:
-        return jsonify(food_answers.save(p, need, counts, seen=data["state"],
-                                         accepted=data.get("accepted") or "", via=via))
+        return jsonify(food_answers.save(p, need, counts, seen=data["state"], shown=data.get("shown"),
+                                         accepted=data.get("accepted") or "",
+                                         via=food_answers.came_by(data.get("via"))))
     except food_answers.Refused as e:
         return jsonify({"error": e.message, "code": e.code}), 400 if e.code == "invalid" else 409
 
@@ -42,6 +43,11 @@ def answer(product_id):
 @bp.delete("/products/<product_id>/counts-as")
 @login_required
 def forget(product_id):
-    """?need=: ask again."""
-    food_answers.forget(_get(product_id), request.args.get("need", ""))
+    """?need=: ask again. With ?counts=true or false only if that is still the answer."""
+    p, need = _get(product_id), request.args.get("need", "")
+    if "counts" in request.args and not food_answers.is_now(
+            p, need, request.args["counts"] == "true"):
+        return jsonify({"error": "This was answered again in the meantime.",
+                        "code": "answered"}), 409
+    food_answers.forget(p, need)
     return "", 204

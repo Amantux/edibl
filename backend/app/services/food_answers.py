@@ -7,7 +7,9 @@ over the word rule (services/same_food.py), with these limits:
   and it is asked again;
 * a yes to something that differs in a claim (vegan, gluten-free), an allergen its name
   shows, or that comes from a maker of special versions needs a second one, to a sentence that says what differs. Only the app asks for
-  that one: an assistant cannot give it.
+  that one: an assistant cannot give it;
+* it says what the household has, and never what new shopping is: that is filed as what it
+  is (matching.resolve_for_mutation).
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import hashlib
 import json
 import re
 
+from flask import g
 from sqlalchemy.exc import IntegrityError
 
 from ..extensions import db
@@ -92,6 +95,8 @@ def differences(need: str, p) -> dict[str, str]:
                     if key not in named})
     if maker := same_food.maker(p.name, p.brand or ""):       # "Milk" by Oatly
         out[f"maker:{maker}"] = maker
+    for word in same_food.glued(need, p.name):                # "Erdnussbutter" for "butter"
+        out[f"word:{word}"] = word
     # Asked for without it, and the packet says it is in there.
     for found in _on_the_label(p, "contains", "may_contain"):
         key, how = found.rsplit(":", 1)
@@ -119,6 +124,8 @@ def warning(need: str, p, differs: dict[str, str]) -> str:
         said.append(f"{name} contains {_list(of('allergen:'))}.")
     if of("traces:"):
         said.append(f"{name} may contain {_list(of('traces:'))}.")
+    if words := of("word:"):
+        said.append(f"Edibl doesn’t know the word “{_list(words)}”. Check what is in it.")
     # The name once is enough.
     said[1:] = [s.replace(name, "It", 1) for s in said[1:]]
     if not said and (differs or same_food.compare(need, *_names(p)) == same_food.DIFFERENT):
@@ -126,11 +133,30 @@ def warning(need: str, p, differs: dict[str, str]) -> str:
     return f"{' '.join(said)} Count it as {need} anyway?" if said else ""
 
 
-def was_asked(text: str, p, need: str) -> bool:
-    """Whether a text says or asks that this product counts as this food: "You have Moo
-    Whole Milk. Does it count as milk?" Only naming both is not enough."""
-    return bool(re.search(rf"(?<!\S){re.escape(need_key(p.name))} (?:\S+ ){{0,4}}"
-                          rf"count as {re.escape(need_key(need))}(?!\S)", need_key(text)))
+_YES = re.compile(r"(?:yes|yeah|yep|yup|sure|correct|of course|it does|that is right|thats right)(?:,? it does)?\b")
+_NO = re.compile(r"(?:no|nope|nah|it does not|it doesnt)(?:,? it (?:does not|doesnt))?\b(?! (?:thank|idea|problem|worr|need|clue))")
+# "Yes, but only for baking" and "no, it does" are for the person to say on the page.
+_HEDGED = re.compile(r"\b(?:but|only|except|unless|if|when|maybe|not|dont|doesnt|isnt|no|yes|does)\b")
+
+
+def _bare(text: str) -> str:
+    """In lower case, and without the marks a model puts around a name."""
+    return " ".join(re.sub(r"[*_`\"'“”‘’]", "", text.lower()).split())
+
+
+def was_asked(said: tuple[str, str], p, need: str, counts: bool) -> bool:
+    """Whether the assistant's last message ended with the question about this product and
+    this food, asked nothing else, and the reply is a plain yes or no that agrees. In other
+    words, or in another language, it was not: then it is asked again."""
+    asked, reply = (_bare(text) for text in said)
+    about, food = {_bare(p.name), _bare(label(p, need))}, _bare(need)
+    if not any(re.search(rf"(?:^|\W){re.escape(question)}$", asked)
+               and question.count("?") == asked.count("?") for name in about for question in (
+                   f"does {name} count as {food}?", f"does your {name} count as {food}?",
+                   f"you have {name}. does it count as {food}?")):
+        return False
+    first = (_YES if counts else _NO).match(reply)
+    return bool(first) and not _HEDGED.search(reply[first.end():])
 
 
 def asked_before(gid, need: str) -> dict[str, SameFoodAnswer]:
@@ -173,9 +199,16 @@ def _find(p, need) -> SameFoodAnswer | None:
         group_id=p.group_id, product_id=p.id, need_key=need_key(need)).first()
 
 
-def save(p: Product, need: str, counts: bool, *, seen: str, accepted: str = "",
-         via: str = "") -> dict:
-    """Keep an answer. `seen` is the state the person was asked about, `accepted` the
+def is_now(p, need: str, counts) -> bool:
+    """Whether this is the answer that holds now, None being none."""
+    row = _find(p, need)
+    return (row.counts if row is not None and holds(row, need, p) is not None else None) is counts
+
+
+def save(p: Product, need: str, counts: bool, *, seen: str, shown: bool | None = None,
+         accepted: str = "", via: str = "") -> dict:
+    """Keep an answer. `seen` is the state the person was asked about, `shown` the answer
+    they saw there: somebody else's is never replaced unseen. `accepted` is the
     sentence they said yes to, if one was needed, `via` how it reached Edibl if not from
     its own screens. Returns {before} for an undo."""
     need = " ".join((need or "").split())
@@ -192,6 +225,12 @@ def save(p: Product, need: str, counts: bool, *, seen: str, accepted: str = "",
                 raise Refused("differs", sentence)
         row = _find(p, need)
         before = _before(p, row)
+        if before and before["counts"] is not shown:
+            if before["counts"] is counts:
+                return {"before": before}           # nothing to change
+            raise Refused("answered", f"Somebody answered this already: {p.name} "
+                          f"{'counts' if row.counts else 'doesn’t count'} as {need}. "
+                          "It can be changed on the product’s page.")
     except food_reference.ReferenceUnavailable:
         raise Refused("unavailable", "The list of foods isn’t loaded, so Edibl can’t check "
                                      "this. Nothing was saved.") from None
@@ -209,17 +248,23 @@ def save(p: Product, need: str, counts: bool, *, seen: str, accepted: str = "",
     return {"before": before}
 
 
+def came_by(via="") -> str:
+    """How this request's answer reaches Edibl. An API key is some app, not our own screens."""
+    return how(via) or ("key" if "token_access" in g else "")
+
+
 def how(via) -> str:
     """`via` as it is stored: only ever a remark that Edibl did not see the answer."""
     return via if via in ("mcp", "key") else ""
 
 
-def restore(p: Product, need: str, before) -> None:
-    """Undo an answer: put back what was there before it, or nothing."""
+def restore(p: Product, need: str, before, shown) -> None:
+    """Undo an answer in the chat: put back what was there before it, or nothing. Never the
+    second yes: `before` comes from whoever sends the undo."""
     if not before:
         return forget(p, need)
-    save(p, need, bool(before.get("counts")), seen=state(p),
-         accepted=str(before.get("accepted") or ""), via=how(before.get("via")))
+    save(p, need, before.get("counts") is True, seen=state(p), shown=shown,
+         via=came_by(before.get("via")))
 
 
 def forget(p: Product, need: str) -> None:

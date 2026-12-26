@@ -23,17 +23,18 @@ describe('answer', () => {
     api.put.mockResolvedValue({ before: null })
     expect(await answer(MOO, 'milk', true)).toBe('saved')
     expect(api.put).toHaveBeenCalledWith('/products/p1/counts-as',
-      { need: 'milk', counts: true, state: 's1', accepted: undefined })
+      { need: 'milk', counts: true, state: 's1', shown: null, accepted: undefined })
     await undo()
-    expect(api.del).toHaveBeenCalledWith('/products/p1/counts-as?need=milk')
+    expect(api.del).toHaveBeenCalledWith('/products/p1/counts-as?need=milk&counts=true')
   })
 
   it('puts back the answer that was there', async () => {
     api.put.mockResolvedValue({ before: { counts: true, accepted: 'It differs.' } })
-    await answer(MOO, 'milk', false)
+    await answer({ ...MOO, shown: true }, 'milk', false)
+    expect(api.put.mock.calls[0][1].shown).toBe(true)
     await undo()
     expect(api.put).toHaveBeenLastCalledWith('/products/p1/counts-as',
-      { need: 'milk', counts: true, state: 's1', accepted: 'It differs.' })
+      { need: 'milk', counts: true, state: 's1', shown: false, accepted: 'It differs.' })
     expect(api.del).not.toHaveBeenCalled()
   })
 

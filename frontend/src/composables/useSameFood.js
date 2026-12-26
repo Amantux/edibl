@@ -31,16 +31,16 @@ export function pressed(event) {
 
 const url = (id) => `/products/${id}/counts-as`
 
-/** Save an answer. Returns 'saved', the sentence a yes needs a second yes for
+/** Save an answer. `shown` is the answer that was on the page, if any. Returns 'saved', the sentence a yes needs a second yes for
  *  ({ warning }), or 'failed' (said in a toast). */
-export async function answer({ productId, name, state }, need, counts, accepted) {
+export async function answer({ productId, name, state, shown = null }, need, counts, accepted) {
   if (saving.value) return 'failed'
   saving.value = true
   try {
-    const { before } = await api.put(url(productId), { need, counts, state, accepted })
+    const { before } = await api.put(url(productId), { need, counts, state, shown, accepted })
     ui.success(`${name} ${counts ? 'counts' : 'doesn’t count'} as ${need} from now on.`, {
       timeout: 8000,
-      action: { label: 'Undo', run: () => undo(productId, need, state, before) } })
+      action: { label: 'Undo', run: () => undo(productId, need, counts, state, before) } })
     dataChanged()
     return 'saved'
   } catch (e) {
@@ -51,10 +51,10 @@ export async function answer({ productId, name, state }, need, counts, accepted)
   } finally { saving.value = false; settle() }
 }
 
-async function undo(productId, need, state, before) {
+async function undo(productId, need, counts, state, before) {
   try {
-    if (before) await api.put(url(productId), { need, state, ...before })
-    else await api.del(`${url(productId)}?need=${encodeURIComponent(need)}`)
+    if (before) await api.put(url(productId), { need, state, shown: counts, ...before })
+    else await api.del(`${url(productId)}?need=${encodeURIComponent(need)}&counts=${counts}`)
   } catch (e) { ui.error(e.message || 'That could not be undone.') }
   settle()
   dataChanged()

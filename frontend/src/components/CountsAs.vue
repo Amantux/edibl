@@ -30,8 +30,8 @@ function show(line, warning) {
 async function change(event, need, counts, accepted) {
   if (!pressed(event)) return
   const line = event.currentTarget.closest('.line')
-  const got = await answer({ productId: props.product.id, name: props.product.name, state: known.value.state },
-    need, counts, accepted)
+  const got = await answer({ productId: props.product.id, name: props.product.name,
+    state: known.value.state, shown: !counts }, need, counts, accepted)
   show(line, got.warning ? { need, warning: got.warning } : null)
 }
 function refuse(event) {

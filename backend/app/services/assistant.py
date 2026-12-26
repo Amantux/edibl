@@ -506,9 +506,11 @@ def h_group_products(gid, family, products=None):
 
 def _product_named(gid, name):
     """The product that is this food, in stock or not. None when only something like it is
-    there: "Almond Milk" is not the milk to keep in the house."""
+    there: "Almond Milk" is not the milk to keep in the house, also when it counts as milk
+    for this household."""
     from .matching import match_products
-    return next((c.product for c in match_products(gid, name) if c.same), None)
+    return next((c.product for c in match_products(gid, name)
+                 if c.same and not c.answered), None)
 
 
 def h_set_staple(gid, product, staple=True, threshold=None):
@@ -520,7 +522,8 @@ def h_set_staple(gid, product, staple=True, threshold=None):
     p = _product_named(gid, nm)
     if not p:
         from .matching import match_products, near_names
-        near = near_names(match_products(gid, nm))
+        cands = match_products(gid, nm)
+        near = " or ".join(c.product.name for c in cands if c.same) or near_names(cands)
         return (f"Couldn't find one product matching '{nm}'."
                 + (f" The closest: {near}. Ask which is meant and give its exact name."
                    if near else ""))
@@ -586,13 +589,14 @@ def h_remember_same_food(gid, product="", need="", counts=None):
     if len(found) > 1:
         return (f"Nothing was saved: there are {len(found)} products called '{product}'. "
                 "Ask the user to answer it in the meal plan, where each has its own question.")
-    # Not in the same breath as finding out: the user has to have read the question just now,
-    # or have said it themselves.
-    if not food_answers.was_asked(g.get("chat_said", ""), found[0], need):
-        return (f"Nothing was saved: the user has not been asked. Ask them: 'Does "
-                f"{food_answers.label(found[0], need)} count as {need}?' and end your reply there.")
+    # Not in the same breath as finding out: the user has to have read the question just now.
+    if not food_answers.was_asked(g.get("chat_said", ("", "")), found[0], need, counts):
+        return (f"Nothing was saved: the user has not been asked, or did not answer yes or no. "
+                f"Ask them: 'Does {food_answers.label(found[0], need)} count as {need}?' and end "
+                "your reply there. They can also answer it in the meal plan.")
     try:
-        done = food_answers.save(found[0], need, counts, seen=food_answers.state(found[0]))
+        done = food_answers.save(found[0], need, counts, seen=food_answers.state(found[0]),
+                                 via=food_answers.came_by())
     except food_answers.Refused as e:
         if e.code != "differs":
             return f"Nothing was saved: {e.message}"
@@ -600,13 +604,14 @@ def h_remember_same_food(gid, product="", need="", counts=None):
                 "them, and that they can say yes to it in the meal plan.")
     return (f"{found[0].name} {'counts' if counts else 'does not count'} as {need} from now on.",
             {"op": "restore_same_food", "productId": found[0].id, "need": need,
-             "before": done["before"]})
+             "counts": counts, "before": done["before"]})
 
 
-def _last_said(messages) -> str:
-    """What the user wrote last, and the reply they were answering."""
-    return "\n".join(str(m.get("content") or "") for m in messages[-2:]) \
-        if messages and messages[-1].get("role") == "user" else ""
+def _last_said(messages) -> tuple[str, str]:
+    """(the assistant's last message, the user's reply to it)."""
+    if [m.get("role") for m in messages[-2:]] != ["assistant", "user"]:
+        return "", ""
+    return tuple(str(m.get("content") or "") for m in messages[-2:])
 
 
 # name -> (handler, JSON-schema parameters, description)
@@ -752,7 +757,8 @@ TOOLS = {
             "counts": {"type": "boolean", "description": "the user's own answer"}},
          "required": ["product", "need", "counts"]},
         "Remember the user's answer to 'Does <product> count as <need>?'. Only after they "
-        "have answered: never decide it yourself, because of allergies. Reversible."),
+        "have answered yes or no to exactly that question: never decide it yourself, because "
+        "of allergies. Reversible."),
     "describe_area": (h_describe_area,
                       {"type": "object", "properties": {
                           "area": {"type": "string", "description": "storage area name, "
@@ -1132,11 +1138,14 @@ def apply_undo(gid, undo):
         before = undo.get("before")
         if p is None:
             return "Nothing to undo — that product no longer exists."
+        need = str(undo.get("need") or "")
+        if not food_answers.is_now(p, need, undo.get("counts")):
+            return "Nothing was undone — it was answered again since. Look at the product's page."
         try:
-            food_answers.restore(p, str(undo.get("need") or ""),
-                                 before if isinstance(before, dict) else None)
-        except food_answers.Refused:
-            food_answers.forget(p, str(undo.get("need") or ""))
+            food_answers.restore(p, need, before if isinstance(before, dict) else None,
+                                 undo.get("counts"))
+        except food_answers.Refused:          # a yes to something that differs: ask again
+            food_answers.forget(p, need)
         return "Undone — Edibl goes by what it knew before."
     if op == "restore_area_desc":  # undo describe_area
         from ..models import Location

@@ -23,12 +23,16 @@ Now there are three answers:
 recipe. Edibl remembers it for that product and that ingredient, for your whole household.
 
 - **It is only about that one product.** Another milk is asked about by itself.
+- **What you buy is still stored as what it is.** If gluten-free bread counts as white bread
+  for you, new white bread does not become gluten-free bread.
 - **You can change it.** Open the product in Stock: it says "Counts as milk" or "Not milk".
 - **If something important differs, Edibl says so and asks a second time**, for example
   "Butter doesn’t say it is vegan". That second yes can only be given on Edibl's own screens,
   not by the assistant or another app.
 - **An AI app that uses Edibl through MCP can save your answer too.** Edibl cannot check there
   that it asked you, so the product then says "answered through MCP".
+- **Nobody's answer is replaced unseen.** If somebody answered while your page was open, Edibl
+  tells you instead of saving yours.
 - **If you change the product's name, brand, group or food, or its label's allergens change,**
   Edibl asks again.
 

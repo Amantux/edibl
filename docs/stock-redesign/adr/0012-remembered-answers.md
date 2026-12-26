@@ -21,12 +21,18 @@ it count as milk?" Without a memory the same question comes back with every plan
   question carries the state too, so an answer to an old screen is refused. If a later version of
   Edibl sees a difference the person was not told of, it asks again.
 - **The assistant and MCP save an answer, and never the second one.** The assistant's tool only
-  works when the question, or the person's own statement, is in the last two messages. MCP has no
+  works when its last message ended with the question about that product and that need, asked
+  nothing else, and the reply is a plain yes or no. That is read in English; in other words
+  or another language nothing is saved, and it asks again. MCP has no
   view of the conversation, so there it takes two calls, like `delete_stock`, and takes nothing
   from the stock. An answer that came through MCP or an API key is marked (`via`), and the
   product says so. The server refuses the second yes from an API key.
-- **A yes is not an identity.** New stock from a receipt is not filed under a product that only
-  counts as it.
+- **A yes is not an identity.** It says what the household has, not what a new thing is. New
+  stock is never filed under a product that only counts as it, whatever the route: white bread
+  filed as the gluten-free bread that "counts as white bread" would tell a coeliac's plan that
+  there is gluten-free bread. The same goes for staples and groups.
+- **Nobody's answer is replaced unseen.** The request says which answer the page showed. If
+  another one holds, it is refused (`answered`).
 
 ## Consequences
 - **+** Asked once, and changed on the product in one tap.

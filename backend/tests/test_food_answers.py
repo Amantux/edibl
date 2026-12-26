@@ -8,7 +8,7 @@ import pytest
 
 import edibl_mcp
 from app.extensions import db
-from app.models import FoodConcept, Product, SameFoodAnswer
+from app.models import FoodConcept, Product, SameFoodAnswer, StockLot
 from app.services import assistant, food_answers, food_reference, matching
 
 API = "/api/v1"
@@ -225,7 +225,7 @@ def test_what_differs_needs_a_second_yes_to_a_sentence_that_says_so(
     assert auth_client.put(url, json={**body, "accepted": warning}).status_code == 200
     assert _status(auth_client, need) == "have"
     # "No" needs no second sentence.
-    assert auth_client.put(url, json={**body, "counts": False}).status_code == 200
+    assert auth_client.put(url, json={**body, "counts": False, "shown": True}).status_code == 200
     assert _status(auth_client, need) == "missing"
 
 
@@ -328,12 +328,86 @@ def test_changing_an_answer_says_what_to_put_back(auth_client, stock, ask, answe
     url = f"{API}/products/{lot['product']['id']}/counts-as"
     warning = answer("vegan butter", True, near).get_json()["error"]
     answer("vegan butter", True, near, accepted=warning)
-    before = answer("vegan butter", False, near).get_json()["before"]
+    before = answer("vegan butter", False, near, shown=True).get_json()["before"]
     assert before == {"counts": True, "accepted": warning, "via": ""}
-    assert answer("vegan butter", near=near, **before).status_code == 200
+    assert answer("vegan butter", near=near, shown=False, **before).status_code == 200
     assert _status(auth_client, "vegan butter") == "have"
     assert auth_client.delete(f"{url}?need=vegan butter").status_code == 204
     assert ask("vegan butter")[0] == "missing" and ask("vegan butter")[1]
+
+
+def _file_shopping(c):
+    item = c.post(f"{API}/shopping", json={"name": "white bread", "quantity": 1, "unit": "count"})
+    return c.post(f"{API}/shopping/move-to-stock", json={"item_ids": [item.get_json()["id"]]})
+
+
+def _file_detected(c, how):
+    body = {"items": [{"name": "white bread", "quantity": 1, "unit": "count"}]}
+    [found] = c.post(f"{API}/stock/detect", json=body).get_json()["detections"]
+    return c.post(f"{API}/stock/detections/{found['id']}/confirm", json={}) if how == "one" else \
+        c.post(f"{API}/stock/detections/confirm", json={"ids": [found["id"]]})
+
+
+BREAD = {"name": "white bread", "quantity": 1, "unit": "count"}
+FILE = {
+    "shopping": _file_shopping,
+    "a receipt or photo": lambda c: _file_detected(c, "one"),
+    "a whole receipt": lambda c: _file_detected(c, "all"),
+    "the form": lambda c: c.post(f"{API}/stock", json={**BREAD, "productName": "white bread"}),
+    "many at once": lambda c: c.post(f"{API}/stock/bulk", json={"items": [BREAD]}),
+    "cooked": lambda c: c.post(f"{API}/stock/transform", json={"sources": [], "products": [BREAD]}),
+    "an import": lambda c: c.post(f"{API}/import", json={"stock": [
+        {"product": {"name": "white bread"}, "quantity": 1}]}),
+    "the chat": None,
+    "the undo of the chat": lambda c: c.post(f"{API}/assistant/undo", json={"undo": {
+        "op": "recreate_lot", "lot": {"name": "white bread", "quantity": 1}}}),
+}
+
+
+@pytest.mark.parametrize("way", FILE)
+@pytest.mark.parametrize("name,brand", [("Gluten Free Bread", ""), ("White Bread", "Schar")])
+def test_new_food_is_filed_as_what_it_is_and_not_as_what_counts_as_it(
+        auth_client, app, gid, stock, answer, way, name, brand):
+    """Or a coeliac's plan would say that there is gluten-free bread."""
+    lot = stock(name, brand=brand)
+    pid = lot["product"]["id"]
+    near = {"productId": pid, "state": _state(auth_client, pid)}
+    warning = answer("white bread", True, near).get_json()["error"]
+    assert answer("white bread", True, near, accepted=warning).status_code == 200
+    assert _status(auth_client, "white bread") == "have"
+    if way == "the chat":
+        with app.app_context():
+            assistant.h_add_stock(gid, "white bread")
+    else:
+        r = FILE[way](auth_client)
+        assert r.status_code in (200, 201), r.get_json()
+    with app.app_context():
+        lots = db.session.query(StockLot).filter_by(group_id=gid).all()
+        assert len(lots) == 2
+        [new] = [s for s in lots if s.id != lot["id"]]
+        assert new.product_id != pid and new.product.name == "white bread"
+        assert not new.product.brand
+
+
+def test_what_only_counts_as_it_is_no_staple_and_in_no_group(auth_client, app, gid, stock, answer):
+    pid = stock("Gluten Free Bread")["product"]["id"]
+    near = {"productId": pid, "state": _state(auth_client, pid)}
+    answer("white bread", True, near, accepted=answer("white bread", True, near).get_json()["error"])
+    with app.app_context():
+        said = assistant.h_set_staple(gid, "white bread")
+        assert "Couldn't find" in said and "Gluten Free Bread" in said
+        assert "Couldn't find" in assistant.h_group_products(gid, "Wheat", ["white bread"])
+        p = db.session.get(Product, pid)
+        assert not p.staple and p.family != "Wheat"
+
+
+def test_a_word_nobody_has_read_takes_a_second_yes(auth_client, stock, ask, answer):
+    """Peanut butter, in German."""
+    stock("Erdnussbutter")
+    status, near = ask("butter")
+    r = answer("butter", True, near)
+    assert status == "check" and r.status_code == 409 and "erdnussbutter" in r.get_json()["error"]
+    assert answer("butter", True, near, accepted=r.get_json()["error"]).status_code == 200
 
 
 def test_new_stock_is_not_filed_under_what_only_counts_as_it(auth_client, stock, ask, answer):
@@ -405,19 +479,35 @@ def _chat(app, gid, monkeypatch, messages, **args):
 
 
 YES = {"product": "Moo Whole Milk", "need": "milk", "counts": True}
-QUESTION = {"role": "assistant", "content": "You have Moo Whole Milk. Does it count as milk?"}
+ASKED = "You have Moo Whole Milk. Does it count as milk?"
+
+
+def _talk(asked, reply):
+    return [{"role": "assistant", "content": asked}, {"role": "user", "content": reply}]
 
 
 @pytest.mark.parametrize("messages", [
     [{"role": "user", "content": "Do I have milk?"}],
-    [{"role": "assistant", "content": "You have Moo Whole Milk, bread and milk chocolate."},
-     {"role": "user", "content": "Can I make pancakes with milk?"}],
-    [{"role": "assistant", "content": "I put Moo Whole Milk on your list. Now about the drink in "
-                                      "the door of the fridge: does it count as milk?"},
-     {"role": "user", "content": "yes"}],
-    [QUESTION],
-    [QUESTION, {"role": "user", "content": "Wait."}, {"role": "assistant", "content": "Sure."},
-     {"role": "user", "content": "What is expiring?"}]])
+    # What the person asks or says themselves is no answer to a question.
+    [{"role": "user", "content": ASKED}],
+    [{"role": "user", "content": "The moo whole milk counts as milk."}],
+    [{"role": "user", "content": ASKED}, {"role": "user", "content": "yes"}],
+    _talk("You have Moo Whole Milk, bread and milk chocolate.", "Can I make pancakes with milk?"),
+    # Another product, another food, or more than one question.
+    _talk("You have Oat Milk. Does it count as milk?", "yes"),
+    _talk("You have Zed Moo Whole Milk. Does it count as milk?", "yes"),
+    _talk("You have Moo Whole Milk and Oat Milk. Does Oat Milk count as milk?", "yes"),
+    _talk("Moo Whole Milk is on your list. The drink in the fridge: does it count as milk?", "yes"),
+    _talk("Does Moo Whole Milk count as milk chocolate?", "yes"),
+    _talk("Does Oat Milk count as milk? Does Moo Whole Milk count as milk?", "yes"),
+    _talk(ASKED + " Or shall I add milk to your list?", "yes"),
+    # Not a plain yes.
+    _talk(ASKED, "no thanks, add bread to my list"),
+    _talk(ASKED, "What is expiring?"),
+    _talk(ASKED, "yes, but only for baking"),
+    _talk(ASKED, "ja"),
+    [{"role": "assistant", "content": ASKED}],
+    [*_talk(ASKED, "Wait."), *_talk("Sure.", "yes")]])
 def test_the_assistant_cannot_answer_for_the_person(auth_client, app, gid, monkeypatch, stock, messages):
     stock("Moo Whole Milk")
     reply, _ = _chat(app, gid, monkeypatch, messages, **YES)
@@ -425,25 +515,93 @@ def test_the_assistant_cannot_answer_for_the_person(auth_client, app, gid, monke
     assert _status(auth_client, "milk") == "check"
 
 
-@pytest.mark.parametrize("messages", [
-    [QUESTION, {"role": "user", "content": "yes"}],
-    [{"role": "user", "content": "The moo whole milk counts as milk."}]])
-def test_the_assistant_saves_what_the_person_said(auth_client, app, gid, monkeypatch, stock, messages):
+@pytest.mark.parametrize("asked,reply,counts", [
+    (ASKED, "yes", True), (ASKED, "Yes, it does. Add bread to my list.", True),
+    ("Sure!\n\nDoes **Moo Whole Milk** count as “milk”?", "Yep", True),
+    (ASKED, "No.", False), (ASKED, "no, it doesn’t", False)])
+def test_the_assistant_saves_what_the_person_said(
+        auth_client, app, gid, monkeypatch, stock, asked, reply, counts):
     stock("Moo Whole Milk")
-    reply, actions = _chat(app, gid, monkeypatch, messages, **YES)
-    assert reply == "Moo Whole Milk counts as milk from now on."
-    assert _status(auth_client, "milk") == "have"
+    said, actions = _chat(app, gid, monkeypatch, _talk(asked, reply), **{**YES, "counts": counts})
+    assert said == f"Moo Whole Milk {'counts' if counts else 'does not count'} as milk from now on."
+    assert _status(auth_client, "milk") == ("have" if counts else "missing")
     r = auth_client.post(f"{API}/assistant/undo", json={"undo": actions[0]["undo"]})
     assert r.status_code == 200 and _status(auth_client, "milk") == "check"
 
 
+@pytest.mark.parametrize("reply", ["no thanks, add bread to my list", "no idea", "yes", "no, it does"])
+def test_the_assistant_takes_no_other_reply_for_a_no(auth_client, app, gid, monkeypatch, stock, reply):
+    stock("Moo Whole Milk")
+    said, _ = _chat(app, gid, monkeypatch, _talk(ASKED, reply), **{**YES, "counts": False})
+    assert "Nothing was saved" in said and _status(auth_client, "milk") == "check"
+
+
 def test_the_assistant_cannot_give_the_second_yes(auth_client, app, gid, monkeypatch, stock):
     stock("Butter")
-    said = [{"role": "user", "content": "Butter counts as vegan butter, I know it is not vegan."}]
-    reply, actions = _chat(app, gid, monkeypatch, said,
+    reply, actions = _chat(app, gid, monkeypatch, _talk("Does Butter count as vegan butter?", "yes"),
                            product="Butter", need="vegan butter", counts=True)
     assert "doesn’t say it is" in reply and "You cannot answer this for the user" in reply
     assert not actions[0]["undoable"] and _status(auth_client, "vegan butter") == "missing"
+
+
+# --- somebody else's answer is not replaced unseen ---
+
+def test_an_old_page_does_not_replace_an_answer_it_does_not_show(auth_client, stock, ask, answer):
+    stock("Moo Whole Milk")
+    near = ask("milk")[1]                       # open on two phones
+    url = f"{API}/products/{near['productId']}/counts-as"
+    assert answer("milk", False, near).status_code == 200
+    for shown in ({}, {"shown": None}, {"shown": True}):
+        r = answer("milk", True, near, **shown)
+        assert r.status_code == 409 and r.get_json()["code"] == "answered"
+        assert "doesn’t count as milk" in r.get_json()["error"]
+    assert _status(auth_client, "milk") == "missing"
+    assert answer("milk", False, near).get_json()["before"]["counts"] is False      # agrees
+    # Taking back an answer that is no longer there does not take back the other one.
+    assert auth_client.delete(f"{url}?need=milk&counts=true").status_code == 409
+    assert auth_client.get(url).get_json()["answers"][0]["counts"] is False
+    assert answer("milk", True, near, shown=False).status_code == 200
+    assert auth_client.delete(f"{url}?need=milk&counts=true").status_code == 204
+    assert _status(auth_client, "milk") == "check"
+
+
+def test_neither_the_assistant_nor_its_undo_replaces_an_answer(
+        auth_client, app, gid, monkeypatch, stock, ask, answer):
+    stock("Moo Whole Milk")
+    near = ask("milk")[1]
+    _, actions = _chat(app, gid, monkeypatch, _talk(ASKED, "yes"), **YES)
+    assert answer("milk", False, near, shown=True).status_code == 200
+    r = auth_client.post(f"{API}/assistant/undo", json={"undo": actions[0]["undo"]})
+    assert "Nothing was undone" in r.get_json()["message"]
+    said, _ = _chat(app, gid, monkeypatch, _talk(ASKED, "yes"), **YES)
+    assert "Nothing was saved: Somebody answered this already" in said
+    assert _status(auth_client, "milk") == "missing"
+
+
+@pytest.fixture
+def key(auth_client, client):
+    """Another app, with a key that writes."""
+    made = auth_client.post(f"{API}/tokens", json={"name": "w", "scope": "full", "access": "write"})
+    head = {"Authorization": f"Bearer {made.get_json()['token']}"}
+    other = client.application.test_client()
+    return lambda path, body: other.post(API + path, headers=head, json=body)
+
+
+def test_the_undo_of_the_chat_cannot_give_the_second_yes(auth_client, stock, answer, key):
+    lot, moo = stock("Butter"), stock("Moo Whole Milk")
+    url = f"{API}/products/{lot['product']['id']}/counts-as"
+    near = {"productId": lot["product"]["id"], "state": auth_client.get(url).get_json()["state"]}
+    warning = answer("vegan butter", True, near).get_json()["error"]
+    undo = {"op": "restore_same_food", "productId": near["productId"], "need": "vegan butter",
+            "counts": None, "before": {"counts": True, "accepted": warning, "via": ""}}
+    for post in (key, lambda path, body: auth_client.post(API + path, json=body)):
+        assert post("/assistant/undo", {"undo": undo}).status_code == 200
+        assert _status(auth_client, "vegan butter") == "missing"
+    # One that needs no second yes comes back, with the mark of the key.
+    undo = {**undo, "productId": moo["product"]["id"], "need": "milk"}
+    assert key("/assistant/undo", {"undo": undo}).status_code == 200
+    said = auth_client.get(f"{API}/products/{undo['productId']}/counts-as").get_json()["answers"]
+    assert said == [{"need": "milk", "counts": True, "via": "key"}]
 
 
 def test_mcp_asks_first_and_cannot_give_the_second_yes(auth_client, monkeypatch, stock, ask):
@@ -465,7 +623,7 @@ def test_mcp_asks_first_and_cannot_give_the_second_yes(auth_client, monkeypatch,
     assert _left(auth_client, lot) == 1000
     url = f"{API}/products/{near['productId']}/counts-as"
     assert auth_client.get(url).get_json()["answers"][0]["via"] == "mcp"
-    r = auth_client.put(url, json={"need": "milk", "counts": False, "state": near["state"]})
+    r = auth_client.put(url, json={"need": "milk", "counts": False, "shown": True, "state": near["state"]})
     assert r.get_json()["before"] == {"counts": True, "accepted": "", "via": "mcp"}
     assert auth_client.get(url).get_json()["answers"] == [{"need": "milk", "counts": False, "via": ""}]
     near = ask("vegan butter", "Butter")[1]

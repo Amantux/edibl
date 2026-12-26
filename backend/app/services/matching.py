@@ -244,13 +244,18 @@ class Resolution:
     candidates: list         # Candidate list (for the caller to disambiguate)
 
 
-def resolve_for_mutation(gid, query, *, item_types=None) -> Resolution:
+def resolve_for_mutation(gid, query, *, item_types=None, filing=False) -> Resolution:
     """Pick ONE product for a mutating action. Returns a resolved product only when
     unambiguous — an exact/alias top match clearly ahead of the rest. Otherwise
     ambiguous=True with candidates, so the caller asks instead of guessing across
     materially-different products (ADR-0003). A near match is always a question, also
-    when it is the only one."""
+    when it is the only one.
+
+    `filing`: to put something NEW away. What only counts as it, because a person said so,
+    is another product: new white bread is not gluten-free bread."""
     cands = match_products(gid, query, item_types=item_types)
+    if filing:
+        cands = [c for c in cands if not c.answered]
     if not cands:
         return Resolution(None, False, [])
     top = next((c for c in cands if c.same), None)

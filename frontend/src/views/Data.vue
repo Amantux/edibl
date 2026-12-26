@@ -7,7 +7,7 @@ import { ui } from '../ui'
 import { importBodies, keyNote, olderUrl, probeBody, saveBody, showConnection } from '../utils/aiConnection'
 import { verdictMessage } from '../utils/testVerdict'
 import AiKeyNote from '../components/AiKeyNote.vue'
-import ModelNotice from '../components/ModelNotice.vue'
+import ModelNotice, { sameServer } from '../components/ModelNotice.vue'
 import InsecureLanNotice from '../components/InsecureLanNotice.vue'
 
 const s = ref(null)                       // /assistant/settings view
@@ -711,7 +711,8 @@ async function eraseUsage() {
               :disabled="loadingModels" @click="loadModels">{{ loadingModels ? '…' : '↻ Load models' }}</button></span>
           <input v-model="form.model" list="assistant-models" :placeholder="def.model || 'model name'" />
           <datalist id="assistant-models"><option v-for="m in models" :key="m" :value="m" /></datalist></label>
-        <ModelNotice v-if="form.provider === s.provider" v-model="form.model" :notice="s.modelNotice" />
+        <ModelNotice v-if="sameServer(form, s)" v-model="form.model" :notice="s.modelNotice"
+          :saved="s.model" />
         <p v-if="modelsMsg" class="muted" style="font-size:.8rem;margin-top:-6px">{{ modelsMsg }}</p>
       </template>
 
@@ -839,8 +840,8 @@ async function eraseUsage() {
         <button type="button" class="secondary sm" :disabled="jobModelsLoading[area.k]"
                 @click="listJobModels(area.k)">{{ jobModelsLoading[area.k] ? '…' : 'List' }}</button>
       </div>
-      <ModelNotice v-if="jobAi[area.k].provider === jobSaved[area.k]?.provider"
-        v-model="jobAi[area.k].model" :notice="jobSaved[area.k].modelNotice" />
+      <ModelNotice v-if="sameServer(jobAi[area.k], jobSaved[area.k])" v-model="jobAi[area.k].model"
+        :notice="jobSaved[area.k].modelNotice" :saved="jobSaved[area.k].model" />
       <!-- Its own server + key. Blank = the same one chat uses. -->
       <div v-if="jobAi[area.k].provider" class="row job-row" style="gap:8px;margin-top:6px">
         <input v-model="jobAi[area.k].baseUrl" style="flex:2"

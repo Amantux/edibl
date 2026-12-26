@@ -17,8 +17,16 @@ def test_one_tap_fills_the_new_model_and_save_keeps_it(app_url, page):
         lines.nth(1).wait_for(timeout=5000)
         assert lines.count() == 2 and "14 January 2027" in lines.first.inner_text()
 
-        lines.first.get_by_role("button", name=f"Use {NEW}").click()
+        # About the saved settings only: gone while the box or the address differs.
         box = page.locator('input[list="assistant-models"]')
+        url = page.locator(".card", has=box).locator('input[placeholder^="https://api.openai.com"]')
+        for field, other, saved in ((box, "gpt-5.5", OLD), (url, "https://gw.example/v1", "")):
+            field.fill(other)
+            assert lines.count() == 1
+            field.fill(saved)
+            assert lines.count() == 2
+
+        lines.first.get_by_role("button", name=f"Use {NEW}").click()
         assert box.input_value() == NEW
         assert lines.first.inner_text() == f"Now select Save to use {NEW}."
         assert lines.first.evaluate("e => e === document.activeElement")

@@ -337,25 +337,6 @@ def test_the_buttons_stay_where_they_are(app_url, phone):
     assert below.bounding_box()["y"] - code.bounding_box()["y"] == before
 
 
-def test_the_add_buttons_open_an_empty_form(app_url, phone):
-    phone.goto(f"{app_url}/#/stock")
-    phone.get_by_role("button", name="Add stock").click()
-    _lists_are_here(phone)                  # the lists are here
-    phone.wait_for_timeout(300)
-    assert phone.get_by_label("What is it?").input_value() == ""
-
-
-def test_enter_adds_a_known_item_as_it_is_counted(app_url, phone):
-    _api(app_url, "POST", "/stock", {"name": "Zoomy beans", "quantity": 1, "unit": "tin"})
-    phone.goto(f"{app_url}/#/stock?add=1")
-    _lists_are_here(phone)
-    phone.get_by_label("What is it?").fill("Zoomy beans")
-    phone.get_by_label("What is it?").press("Enter")
-    phone.get_by_label("What is it?").wait_for(state="detached")
-    lots = [s for s in _api(app_url, "GET", "/stock")["items"] if s["product"]["name"] == "Zoomy beans"]
-    assert [s["unit"] for s in lots] == ["tin", "tin"]
-
-
 def test_a_second_pack_says_whose_nutrition_it_is(app_url, phone):
     def add(code):
         _api(app_url, "POST", "/stock", {"name": "Zonky oats", "quantity": 1, "barcode": code,

@@ -33,7 +33,8 @@ def test_first_account_asks_for_the_setup_code_and_later_ones_do_not(page, tmp_p
 
         code.fill((tmp_path / ".setup_code").read_text())
         page.get_by_role("button", name="Create account").click()
-        expect(page.get_by_role("heading", name="Dashboard")).to_be_visible()
+        expect(page.get_by_role("link", name="Stock", exact=False).first).to_be_visible()
+        expect(page).to_have_url(url + "/#/")
 
         page.evaluate("localStorage.clear()")
         page.goto(url + "/#/login")

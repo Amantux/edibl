@@ -31,9 +31,14 @@ size, another shop), which was never stored anywhere although the screen promise
   most serious of them for each allergen. A pack whose label nobody read is counted
   (`unreadPacks`) and said on the page. Labels go with the product when it is deleted. Nutrition is
   the own barcode's only: two packs cannot be added up or compared.
-- **Numbers a shop or a region gives out itself are not remembered** (GS1 General Specifications,
-  release 26, tables 1-4 to 1-6: EAN-13 with 02, 04, 20-29 or 0000000, UPC-A with 2 or 4, EAN-8 with
-  0 or 2). A UPC-E also has eight digits and starts with 0; the check digit tells them apart.
+- **Numbers a shop or a region gives out itself are neither looked up nor remembered** (GS1 General
+  Specifications, release 26, tables 1-4 to 1-6: EAN-13 with 02, 04, 20-29 or 0000000, UPC-A with 2 or
+  4, EAN-8 with 2). Open Food Facts would describe another shop's item. Such a pack leaves a mark
+  without its number, so its label counts as not read and its weight stays a question.
+- **Eight digits that start with 0 count as ordinary.** GS1 gives EAN-8 with 0 to shops too, but a
+  UPC-E looks the same, and for half of its forms both check digits always agree.
+- **A slow lookup never writes over what a person saved meanwhile:** the job reads the product again,
+  locked, and adds only the label of the barcode it asked about.
 - **Until a weight question is answered, the weight is an estimate** for cooking, the plan,
   `unitWeights` and MCP. If the label gives another size, the message says which.
 - **A product that is back takes its other barcodes over**, without their copy of its food, so a
@@ -54,6 +59,8 @@ size, another shop), which was never stored anywhere although the screen promise
 - For another barcode of a product here it answers with `otherBarcode: true`, that pack's own
   `allergens` and `nutrition` (null: not read) in `product`, and `label`, to be sent along with
   `POST /stock`.
+- `shopMade: true` for an unknown number that a shop gives out itself. `packCount` in a product.
+- `POST /stock` with `productId` and a barcode remembers it too, unless it is another product's own.
 - Product `allergens` gained `labelsRead` and `unreadPacks`; `packWeight` gained `unsure`.
 - A barcode that is no text, or too long, is a 400 everywhere. Spaces are dropped.
 - `POST /import` lists a product whose barcode is in use, and its stock, in `skipped`.

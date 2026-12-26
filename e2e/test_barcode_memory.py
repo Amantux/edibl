@@ -119,7 +119,6 @@ def test_a_second_barcode_is_asked_about_and_can_become_its_own_product(app_url,
     phone.get_by_text("Known: Zingy sauce").wait_for()
     phone.get_by_label("What is it?").fill("Zingy sauce 200 g")
     phone.get_by_label("What is it?").press("Tab")
-    phone.get_by_text("auto-filled").wait_for()               # it moves the buttons down
     phone.get_by_role("button", name="Add", exact=True).last.click()
     phone.get_by_label("What is it?").wait_for(state="detached")
     own = _api(app_url, "GET", "/products/barcode/4000000000059")["product"]
@@ -228,6 +227,69 @@ def test_slow_lists_do_not_replace_what_is_typed(app_url, phone):
     assert name.input_value() == "Oat drink"
     # And the Enter that opened the form did not add anything.
     assert not [p for p in _api(app_url, "GET", "/products") if p["name"] == "milk"]
+
+
+def _lots(url, name):
+    return [(s["quantity"], s["unit"]) for s in _api(url, "GET", "/stock")["items"]
+            if s["product"]["name"] == name]
+
+
+def test_adding_before_the_lists_are_here_waits_for_the_unit(app_url, phone):
+    for name in ("Tinny peas", "Tinny corn"):
+        _api(app_url, "POST", "/stock", {"name": name, "quantity": 1, "unit": "tin"})
+    phone.add_init_script(SLOW_LISTS)
+    phone.goto(f"{app_url}/#/stock?add=1")
+    name = phone.get_by_label("What is it?")
+    name.fill("Tinny peas")
+    name.press("Enter")
+    name.press("Enter")
+    phone.get_by_role("button", name="Adding…").wait_for()                 # it says so
+    assert len(_lots(app_url, "Tinny peas")) == 1
+    name.wait_for(state="detached")
+    assert _lots(app_url, "Tinny peas") == [(1, "tin")] * 2                 # one more, in tins
+    # Cancelled while it waits: nothing is added.
+    phone.goto(f"{app_url}/#/dashboard")
+    phone.goto(f"{app_url}/#/stock?add=1")
+    name.fill("Tinny corn")
+    name.press("Enter")
+    phone.get_by_role("button", name="Adding…").wait_for()
+    phone.get_by_role("button", name="Cancel", exact=True).click()
+    phone.wait_for_timeout(4500)
+    assert len(_lots(app_url, "Tinny corn")) == 1
+
+
+def test_a_unit_that_was_chosen_is_kept(app_url, phone):
+    _api(app_url, "POST", "/stock", {"name": "Tinny figs", "quantity": 1, "unit": "tin"})
+    phone.goto(f"{app_url}/#/stock?add=1")
+    phone.get_by_label("Condition").wait_for()
+    phone.get_by_label("What is it?").fill("Tinny figs")
+    phone.get_by_label("What is it?").press("Tab")
+    unit = phone.get_by_label("Unit", exact=True)
+    assert unit.input_value() == "tin"
+    unit.fill("count")
+    phone.get_by_role("button", name="Add", exact=True).last.click()
+    phone.get_by_label("What is it?").wait_for(state="detached")
+    assert sorted(_lots(app_url, "Tinny figs")) == [(1, "count"), (1, "tin")]
+
+
+def test_the_buttons_stay_where_they_are(app_url, phone):
+    phone.goto(f"{app_url}/#/stock?add=1")
+    phone.get_by_label("Condition").wait_for()
+    phone.wait_for_timeout(500)
+    add, name = phone.get_by_role("button", name="Add", exact=True).last, phone.get_by_label("What is it?")
+    before = add.bounding_box()
+    name.fill("Frozen vegetable lasagne with extra cheese")
+    name.press("Tab")
+    phone.get_by_text("Auto-filled: ").wait_for()
+    assert add.bounding_box() == before
+    # Nor when a barcode is answered.
+    phone.get_by_role("button", name="More options").click()
+    code, below = phone.get_by_label("Barcode"), phone.get_by_text("Leave expiry blank", exact=False)
+    before = below.bounding_box()["y"] - code.bounding_box()["y"]
+    code.fill("4000000000998")
+    code.press("Enter")
+    phone.get_by_text("Barcode not recognized").wait_for()
+    assert below.bounding_box()["y"] - code.bounding_box()["y"] == before
 
 
 def test_the_add_buttons_open_an_empty_form(app_url, phone):

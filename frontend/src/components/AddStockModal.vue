@@ -58,6 +58,7 @@ const conditionScale = computed(() => {
   return s[_SCALE_BY_CAT[cat] || 'default'] || s.default || []
 })
 
+let loading = null                      // the newest load, for whoever has to wait for it
 async function loadData() {
   const [locs, prods, meta, grp, sug] = await Promise.all([
     api.get('/locations').catch(() => []),
@@ -92,7 +93,7 @@ function onNameInput() {
 
 // A unit the app filled in may be replaced by a better guess; one a person chose may not.
 let guessedUnit = 'count'
-const unitIsGuess = () => !form.value.unit || form.value.unit === 'count' || form.value.unit === guessedUnit
+const unitIsGuess = () => !form.value.unit || form.value.unit === guessedUnit
 function guessUnit(u) { if (u && unitIsGuess()) form.value.unit = guessedUnit = u }
 function applyProductDefaults() {
   const key = (form.value.productName || '').trim().toLowerCase()
@@ -102,7 +103,7 @@ function applyProductDefaults() {
     if (!form.value.family) form.value.family = p.family || ''
     // Counted as its pack was weighed, or that weight could not be used.
     if (p.packUnit) guessUnit(p.packUnit)
-    else if ((!form.value.unit || form.value.unit === 'count') && p.defaultUnit) guessUnit(p.defaultUnit)
+    else guessUnit(p.defaultUnit)
   }
   if (!form.value.locationId && productLocationMode.value[key]) {
     form.value.locationId = productLocationMode.value[key]
@@ -113,6 +114,7 @@ const classifying = ref(false)
 const classifyHint = ref('')
 const locationHint = ref('')   // "Suggested: Freezer" — cleared when the user overrides
 const suggestedLocId = ref('')  // the area WE auto-filled, so a re-classify can replace it
+const autoFilled = computed(() => [classifyHint.value, locationHint.value].filter(Boolean).join(' · '))
 let classifyToken = 0
 async function classifyAndFill() {
   const name = (form.value.productName || '').trim()
@@ -122,10 +124,10 @@ async function classifyAndFill() {
   classifying.value = true
   try {
     const c = await api.post('/stock/classify', { name })
-    if (token !== classifyToken) return
+    if (token !== classifyToken || productMap.value[name.toLowerCase()]) return   // the lists know it by now
     if (!form.value.category && c.category) form.value.category = c.category
     if (!form.value.family && c.family) form.value.family = c.family
-    if ((!form.value.unit || form.value.unit === 'count') && c.unit) guessUnit(c.unit)
+    if (guessedUnit === 'count') guessUnit(c.unit)
     if (form.value.storageMethod === 'refrigerated' && c.storageMethod) form.value.storageMethod = c.storageMethod
     form.value.itemType = c.itemType || 'food'
     // Default placement: fill when the user hasn't picked an area and history
@@ -141,7 +143,7 @@ async function classifyAndFill() {
       form.value.locationId = ''; suggestedLocId.value = ''; locationHint.value = ''
     }
     classifyHint.value = c.category
-      ? `✨ ${c.category}${c.storageMethod ? ' · ' + c.storageMethod.replace('_', ' ') : ''}` : ''
+      ? `${c.category}${c.storageMethod ? ' · ' + c.storageMethod.replace('_', ' ') : ''}` : ''
   } catch (e) { /* silent */ } finally { if (token === classifyToken) classifying.value = false }
 }
 // On the way down, and not a held key: the Enter that opened this form ends up in here.
@@ -167,7 +169,7 @@ async function submitAdd(keepOpen) {
   try {
     said = await api.post('/stock', body)
   } catch (e) { ui.error(e.message || 'Could not add the item.'); return }
-  classifyHint.value = ''
+  classifyHint.value = locationHint.value = ''
   emit('added')
   const line = rememberedLine(said?.remembered, body.productName.trim(), props.canCheck && !keepOpen)
   if (line) ui.dismiss(notice)          // one at a time, the newest
@@ -175,6 +177,7 @@ async function submitAdd(keepOpen) {
     Object.assign(form.value, { productName: '', quantity: 1, barcode: '',
       bestBy: '', freshness: '', itemType: 'food' })
     scanned.value = { code: '', says: '' }
+    if (form.value.unit === 'count') guessedUnit = 'count'        // a choice for the item before
     if (line) notice = ui.info(line, { timeout: 12000 })
     else ui.success('Added — keep going.')
     api.get('/products').then((p) => { products.value = p.items || p })  // learn the new product
@@ -188,8 +191,20 @@ async function submitAdd(keepOpen) {
 }
 let notice                              // its button works on this page only
 onBeforeUnmount(() => ui.dismiss(notice))
-const add = () => submitAdd(false)
-const addAnother = () => submitAdd(true)
+const adding = ref('')                  // the button that is at work: two quick taps would add it twice
+async function once(keepOpen) {
+  if (adding.value || !form.value.productName.trim()) return
+  const asked = form.value
+  adding.value = keepOpen ? 'another' : 'add'
+  try {
+    await loading                       // they say what a known item is counted in
+    if (!props.modelValue || form.value !== asked) return       // cancelled meanwhile
+    applyProductDefaults()
+    await submitAdd(keepOpen)
+  } finally { adding.value = '' }
+}
+const add = () => once(false)
+const addAnother = () => once(true)
 
 // barcode
 const scanning = ref(false)
@@ -324,10 +339,11 @@ watch(() => props.modelValue, async (v) => {
   form.value = blankForm()
   guessedUnit = 'count'
   scanned.value = { code: '', says: '' }
-  classifyHint.value = ''
+  classifyHint.value = locationHint.value = suggestedLocId.value = ''
   await nextTick(); nameInput.value?.focus()     // before the lists: later it would take the cursor away
   form.value.productName = props.initialName || ''       // now, or it would replace what is typed meanwhile
-  if (!loaded.value) await loadData(); else loadData()  // first open awaits; later refresh in bg
+  loading = loadData()
+  if (!loaded.value) await loading       // first open awaits; later refresh in bg
   if (props.initialName && form.value.productName === props.initialName) onNameChange()
 }, { immediate: true })
 </script>
@@ -339,18 +355,18 @@ watch(() => props.modelValue, async (v) => {
       <label class="field" style="margin-bottom:6px"><span>What is it?</span>
         <input ref="nameInput" v-model="form.productName" list="dl-add-names" placeholder="e.g. Organic milk"
           @input="onNameInput" @change="onNameChange" @keydown.enter="onNameEnter" /></label>
-      <p class="muted" style="font-size:.75rem;margin:0 0 12px;min-height:1.1em">
+      <!-- One line, there from the start: a line that comes later moves the buttons. -->
+      <p class="muted hint">
         <span v-if="classifying">✨ classifying…</span>
-        <span v-else-if="classifyHint">{{ classifyHint }} — auto-filled, edit anything below.</span></p>
+        <span v-else-if="autoFilled">✨ Auto-filled: {{ autoFilled }}</span></p>
       <div class="row">
         <label class="field" style="width:110px"><span>Quantity</span>
           <input type="number" min="0" v-model.number="form.quantity" @keyup.enter="add" /></label>
         <label class="field" style="width:120px"><span>Unit</span>
-          <input v-model="form.unit" list="dl-add-units" /></label>
+          <input v-model="form.unit" list="dl-add-units" @input="guessedUnit = ''" /></label>
         <label class="field" style="flex:1"><span>Location</span>
           <select v-model="form.locationId" @change="locationHint = ''; suggestedLocId = ''"><option value="">Unassigned</option>
-            <option v-for="l in locations" :key="l.id" :value="l.id">{{ l.name }}</option></select>
-          <span v-if="locationHint" class="muted" style="font-size:.72rem;font-weight:400">✨ Suggested: {{ locationHint }} · change if wrong</span></label>
+            <option v-for="l in locations" :key="l.id" :value="l.id">{{ l.name }}</option></select></label>
       </div>
       <label class="field" v-if="conditionScale.length"><span>Condition (optional)</span>
         <select v-model="form.freshness">
@@ -385,7 +401,7 @@ watch(() => props.modelValue, async (v) => {
             <input v-model="form.barcode" placeholder="scan or type" @keyup.enter="lookupBarcode" @blur="lookupBarcode" /></label>
           <button type="button" class="secondary" style="align-self:flex-end;height:38px" @click="startScan">📷 Scan</button>
         </div>
-        <p ref="scanLine" class="muted" role="status" style="margin:4px 0 0">{{ scanned.code === form.barcode.trim() ? scanned.says : '' }}</p>
+        <p ref="scanLine" class="muted" role="status" style="margin:4px 0 0;min-height:3em">{{ scanned.code === form.barcode.trim() ? scanned.says : '' }}</p>
         <div v-if="scanning" class="scanbox"><video ref="scanVideo" muted playsinline></video>
           <button type="button" class="ghost sm" @click="stopScan">Stop</button></div>
       </template>
@@ -393,8 +409,8 @@ watch(() => props.modelValue, async (v) => {
       <p class="muted" style="font-size:.8rem;margin-top:4px">Leave expiry blank — Edibl estimates it and learns from your history.</p>
       <div class="row" style="justify-content:flex-end;margin-top:6px;gap:8px">
         <button class="secondary" @click="close">Cancel</button>
-        <button class="secondary" :disabled="!form.productName.trim()" @click="addAnother">Add &amp; another</button>
-        <button :disabled="!form.productName.trim()" @click="add">Add</button></div>
+        <button class="secondary" :disabled="!form.productName.trim()" :aria-busy="adding === 'another'" @click="addAnother">{{ adding === 'another' ? 'Adding…' : 'Add & another' }}</button>
+        <button :disabled="!form.productName.trim()" :aria-busy="adding === 'add'" @click="add">{{ adding === 'add' ? 'Adding…' : 'Add' }}</button></div>
 
       <datalist id="dl-add-names"><option v-for="n in nameOptions" :key="n" :value="n" /></datalist>
       <datalist id="dl-add-cats"><option v-for="c in suggest.categories" :key="c" :value="c" /></datalist>
@@ -407,6 +423,7 @@ watch(() => props.modelValue, async (v) => {
 
 <style scoped>
 .morebtn { padding-left: 0; }
+.hint { height: 1.5em; margin: 0 0 12px; font-size: .75rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scanbox { margin-top: 10px; }
 .scanbox video { width: 100%; border-radius: var(--radius-sm); background: #000; max-height: 240px; }
 </style>

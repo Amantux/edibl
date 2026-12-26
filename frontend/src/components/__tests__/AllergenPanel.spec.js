@@ -210,6 +210,13 @@ describe('AllergenPanel — reason display', () => {
     expect(html).toContain('en:lactose')
   })
 
+  it('says that a pack with a shop’s own barcode cannot be read, screened or not', async () => {
+    const says = 'One pack has a shop’s own barcode, which can’t be read.'
+    expect(await render({ block: null, shopPack: true })).toContain(says)
+    expect(await render({ block: block({}, { labelsRead: 1, unreadPacks: 1 }), shopPack: true })).toContain(says)
+    expect(await render({ block: block({}, { labelsRead: 1, unreadPacks: 1 }) })).not.toContain(says)
+  })
+
   it('says that another pack has a label nobody read, and only then', async () => {
     const one = await render({ block: block({ milk: { state: 'contains' } }, { labelsRead: 1, unreadPacks: 0 }) })
     expect(one).not.toContain('been read.')

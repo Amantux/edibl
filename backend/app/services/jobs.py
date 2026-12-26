@@ -14,7 +14,7 @@ import logging
 
 from sqlalchemy.exc import IntegrityError
 
-from ..extensions import begin_write, db
+from ..extensions import db, read_again
 from .metrics import Timer
 from .url_guard import GuardRejected
 from ..models import Job, utcnow
@@ -191,13 +191,6 @@ _ENRICH_MAX = 200
 _NUTRITION_MAX = 50
 
 
-def _read_again(model, key):
-    """The row as it is now, locked until the commit, or None. A lookup takes seconds, and
-    what a person saved meanwhile must not be written over with what was read before it."""
-    begin_write()                       # the lock on SQLite
-    return db.session.get(model, key, populate_existing=True, with_for_update=True)
-
-
 def _backfill_from_barcode(gid) -> tuple[int, int]:
     """Top up nutrition AND label allergens for barcode-bearing products that are
     missing either, via the same Open Food Facts lookup a scan uses. Returns
@@ -232,7 +225,8 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
             hit = lookup_barcode(code)
         except Exception:  # noqa: BLE001 — a transient lookup error: leave NULL, retry next run
             continue
-        p = _read_again(Product, pid)
+        # It took seconds, and somebody may have saved a label meanwhile.
+        p = read_again(Product, pid)
         if p is None or p.barcode != code:      # deleted, or another pack's by now
             db.session.commit()
             continue
@@ -269,7 +263,7 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
             hit = lookup_barcode(code)
         except Exception:  # noqa: BLE001 — as above
             continue
-        p, r = _read_again(Product, pid), _read_again(RememberedBarcode, (gid, code))
+        p, r = read_again(Product, pid), read_again(RememberedBarcode, (gid, code))
         if p is not None and r is not None and r.product_id == p.id:
             if apply_to_product(p, (hit or {}).get("allergens"), code):
                 screened += 1

@@ -394,15 +394,17 @@ const sheetLoc = ref('')                // location select for move
 // falsy check.
 const sheetAllergens = ref(undefined)
 const sheetPacks = ref(1)           // packs with a barcode of their own
+const sheetShopPack = ref(false)
 async function loadSheetAllergens(productId) {
   sheetAllergens.value = undefined
   sheetPacks.value = 1
+  sheetShopPack.value = false
   if (!productId) { sheetAllergens.value = null; return }
   try {
     const p = await api.get(`/products/${productId}`)
     // A sheet closed or re-opened on another item while this was in flight must
     // not have someone else's allergens written into it.
-    if (sheetFor.value?.product?.id === productId) { sheetAllergens.value = p?.allergens ?? null; sheetPacks.value = p?.packCount || 1 }
+    if (sheetFor.value?.product?.id === productId) { sheetAllergens.value = p?.allergens ?? null; sheetPacks.value = p?.packCount || 1; sheetShopPack.value = !!p?.shopPack }
   } catch (e) {
     // A failed fetch is NOT "nothing declared" — leave it unknown so the panel
     // renders its unscreened notice instead of an empty, reassuring one.
@@ -763,7 +765,7 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
            that carry their own provenance. Menu state only, so the correct /
            split / move forms stay single-purpose. -->
       <AllergenPanel v-if="!sheetMode && sheetAllergens !== undefined"
-                     :block="sheetAllergens" />
+                     :block="sheetAllergens" :shop-pack="sheetShopPack" />
       <ProductFood v-if="sheetFor.product && (!sheetMode || sheetMode==='food')"
                    :product="sheetFor.product" :unit="sheetFor.unit" :picking="sheetMode==='food'"
                    @update:picking="sheetMode = $event ? 'food' : ''" />

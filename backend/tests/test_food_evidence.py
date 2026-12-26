@@ -216,6 +216,7 @@ def _anything(text, name, title=""):
     ("Pesto", "Stir 60 g into the sauce. Net weight 280 g.", [("net", 280)]),
     ("Pesto", "Net weight 190 g. Net weight 500 g.", []),
     ("Sea Salt", "Salt 10 g", []),
+    ("Salt", "Salt 10 g", []),
     ("Oats", "Oats 1 cup 40 g 150 5 g protein", []),
     ("Oats", "1 tbsp (8 g ...", []),
     ("High protein yogurt", "1 cup: 20 g protein.", []),
@@ -294,3 +295,7 @@ def test_a_page_full_of_weights_is_read_quickly_and_once():
             ev.supported_measure({"amount": 1, "unit": "cup", "grams": 5, "quote": "5 g"},
                                  text, food)
     assert time.monotonic() - start < 20
+
+
+def test_a_nutrient_on_the_packets_own_label_is_not_the_food():
+    assert ev.measures_in("1 cup: 20 g protein", "High protein yogurt") == []

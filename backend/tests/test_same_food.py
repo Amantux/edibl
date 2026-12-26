@@ -565,3 +565,15 @@ def test_a_detected_food_is_not_filed_under_another(auth_client, stock):
     stock("Oat Milk", family="Milk")
     r = auth_client.post(f"{API}/stock/detect", json={"items": [{"name": "milk"}]}).get_json()
     assert r["detections"][0]["matchedProductId"] is None
+
+
+def test_a_very_long_text_does_not_keep_the_server_busy(auth_client, stock):
+    import time
+    from app.services import food_claims
+    stock("Beer")
+    start = time.monotonic()
+    food_claims._plain("beer 0." + "0" * 100_000 + "1")
+    for name in ("beer 0." + "0" * 100_000 + "1", "x" * 100_000 + " beer"):
+        r = auth_client.post(f"{API}/plan/check", json=_need(name))
+        assert r.get_json()["items"][0]["status"] == "missing"
+    assert time.monotonic() - start < 10

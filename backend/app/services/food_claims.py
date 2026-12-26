@@ -125,7 +125,7 @@ _DRINK = re.compile(r"\b(?:beer|lager|ale|stout|ipa|pils\w*|cider|perry|wine|ros
                     r"liqueur|aperitif|cocktail|mojito|vermouth|bier|cerveza|birra|vino)s?\b")
 _NOT_ALCOHOL = re.compile(r"\b(?:fat|sugar|salt|sodium|carbs?|kcal|yog\w*|milk|cream|cheese|quark|"
                           r"skyr|kefir|fromage)\b")
-_ZERO = re.compile(r"(?<![\d.,])0+[.,]0+(?![\d.,]*\d)\s*%?")
+_NUMBER = re.compile(r"(?<![\d.,])(\d[\d.,]*)(?:\s*%)?")
 _ZERO_PERCENT = re.compile(r"(?<![\d.,])0\s*%")
 _NEARLY_ZERO = re.compile(r"(?<![\d.,])0?[.,]\d+\s*%")
 _NO_ALCOHOL = re.compile(r"\bnon?[ -]?alcohol(?:ic)?\b|\bde-?alcoholi[sz]ed\b|\balcohol[ -]?free\b|"
@@ -137,7 +137,9 @@ def _alcohol(text: str) -> str:
     text = _NO_ALCOHOL.sub(" alcoholfree ", text)
     if _NOT_ALCOHOL.search(text):
         return text
-    text = _ZERO.sub(" alcoholfree ", text)
+    # The whole number first: one pattern for both takes minutes on a very long one.
+    text = _NUMBER.sub(lambda m: " alcoholfree " if re.fullmatch(
+        r"0+[.,]0+", m[1].rstrip(".,")) else m[0], text)
     if _DRINK.search(text):
         text = _ZERO_PERCENT.sub(" alcoholfree ", text)
         text = _NEARLY_ZERO.sub(" alcohol ", text)         # 0.5% is little, and not none

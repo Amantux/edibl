@@ -211,6 +211,8 @@ def product_out(p):
         "barcode": p.barcode, "defaultUnit": p.default_unit,
         # What its pack weight is for ("tin"), so that new stock is counted the same.
         "packUnit": p.pack_unit or "",
+        # How many packs with a number of their own. `nutrition` is the first one's.
+        "packCount": len({p.barcode or ""} | {r.barcode for r in p.barcodes}),
         # Explicit tracking mode (may be "") plus the effective one the UI should use.
         "trackingMode": getattr(p, "tracking_mode", "") or "",
         "effectiveTrackingMode": effective_tracking_mode(p),

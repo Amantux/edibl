@@ -24,6 +24,9 @@ FOOD = {"food_key": "", "food_key_dataset_version": "", "food_match_dismissed_at
 PACK = {"pack_unit": "", "pack_net": None, "pack_drained": None, "pack_weight_unit": "",
         "pack_found": None}
 SIZE_DIFFERS = 0.03
+# A pack with a number its shop gave out: a mark that it is there, without the number. No
+# barcode looks like this, as `clean` leaves no spaces. One for all such packs of a product.
+SHOP_PACK = "shop pack of "
 
 
 def _put(target, values) -> None:
@@ -68,6 +71,8 @@ def keep(p) -> None:
     """Before a product is deleted: keep its answers. The latest wins, also when that is
     no answer. Not committed."""
     _row(p, p.barcode)
+    db.session.query(RememberedBarcode).filter_by(
+        group_id=p.group_id, barcode=SHOP_PACK + p.id).delete()
     db.session.flush()
     for row in db.session.query(RememberedBarcode).filter(
             RememberedBarcode.group_id == p.group_id,
@@ -89,6 +94,9 @@ def recall(p, code, printed=None) -> dict | None:
     use was given for this product's other barcode), label: `printed`, when it gives
     another weight than `pack`}."""
     own = (code or "").strip() == (p.barcode or "").strip()
+    shop = not own and in_shop(code)
+    if shop:
+        code = SHOP_PACK + p.id
     # A product's own barcode needs no row until the product is deleted.
     row = of(p.group_id, code)
     known_code = row is not None
@@ -96,14 +104,12 @@ def recall(p, code, printed=None) -> dict | None:
         row = _row(p, code)
     told = {"food": None, "noneFit": False, "pack": None, "packIs": None, "label": None}
     if row is None:
-        if own or not in_shop(code):
-            return None
-        return _other_pack(p, printed, told)        # said each time, as nothing is kept
+        return None
     others = _others(row, p) if row.product_id is None else []
     if row.product_id not in (None, p.id):                    # said to be another product now
         _put(row, {**FOOD, **PACK})
         allergens.forget_pack(db.session.get(Product, row.product_id), row.barcode)
-    if row.product_id != p.id or not known_code:
+    if row.product_id != p.id or not known_code or shop:      # a shop's pack is new each time
         known = not own_foods.is_own(row.food_key) or own_foods.get(p.group_id, row.food_key)
         if _has_food(row) and known and not _has_food(p):
             _put(p, _take(row, FOOD))
@@ -118,7 +124,7 @@ def recall(p, code, printed=None) -> dict | None:
             else:
                 told["packIs"] = "remembered"
                 _put(p, _take(row, PACK))
-        else:
+        elif not shop:                                        # its question may still be open
             _put(row, PACK)
         if not own and _other_pack(p, printed, told):
             _put(row, _take(p, PACK))       # asked in the details until it is answered

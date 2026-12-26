@@ -70,7 +70,7 @@ def _valid_location(gid, location_id):
 
 def _resolve_product(data):
     """Use productId, else find/create by name (+ category)."""
-    from ..services.allergens import apply_to_product as _apply_allergens
+    from ..services.allergens import apply_to_product as _apply_allergens, keep_own_code
     from ..services.barcode import clean
     gid = current_group().id
     barcode = clean(data.get("barcode"))
@@ -79,7 +79,9 @@ def _resolve_product(data):
         p = db.session.get(Product, pid)
         if p and p.group_id == gid:
             _apply_allergens(p, data.get("allergens"), barcode)
-            return p
+            taken = barcode and db.session.query(Product.id).filter_by(
+                group_id=gid, barcode=barcode).first()
+            return p if taken or not barcode else _recall(p, barcode, data)
     # A scanned barcode is the strongest identity: reuse the product that already
     # carries it, so a re-scan never creates a duplicate (even if its name differs
     # from what the online lookup returned this time).
@@ -124,6 +126,7 @@ def _resolve_product(data):
         if family and not p.family:
             p.family = family
         if barcode and not p.barcode:
+            keep_own_code(p, "")
             p.barcode = barcode
         if brand and not p.brand:
             p.brand = brand
@@ -152,10 +155,13 @@ def _resolve_product(data):
             if winner is not None:
                 return winner
         raise
-    if barcode:
-        from ..services import barcode_memory
-        # For the reply only, so not a column.
-        p.recalled = barcode_memory.recall(p, barcode, data.get("packSize"))
+    return _recall(p, barcode, data) if barcode else p
+
+
+def _recall(p, barcode, data):
+    from ..services import barcode_memory
+    # For the reply only, so not a column.
+    p.recalled = barcode_memory.recall(p, barcode, data.get("packSize"))
     return p
 
 

@@ -1,5 +1,8 @@
 """What a barcode brings back (ADR-0010): only a person's own answers, only in their
 household, and never a label's allergens."""
+import random
+import threading
+
 import pytest
 
 from app.extensions import db
@@ -568,7 +571,7 @@ def test_a_barcode_is_cleaned_on_every_way_in(auth_client, scan):
 @pytest.mark.parametrize("code, shop", [
     ("2001234567893", True), ("2912345000000", True), ("0212345678901", True),
     ("0412345678901", True), ("212345678901", True), ("412345678901", True),
-    ("0000000123457", True), ("20123451", True), ("02345673", True), ("02212345678901", True),
+    ("0000000123457", True), ("20123451", True), ("02345673", False), ("02212345678901", True),
     ("4000000000011", False), ("5000157024671", False), ("012345678905", False),
     ("312345678901", False), ("0712345678901", False), ("30123457", False),
     ("04252614", False), ("", False), ("ABC", False), ("X0012345", False)])
@@ -576,17 +579,204 @@ def test_numbers_a_shop_gives_out(code, shop):
     assert barcode_lookup.in_shop(code) is shop
 
 
+def upc_e(rnd):
+    """A random valid U.P.C.-E, and the U.P.C.-A it is short for."""
+    d = "".join(rnd.choice("0123456789") for _ in range(6))
+    long = "0" + {"0": d[:2] + d[5] + "0000" + d[2:5], "1": d[:2] + d[5] + "0000" + d[2:5],
+                  "2": d[:2] + d[5] + "0000" + d[2:5], "3": d[:3] + "00000" + d[3:5],
+                  "4": d[:4] + "00000" + d[4]}.get(d[5], d[:5] + "0000" + d[5])
+    check = -(3 * sum(map(int, long[::2])) + sum(map(int, long[1::2]))) % 10
+    return f"0{d}{check}", f"{long}{check}"
+
+
+def test_no_short_american_number_counts_as_a_shops():
+    rnd = random.Random(160)
+    codes = [upc_e(rnd) for _ in range(2000)]
+    assert not barcode_lookup.in_shop("01234565")
+    assert [short for short, _ in codes if barcode_lookup.in_shop(short)] == []
+    # Nor does the long form, but for the few that GS1 keeps for use inside a company.
+    assert all(long.startswith("000000") for _, long in codes if barcode_lookup.in_shop(long))
+
+
+HAM, HAM_2 = "2001234567893", "2001234599992"          # the same ham, another price
+
+
+@pytest.fixture()
+def asks_out(app, monkeypatch, label):
+    """Every service a barcode is looked up with, answering for any number."""
+    asked = []
+    monkeypatch.setitem(app.config, "BARCODE_LOOKUP", True)
+    for name in ("_from_off", "_from_product_db", "_from_web_search"):
+        monkeypatch.setattr(barcode_lookup, name, lambda code, *a, name=name: asked.append(
+            (name, code)) or {"name": "Another shop's soap", "nutrition": {"per100": {"kcal": 9}},
+                              "allergens": label(code=code)})
+    return asked
+
+
+def test_a_shops_own_number_is_never_looked_up(auth_client, app, scan, label, asks_out):
+    from app.services import food_lookup
+    from app.services.jobs import _backfill_from_barcode
+    seen = seen_at(auth_client, HAM)                           # a scan, and the form
+    assert (seen["found"], seen["shopMade"], "suggestion" in seen) == (False, True, False)
+    pid = scan("Ham", HAM)["product"]["id"]
+    scan("Ham", HAM_2, allergens=label(code=HAM_2))            # not even when it is sent
+    with app.app_context():
+        _backfill_from_barcode(db.session.get(Product, pid).group_id)
+        food_lookup._packet(food_lookup._Proposal("Ham"), {"barcode": HAM}, None)
+    assert asks_out == []
+    out = product(auth_client, pid)
+    assert out["allergens"] is None and out["nutrition"] is None
+    # An ordinary number is still asked about.
+    assert seen_at(auth_client, OTHER)["suggestion"] and asks_out
+
+
+def test_what_was_looked_up_for_a_shops_number_before_is_not_shown(auth_client, app, scan, label):
+    from app.services import allergens
+    pid = scan("Ham", HAM)["product"]["id"]
+    with app.app_context():
+        p = db.session.get(Product, pid)
+        p.label_allergens, p.allergen_source = allergens.compact(label()), "openfoodfacts"
+        db.session.commit()
+    assert product(auth_client, pid)["allergens"] is None      # not "declares no allergens"
+
+
+def test_a_shops_pack_leaves_a_mark_without_its_number(auth_client, app, scan, label):
+    pid = scan(allergens=label("soybeans"))["product"]["id"]
+    pack(auth_client, pid)
+    said = scan(code=HAM)
+    assert said["product"]["id"] == pid and said["remembered"]["packIs"] == "otherBarcode"
+    out = product(auth_client, pid)
+    assert (out["allergens"]["unreadPacks"], out["unitWeights"][0]["estimated"]) == (1, True)
+    assert out["packWeight"]["unsure"] and out["packCount"] == 2
+    assert identity(auth_client, pid)["remembered"]["pack"] == "otherBarcode"
+    # A label of the same size does not answer for the pack before it.
+    scan(code=HAM_2, packSize="400 g")
+    assert product(auth_client, pid)["packWeight"]["unsure"]
+    auth_client.post(f"{API}/products/{pid}/pack-weight/confirm")
+    out = product(auth_client, pid)
+    assert (out["unitWeights"][0]["estimated"], out["allergens"]["unreadPacks"]) == (False, 1)
+    assert scan(code=HAM_2)["remembered"]["packIs"] == "otherBarcode"     # it may be another
+    assert product(auth_client, pid)["packWeight"]["unsure"]
+    with app.app_context():
+        kept = [r.barcode for r in db.session.query(RememberedBarcode)]
+        assert len(kept) == 1 and "2001234" not in kept[0]
+    assert seen_at(auth_client, HAM)["found"] is False         # the number says nothing
+
+
 def test_a_shops_own_number_is_not_remembered(auth_client, app, scan):
-    ham = "2001234567893"
-    pid = scan("Ham", ham)["product"]["id"]
+    pid = scan("Ham", HAM)["product"]["id"]
     match(auth_client, pid)
     pack(auth_client, pid)
-    said = scan("Ham", "2001234599992")                 # the same ham, another price
-    assert said["product"]["id"] == pid and said["remembered"]["packIs"] == "otherBarcode"
+    scan("Ham", HAM_2)
     gone(auth_client, pid)
     with app.app_context():
         assert db.session.query(RememberedBarcode).count() == 0
-    assert identity(auth_client, scan("Cheese", ham)["product"]["id"])["status"] == "none"
+    assert identity(auth_client, scan("Cheese", HAM)["product"]["id"])["status"] == "none"
+
+
+# ---- a slow lookup, and a barcode that changes ----
+
+def meanwhile(work):
+    """In a thread: a request made in this one would share the job's session."""
+    said = []
+    thread = threading.Thread(target=lambda: said.append(work()))
+    thread.start()
+    thread.join()
+    return said[0]
+
+@pytest.mark.parametrize("asked", [CODE, OTHER])
+def test_a_label_saved_during_the_lookup_is_kept(auth_client, app, scan, label, monkeypatch, asked):
+    from app.services.jobs import _backfill_from_barcode
+    third = "5000157024500"
+    milk, eggs = label("milk", code=third), label("eggs", code=asked)
+    pid = scan()["product"]["id"]
+    scan(code=OTHER)
+    monkeypatch.setitem(app.config, "BARCODE_LOOKUP", True)
+
+    def slow(code):
+        if code == asked:                                      # somebody adds two packs meanwhile
+            for pack_code, block in ((third, milk), (asked, eggs)):
+                body = {"name": "Beans", "barcode": pack_code, "allergens": block}
+                assert meanwhile(lambda b=body: auth_client.post(
+                    f"{API}/stock", json=b).status_code) == 201
+        return {"allergens": label("soybeans", code=code)}
+    monkeypatch.setattr(barcode_lookup, "lookup_barcode", slow)
+    with app.app_context():
+        _backfill_from_barcode(db.session.get(Product, pid).group_id)
+    block = product(auth_client, pid)["allergens"]
+    assert [says(block, a) for a in ("milk", "egg", "soy")] == ["contains"] * 3
+    assert (block["labelsRead"], block["unreadPacks"]) == (3, 0)
+
+
+@pytest.mark.parametrize("asked", [CODE, OTHER])
+def test_a_pack_that_moved_during_the_lookup_gets_nothing(auth_client, app, scan, label,
+                                                          monkeypatch, asked):
+    from app.services.jobs import _backfill_from_barcode
+    pid = scan()["product"]["id"]
+    scan(code=OTHER)
+    monkeypatch.setitem(app.config, "BARCODE_LOOKUP", True)
+
+    def slow(code):
+        if code != asked:
+            return None
+        if code == CODE:
+            meanwhile(lambda: auth_client.put(f"{API}/products/{pid}",
+                                              json={"barcode": "5000157024500"}))
+        else:
+            meanwhile(lambda: scan("Creamed beans", OTHER))
+        return {"allergens": label("milk", code=code), "nutrition": {"per100": {"kcal": 1}}}
+    monkeypatch.setattr(barcode_lookup, "lookup_barcode", slow)
+    with app.app_context():
+        _backfill_from_barcode(db.session.get(Product, pid).group_id)
+    out = product(auth_client, pid)
+    assert out["allergens"] is None and out["nutrition"] is None
+
+
+def test_the_product_is_locked_while_a_label_is_added(app):
+    from sqlalchemy.dialects import postgresql
+    with app.app_context():
+        sql = str(db.session.query(Product).with_for_update().statement.compile(
+            dialect=postgresql.dialect()))
+    assert sql.rstrip().endswith("FOR UPDATE") and " JOIN " not in sql      # refused on one
+
+
+@pytest.mark.parametrize("before", [CODE, ""])
+def test_an_old_label_does_not_pass_for_a_new_barcodes(auth_client, app, scan, label, before):
+    """Stored before labels said which barcode they were read for."""
+    from app.services import allergens
+    pid = scan(code=before)["product"]["id"]
+    with app.app_context():
+        p = db.session.get(Product, pid)
+        p.label_allergens, p.allergen_source = allergens.compact(label("soybeans")), "openfoodfacts"
+        db.session.commit()
+    if before:
+        auth_client.put(f"{API}/products/{pid}", json={"barcode": OTHER})
+    else:
+        scan(code=OTHER)
+    block = product(auth_client, pid)["allergens"]
+    assert (says(block, "soy"), block["unreadPacks"]) == ("contains", 1)
+    scan(code=OTHER, allergens=label("milk", code=OTHER))
+    block = product(auth_client, pid)["allergens"]
+    assert (says(block, "soy"), says(block, "milk")) == ("contains", "contains")
+    assert (block["labelsRead"], block["unreadPacks"]) == (2, 0)
+
+
+def test_a_barcode_added_to_a_chosen_product_is_remembered(auth_client, scan, label):
+    pid = scan(allergens=label("soybeans"))["product"]["id"]
+    pack(auth_client, pid)
+
+    def add(code):
+        return auth_client.post(f"{API}/stock", json={
+            "productId": pid, "quantity": 1, "unit": "tin", "barcode": code}).get_json()
+    said = add(OTHER)
+    assert said["product"]["id"] == pid and said["remembered"]["packIs"] == "otherBarcode"
+    assert product(auth_client, pid)["allergens"]["unreadPacks"] == 1
+    assert seen_at(auth_client, OTHER)["product"]["id"] == pid
+    # Another product's own barcode stays its own.
+    peas = scan("Peas", "5000157024500")["product"]["id"]
+    assert add("5000157024500")["remembered"] is None
+    assert seen_at(auth_client, "5000157024500")["product"]["id"] == peas
+    assert product(auth_client, pid)["packCount"] == 2
 
 
 def test_a_deleted_own_food_is_not_called_remembered(auth_client, scan):

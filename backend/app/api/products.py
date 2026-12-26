@@ -10,7 +10,7 @@ from ..auth import login_required, owner_required, current_group
 from ..schemas.serializers import product_out, concept_out
 from ..services import food_identity as food_identity_writes
 from ..services import allergens, barcode_memory, own_foods
-from ..services.barcode import BadBarcode, clean
+from ..services.barcode import BadBarcode, clean, in_shop
 from ..services.estimation import product_insights
 from ..services.stock_loading import product_load_opts
 
@@ -182,7 +182,7 @@ def by_barcode(code):
             **product_out(p), "nutrition": label["nutrition"] or None,
             "allergens": allergens.label_out(label["allergens"])
             or allergens.pack_out(p, code)}})
-    out = {"found": False, "barcode": code}
+    out = {"found": False, "barcode": code, "shopMade": in_shop(code)}
     hit = lookup_barcode(code)
     kept = barcode_memory.waiting(current_group().id, code)
     if kept:
@@ -241,6 +241,7 @@ def update(product_id):
     was_staple, code = p.staple, p.barcode
     _apply(p, data)
     if p.barcode != code:
+        allergens.keep_own_code(p, code)
         if code:
             p.nutrition = None          # of the other pack; read again, like its allergens
         p.allergen_source = ""

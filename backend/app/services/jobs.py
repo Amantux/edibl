@@ -14,7 +14,7 @@ import logging
 
 from sqlalchemy.exc import IntegrityError
 
-from ..extensions import db
+from ..extensions import begin_write, db
 from .metrics import Timer
 from .url_guard import GuardRejected
 from ..models import Job, utcnow
@@ -191,6 +191,13 @@ _ENRICH_MAX = 200
 _NUTRITION_MAX = 50
 
 
+def _read_again(model, key):
+    """The row as it is now, locked until the commit, or None. A lookup takes seconds, and
+    what a person saved meanwhile must not be written over with what was read before it."""
+    begin_write()                       # the lock on SQLite
+    return db.session.get(model, key, populate_existing=True, with_for_update=True)
+
+
 def _backfill_from_barcode(gid) -> tuple[int, int]:
     """Top up nutrition AND label allergens for barcode-bearing products that are
     missing either, via the same Open Food Facts lookup a scan uses. Returns
@@ -205,6 +212,7 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
     from flask import current_app
     from .allergens import SCREEN_ATTEMPTED, apply_to_product, looked_up, nothing_found
     from .barcode import lookup_barcode
+    from .barcode_memory import SHOP_PACK
     from ..models import Product, RememberedBarcode
 
     # Only run when lookups are actually enabled — otherwise every product would be
@@ -219,10 +227,14 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
                            Product.allergen_source == ""))
             .order_by(Product.created_at.asc()).limit(_NUTRITION_MAX).all())
     filled = screened = 0
-    for p in rows:
+    for pid, code in [(p.id, p.barcode) for p in rows]:
         try:
-            hit = lookup_barcode(p.barcode)
+            hit = lookup_barcode(code)
         except Exception:  # noqa: BLE001 — a transient lookup error: leave NULL, retry next run
+            continue
+        p = _read_again(Product, pid)
+        if p is None or p.barcode != code:      # deleted, or another pack's by now
+            db.session.commit()
             continue
         nutrition = (hit or {}).get("nutrition")
         if isinstance(nutrition, dict) and nutrition:
@@ -247,18 +259,22 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
     # The products' other barcodes: other packs, with labels of their own.
     packs = (db.session.query(RememberedBarcode, Product)
              .join(Product, Product.id == RememberedBarcode.product_id)
-             .filter(RememberedBarcode.group_id == gid, Product.group_id == gid)
+             .filter(RememberedBarcode.group_id == gid, Product.group_id == gid,
+                     ~RememberedBarcode.barcode.startswith(SHOP_PACK))
              .order_by(RememberedBarcode.created_at.asc()).all())
     left = _NUTRITION_MAX - len(rows)
-    for r, p in [(r, p) for r, p in packs if not looked_up(p, r.barcode)][:left]:
+    for pid, code in [(p.id, r.barcode) for r, p in packs
+                      if not looked_up(p, r.barcode)][:left]:
         try:
-            hit = lookup_barcode(r.barcode)
+            hit = lookup_barcode(code)
         except Exception:  # noqa: BLE001 — as above
             continue
-        if apply_to_product(p, (hit or {}).get("allergens"), r.barcode):
-            screened += 1
-        else:
-            nothing_found(p, r.barcode)
+        p, r = _read_again(Product, pid), _read_again(RememberedBarcode, (gid, code))
+        if p is not None and r is not None and r.product_id == p.id:
+            if apply_to_product(p, (hit or {}).get("allergens"), code):
+                screened += 1
+            elif not looked_up(p, code):
+                nothing_found(p, code)
         db.session.commit()
     return filled, screened
 

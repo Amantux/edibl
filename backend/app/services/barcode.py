@@ -39,22 +39,18 @@ def clean(value) -> str:
 
 def in_shop(code: str) -> bool:
     """Whether a shop or a region gives this number out itself: another shop's scale can
-    print it on something else, so it says nothing later on. GS1 General Specifications,
+    print it on something else, so it says nothing elsewhere. GS1 General Specifications,
     release 26 (January 2026), tables 1-4 to 1-6: GS1 prefixes 02, 04, 20-29 and 0000000, U.P.C.
-    prefixes 2 and 4, GS1-8 prefixes 0 and 2. EAN-13 starting with 4 is not one."""
+    prefixes 2 and 4, GS1-8 prefix 2. EAN-13 starting with 4 is not one.
+
+    GS1-8 prefix 0 is one too, but is not counted here: a U.P.C.-E, which is an ordinary
+    number, also has eight digits and starts with 0, and often both check digits fit."""
     if not (code.isascii() and code.isdigit()):
         return False
     if len(code) == 8:
-        # A U.P.C.-E also has eight digits and starts with 0, but its check digit is that
-        # of the long number it stands for.
-        return code[0] == "2" or code[0] == "0" and _checks(code)
+        return code[0] == "2"
     code = code.removeprefix("0") if len(code) == 14 else code.rjust(13, "0")
     return len(code) == 13 and code.startswith(("02", "04", "2", "0000000"))
-
-
-def _checks(code: str) -> bool:
-    digits = [int(c) for c in reversed(code)]
-    return (sum(digits[::2]) + 3 * sum(digits[1::2])) % 10 == 0
 
 
 # Map Open Food Facts category tags → Edibl categories (best-effort, coarse).
@@ -279,8 +275,9 @@ def lookup_barcode(code: str):
     """Return ``{name, brand, category, barcode, source}`` for a barcode, or
     ``None``. Chains Open Food Facts (food) → a general product DB → an Ollama
     web-search fallback. Guarded by config so offline installs never touch the
-    network; each step is best-effort and degrades to the next / to None.
+    network; each step is best-effort and degrades to the next / to None. A number a
+    shop gives out itself is not asked about: the answer would be another shop's item.
     """
-    if not code or not current_app.config.get("BARCODE_LOOKUP"):
+    if not code or in_shop(code) or not current_app.config.get("BARCODE_LOOKUP"):
         return None
     return _from_off(code) or _from_product_db(code) or _from_web_search(code)

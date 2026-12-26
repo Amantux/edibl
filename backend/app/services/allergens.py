@@ -42,6 +42,8 @@ from __future__ import annotations
 
 import logging
 
+from .barcode import in_shop
+
 _LOGGER = logging.getLogger("edibl.allergens")
 
 SOURCE_OFF = "openfoodfacts"
@@ -186,6 +188,8 @@ def apply_to_product(p, block: dict | None, code: str = "", *, overwrite: bool =
         return False
     own = p.barcode or ""
     code = code or own
+    if in_shop(code):
+        return False
     if not overwrite and code in labels(p):
         return False
     stored = p.label_allergens if isinstance(p.label_allergens, dict) else {}
@@ -216,12 +220,21 @@ def _readable(data, version="") -> bool:
 
 
 def labels(p) -> dict[str, dict]:
-    """barcode -> what that pack's label says, for every label that was read."""
+    """barcode -> what that pack's label says, for every label that was read. Not what was
+    once looked up for a number a shop gives out itself: that was another shop's item."""
     found = {code: data for code, data in _packs(p).items() if _readable(data)}
     data = getattr(p, "label_allergens", None)
     if _readable(data, getattr(p, "allergen_ruleset_version", "")):
         found[data.get("ownCode", getattr(p, "barcode", "") or "")] = data
-    return found
+    return {code: data for code, data in found.items() if not in_shop(code)}
+
+
+def keep_own_code(p, code) -> None:
+    """Before the product's barcode changes from `code`: a label stored without the barcode
+    it was read for was read for that one, and must not pass for the new one's."""
+    data = getattr(p, "label_allergens", None)
+    if isinstance(data, dict) and "verdicts" in data and "ownCode" not in data:
+        p.label_allergens = {**data, "ownCode": code or ""}
 
 
 def looked_up(p, code) -> bool:

@@ -8,7 +8,8 @@ on:
 
 concurrency:
   # Cancel superseded runs on the same PR; never cancel a push to the default
-  # branch (protects the version bump + image build/publish from interruption).
+  # branch: a cancelled CI run on master concludes 'cancelled', and the add-on
+  # release (addon.yml, gated on this workflow) would then never run for it.
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -236,3 +237,74 @@ jobs:
       - name: Logs on failure
         if: failure()
         run: docker logs edibl-ci || true
+
+  # Build the Home Assistant add-on image exactly as addon.yml will (context `.`,
+  # addon/Dockerfile, base image from addon/build.yaml, content fingerprint), on
+  # both architectures, and boot it. addon.yml releases only after this whole
+  # workflow passed, and it pushes the version bump BEFORE building — so an image
+  # that cannot build must fail here, or the store would advertise a version
+  # with no image. No push, no registry login, no token beyond contents: read.
+  addon-image:
+    name: Add-on image (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-24.04
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Base image and fingerprint
+        id: args
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          image=$(python3 -c "
+          import os, yaml
+          print(yaml.safe_load(open('addon/build.yaml'))['build_from'][os.environ['ARCH']])")
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "tree=$(sh addon/tree-hash.sh backend docker-entrypoint.sh addon/run.sh addon/register-discovery.py)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+      - name: Build add-on image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: addon/Dockerfile
+          load: true
+          push: false
+          tags: edibl-addon:ci
+          build-args: |
+            BUILD_FROM=${{ steps.args.outputs.image }}
+            BUILD_ARCH=${{ matrix.arch }}
+            EDIBL_REVISION=${{ github.sha }}
+            EDIBL_TREE_SHA256=${{ steps.args.outputs.tree }}
+      - name: Boot it, wait for readiness, check revision and server uids
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(docker run --rm --entrypoint cat edibl-addon:ci /app/REVISION)" = "$SHA"
+          docker run -d --name edibl-addon-ci edibl-addon:ci
+          ok=""
+          for _ in $(seq 1 45); do
+            if docker exec edibl-addon-ci python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7746/api/v1/ready', timeout=2)" 2>/dev/null; then ok=1; break; fi
+            sleep 2
+          done
+          if [ -z "$ok" ]; then docker logs edibl-addon-ci; exit 1; fi
+          # Same invariant as the smoke job: every server process is uid 1000
+          # (pid 1 stays root by design). Match on comm, not cmdline.
+          servers=$(docker exec edibl-addon-ci sh -c 'for d in /proc/[0-9]*; do
+              case "$(cat $d/comm 2>/dev/null)" in gunicorn|python3) ;; *) continue ;; esac
+              awk "/^Uid:/{print \$2}" $d/status 2>/dev/null
+            done' | sort -u)
+          echo "server uids: $servers"
+          test "$servers" = "1000"
+          docker stop -t 15 edibl-addon-ci
+      - name: Logs on failure
+        if: failure()
+        run: docker logs edibl-addon-ci || true

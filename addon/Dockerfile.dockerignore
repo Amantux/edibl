@@ -1,0 +1,17 @@
+# Applies to addon/Dockerfile only (BuildKit reads <Dockerfile>.dockerignore
+# beside the Dockerfile in preference to a root .dockerignore). The context is
+# the repo root; the Dockerfile COPYs only named paths, so this just keeps the
+# upload small. Never exclude anything under backend/ — the image's content
+# check (addon/tree-hash.sh) would then fail, by design.
+.git
+**/node_modules
+**/__pycache__
+frontend/dist
+e2e
+docs
+# Local state and secrets: a build from a developer's tree must not bake them
+# into an image (the content check would not notice files it does not hash).
+.env*
+**/.venv
+**/*.db
+data/

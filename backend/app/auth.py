@@ -188,36 +188,44 @@ def claim_synthetic_household() -> Group | None:
     return user.group
 
 
-def household_warning() -> str | None:
-    """What to tell the operator at startup: the setup code while nobody has
-    claimed the household, or that the install is split. Deletes a setup code
-    that is no longer needed. Silent on the HA add-on, where ownership comes from
-    HA users and the advice would be wrong."""
+def announce_household() -> None:
+    """Tell the operator at startup: the setup code while nobody has claimed the
+    household, or that the install is split. Deletes a setup code that is no
+    longer needed. Silent on the HA add-on, where ownership comes from HA users
+    and the advice would be wrong.
+
+    The code is printed, never logged: the log files are readable by others and
+    by debug keys, the redactor can mangle a code, and EDIBL_LOG_LEVEL can hide it.
+    """
     if current_app.config["DISABLE_AUTH"] or os.environ.get("SUPERVISOR_TOKEN"):
-        return None
+        return
     if household_unclaimed():
         if not current_app.config["ALLOW_REGISTRATION"]:
-            return None
+            return
         try:
             code = setup_code.ensure()
         except OSError as exc:
-            return ("Household has no owner yet, and the setup code needed to create "
-                    f"the first account could not be saved ({type(exc).__name__}). "
-                    "Check that the data directory is writable, then restart Edibl.")
-        return ("Household has no owner yet. To create the first account, open Edibl, "
-                f"select Register and enter this setup code: {code} (also in "
-                f"{setup_code.path()}; Edibl deletes it after use). That account "
-                "becomes instance administrator and owns any food already stored.")
+            _LOGGER.error("Household has no owner yet, and the setup code needed to "
+                          "create the first account could not be saved (%s). Check that "
+                          "the data directory is writable, then restart Edibl.",
+                          type(exc).__name__)
+            return
+        print("Edibl: no account exists yet. To create the first one, open Edibl, "
+              f"select Register and enter this setup code: {code} (also in "
+              f"{setup_code.path()}; Edibl deletes it after use). That account "
+              "becomes instance administrator and owns any food already stored.",
+              flush=True)
+        return
     setup_code.discard()
     synthetic = db.session.query(User).filter_by(email=DEFAULT_EMAIL).first()
     if synthetic is None or db.session.query(User.id).filter(
             User.group_id == synthetic.group_id, User.id != synthetic.id).first():
-        return None
-    return ("Household split: the integration key and MCP server act on a "
-            "household no person belongs to, not on the household of any "
-            "account, and there may be no instance administrator. Edibl does "
-            "not merge households by itself; see \"The first account\" in "
-            "README.md for the way out.")
+        return
+    _LOGGER.warning("Household split: the integration key and MCP server act on a "
+                    "household no person belongs to, not on the household of any "
+                    "account, and there may be no instance administrator. Edibl does "
+                    "not merge households by itself; see \"The first account\" in "
+                    "README.md for the way out.")
 
 
 def _default_user() -> User:

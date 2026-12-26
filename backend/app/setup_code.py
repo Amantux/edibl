@@ -4,7 +4,8 @@ On a standalone install the entrypoint creates a household before anyone has an
 account (auth.claim_synthetic_household). Whoever registers into it becomes
 instance administrator and gets whatever it already holds, so that registration
 needs a code only the operator can read: generated once, kept in
-``<DATA_DIR>/.setup_code`` (0600) and printed in the startup log. Using it
+``<DATA_DIR>/.setup_code`` (0600) and printed to the container's output at
+startup. Using it
 deletes it.
 
 The code is permission only. Which of two registrations wins is decided by the

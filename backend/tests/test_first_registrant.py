@@ -292,6 +292,16 @@ def test_status_says_only_whether_a_code_is_needed(boot):
     assert _register(app, "other@x.test", setupCode=None).status_code == 201
 
 
+def test_no_claim_without_the_code_even_if_the_household_turns_claimable(boot, monkeypatch):
+    # The check and the claim are separate statements; the claim must not trust
+    # that nothing changed in between.
+    app = boot()
+    shared = _gid(_token_client(app))
+    monkeypatch.setattr("app.api.users.household_unclaimed", lambda: False)
+    r = _register(app, "x@x.test", setupCode=None)
+    assert r.get_json()["groupId"] != shared
+
+
 def test_a_second_request_cannot_share_a_code_in_use(boot, monkeypatch):
     app = boot()
     code, before = _code(app), _counts(app)
@@ -517,17 +527,35 @@ def test_an_already_split_install_is_named_at_startup(boot, caplog):
     assert not _boot_warnings(boot, caplog, DISABLE_AUTH=True)
 
 
-def test_startup_prints_the_code_while_the_household_is_unclaimed(boot, caplog):
+def _printed_codes(boot, capfd, **config):
+    capfd.readouterr()
+    boot(mint=False, **config)
+    out, err = capfd.readouterr()
+    assert "setup code:" not in err              # printed, not logged
+    return re.findall(r"setup code: ([A-Z2-9-]+) ", out)
+
+
+def test_startup_prints_the_code_while_the_household_is_unclaimed(boot, capfd):
     app = boot()
-    lines = _boot_warnings(boot, caplog)         # even with nothing stored yet
-    assert lines
-    for line in lines:
-        shown = re.search(r"setup code: ([A-Z2-9-]+) ", line).group(1)
-        assert shown.replace("-", "") == _code(app)
-    assert not _boot_warnings(boot, caplog, ALLOW_REGISTRATION=False)
-    assert not _boot_warnings(boot, caplog, DISABLE_AUTH=True)
+    shown = _printed_codes(boot, capfd)          # even with nothing stored yet
+    assert shown and {c.replace("-", "") for c in shown} == {_code(app)}
+    assert _printed_codes(boot, capfd, LOG_LEVEL="ERROR")
+    assert not _printed_codes(boot, capfd, ALLOW_REGISTRATION=False)
+    assert not _printed_codes(boot, capfd, DISABLE_AUTH=True)
     _join(app, "op@x.test")
-    assert not _boot_warnings(boot, caplog)      # claimed
+    assert not _printed_codes(boot, capfd)       # claimed
+
+
+def test_the_code_is_never_logged(boot, caplog, tmp_path):
+    # Log files are readable by other users and through debug keys.
+    with caplog.at_level(logging.DEBUG):
+        app = boot()
+        _register(app, "x@x.test", setupCode="NOPE")
+    code = _code(app)
+    logs = [r.getMessage() for r in caplog.records]
+    logs += [f.read_text() for f in (tmp_path / "logs").glob("*")]
+    assert logs
+    assert not [line for line in logs if code in line.replace("-", "")]
 
 
 def test_startup_survives_a_data_dir_that_cannot_hold_the_code(boot, caplog, monkeypatch):
@@ -540,12 +568,12 @@ def test_startup_survives_a_data_dir_that_cannot_hold_the_code(boot, caplog, mon
     assert lines and all("could not be saved (PermissionError)" in line for line in lines)
 
 
-def test_no_household_warning_on_the_home_assistant_addon(boot, caplog, monkeypatch):
+def test_nothing_is_announced_on_the_home_assistant_addon(boot, caplog, capfd, monkeypatch):
     app = boot()
     monkeypatch.setenv("SUPERVISOR_TOKEN", "x")
     _token_client(app).post("/api/v1/stock", json={"name": "Rice", "quantity": 1,
                                                    "unit": "kg"})
-    assert not _boot_warnings(boot, caplog)      # unclaimed, with data
+    assert not _printed_codes(boot, capfd)       # unclaimed, with data
     _join(app, "lan@x.test")
     assert not _boot_warnings(boot, caplog)      # split
 

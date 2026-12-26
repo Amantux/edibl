@@ -77,7 +77,10 @@ def _replace(p, expected: dict | None, values: dict) -> bool:
 
 def _write(p, key: str, version: str, dismissed: bool, expected) -> dict | None:
     before = expected if expected is not None else state(p)
-    version, at = version if key else "", utcnow() if dismissed else None
+    version = version if key else ""
+    # Naive UTC, like the column. Given an aware value Postgres would store it in
+    # the session's timezone, and the token below would never match the row again.
+    at = utcnow().replace(tzinfo=None) if dismissed else None
     done = _replace(p, _parse(expected), {
         "food_key": key, "food_key_dataset_version": version,
         "food_match_dismissed_at": at})

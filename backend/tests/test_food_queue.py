@@ -276,6 +276,35 @@ def test_undo_tells_two_dismissals_apart(auth_client, app, make):
     assert _stored(app, pid)[2] is True
 
 
+def test_a_dismissal_is_written_without_a_timezone(auth_client, make, monkeypatch):
+    """The column has none. Postgres would convert an aware value to the session's
+    timezone, and Undo would never match again anywhere but in UTC. SQLite cannot
+    show that, so this checks what is sent to the database."""
+    from app.services import food_identity
+    sent = []
+    real = food_identity._replace
+
+    def spy(p, expected, values):
+        sent.append(values["food_match_dismissed_at"])
+        return real(p, expected, values)
+    monkeypatch.setattr(food_identity, "_replace", spy)
+    pid = make("Gochujang")
+    identity = f"{API}/products/{pid}/food-identity"
+    token = auth_client.post(f"{identity}/dismiss").get_json()["undo"]
+    assert sent[0] is not None and sent[0].tzinfo is None
+    assert auth_client.post(f"{identity}/undo", json=token).status_code == 200
+
+
+def test_a_refused_undo_says_what_holds_now(auth_client, make):
+    pid = make("Honey")
+    identity = f"{API}/products/{pid}/food-identity"
+    token = auth_client.post(f"{identity}/dismiss").get_json()["undo"]
+    assert auth_client.post(f"{identity}/undo", json=token).status_code == 200
+    again = auth_client.post(f"{identity}/undo", json=token)
+    assert again.status_code == 409
+    assert again.get_json()["current"] == token["restore"]
+
+
 def test_a_nonsense_expected_state_is_refused(auth_client, app, make):
     pid = make("Honey")
     r = auth_client.put(f"{API}/products/{pid}/food-identity",
@@ -292,6 +321,22 @@ def test_ordinary_whole_milk_can_be_found(auth_client, words):
     items = auth_client.get(f"{API}/foods/search", query_string={"q": words}
                             ).get_json()["items"]
     assert any(f["name"].startswith("Milk, whole, 3.25% milkfat") for f in items)
+
+
+@pytest.mark.parametrize("words, wanted", [
+    ("2% milk", "Milk, reduced fat, fluid, 2% milkfat"),
+    ("low-fat milk", "Milk, lowfat, fluid"),
+    ("milk (whole)", "Milk, whole, 3.25% milkfat"),
+])
+def test_punctuation_does_not_hide_the_obvious_food(auth_client, words, wanted):
+    items = auth_client.get(f"{API}/foods/search", query_string={"q": words}
+                            ).get_json()["items"]
+    assert any(f["name"].startswith(wanted) for f in items), [f["name"] for f in items]
+
+
+def test_a_search_for_only_punctuation_finds_nothing(auth_client):
+    assert auth_client.get(f"{API}/foods/search", query_string={"q": "%%"}
+                           ).get_json()["items"] == []
 
 
 def test_the_food_itself_comes_before_names_that_mention_it(auth_client):
@@ -363,6 +408,31 @@ def test_a_dataset_that_cannot_be_read_is_not_an_empty_one(
     assert got["available"] is False and got["foodKey"] == "usda:169640"
 
 
+def test_one_failed_read_is_not_remembered(auth_client, app, make, monkeypatch):
+    """Cached as "no such food", it would hide a good match, and stop its
+    conversions, until the worker restarted."""
+    version = fr.dataset_version("usda")
+    pid = make("Honey", food_key="usda:169640", food_key_dataset_version=version)
+    identity = f"{API}/products/{pid}/food-identity"
+    assert fr.food_name("usda:169640") == "Honey"       # the name is already in memory
+    ds = fr._dataset()
+
+    def broken(*a, **kw):
+        raise RuntimeError("disk")
+    with monkeypatch.context() as m:
+        m.setattr(ds, "food_record", broken)
+        during = auth_client.get(identity).get_json()
+        assert (during["available"], during["status"]) == (False, "unknown")
+        put = auth_client.put(identity, json={"foodKey": "usda:169640"})
+        assert put.status_code == 400 and "loaded" in put.get_json()["error"]
+        assert fr.convert_amount_for_key(1, "cup", "g", "usda:169640") is None
+
+    after = auth_client.get(identity).get_json()
+    assert (after["available"], after["status"]) == (True, "current")
+    assert after["food"]["name"] == "Honey"
+    assert fr.convert_amount_for_key(1, "cup", "g", "usda:169640") == pytest.approx(339)
+
+
 def test_choosing_without_a_dataset_gives_the_real_reason(
         auth_client, app, make, monkeypatch):
     pid = make("Honey")
@@ -397,6 +467,21 @@ def test_another_households_products_are_invisible_and_untouchable(
     assert second_client.post(f"{identity}/undo", json=token).status_code == 404
     assert _stored(app, pid) == ("", "", False)
     assert _queue(auth_client)["total"] == 1
+
+
+def test_the_queue_filters_products_themselves_by_household(
+        auth_client, second_client, app, make):
+    """Not only through their stock and use: a row of ours that points at another
+    household's product (a bad import, a merge bug) must not reveal it."""
+    from app.models import User
+    pid = make("Honey", lots=0)
+    with app.app_context():
+        ours = db.session.get(Product, pid).group_id
+        other = User.query.filter(User.group_id != ours).first().group_id
+        db.session.add(StockLot(product_id=pid, group_id=other))
+        db.session.commit()
+    assert _queue(second_client)["total"] == 0
+    assert _queue(auth_client)["total"] == 0       # nor does their stock count as ours
 
 
 def test_the_new_endpoints_need_a_sign_in(app):

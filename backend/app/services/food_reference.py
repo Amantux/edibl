@@ -403,11 +403,21 @@ def dataset_version(provider: str = "") -> str:
 
 
 def _food_record(key: str):
+    """``_read_record``, for conversions: a dataset that cannot be read is None."""
+    try:
+        return _read_record(key)
+    except ReferenceUnavailable:
+        return None
+
+
+def _read_record(key: str):
     """The ``FoodRecord`` for a stored key, or None. An EXACT lookup, never a match.
 
     None when the key is unknown to the current dataset — which is exactly what
     a dataset change looks like, and the honest answer is "we no longer know
-    what this product is", i.e. fall back to unit arithmetic.
+    what this product is", i.e. fall back to unit arithmetic. A read that FAILS
+    raises ReferenceUnavailable and is not remembered: cached as None, one bad
+    moment would make a good food "missing" until the worker restarted.
     """
     k = (key or "").strip()[:_KEY_MAX]
     if not k:
@@ -418,11 +428,10 @@ def _food_record(key: str):
     with _lock:
         if k in _key_cache:
             return _key_cache[k]
-    record = None
     try:
         record = ds.food_record(k)
-    except Exception as exc:  # noqa: BLE001 - a lookup must never break a caller
-        _LOGGER.debug("food key lookup failed (%s)", type(exc).__name__)
+    except Exception as exc:  # noqa: BLE001 - reported as one typed outage
+        raise _unreadable(exc) from None
     with _lock:
         if len(_key_cache) >= _FOOD_CACHE_MAX:
             # Clear rather than evict: a memo of a pure lookup over an immutable
@@ -437,9 +446,10 @@ def identity_for_key(key: str) -> dict | None:
 
     The None case is the user-visible one that matters: it means the stored
     identity no longer resolves in the dataset this build ships, and the UI must
-    say so rather than show a blank.
+    say so rather than show a blank. Raises ReferenceUnavailable when the dataset
+    cannot be read, which is not the same answer.
     """
-    record = _food_record(key)
+    record = _read_record(key)
     if record is None:
         return None
     return {"foodKey": record.key, "name": record.description,
@@ -621,16 +631,29 @@ def _singular(word: str) -> str:
     return word[:-1] if len(word) > 3 and word.endswith("s") else word
 
 
-def _rank(name: str, asked: list[str]) -> int | None:
+def _words(text: str) -> list[str]:
+    """Letters and digits only, so "2%" and "(whole)" are the words in the names."""
+    return [_singular(w) for w in re.findall(r"[^\W_]+", text.lower())]
+
+
+def _rank(name: str, asked: list[list[str]]) -> int | None:
     """0: the name's first part IS a word asked for. 1: it begins with one. 2: the
-    words are elsewhere in the name. None: not all of them are there."""
-    words = [_singular(w) for w in re.findall(r"[^\W_]+", name.lower())]
-    if not all(any(w.startswith(q) for w in words) for q in asked):
+    words are elsewhere in the name. None: not all of them are there.
+
+    Each thing asked for is a list of parts, because "low-fat" has to find both
+    "low fat" and USDA's "lowfat".
+    """
+    words = _words(name)
+
+    def there(part):
+        return any(w.startswith(part) for w in words)
+    if not all(there("".join(parts)) or all(map(there, parts)) for parts in asked):
         return None
-    head = [_singular(w) for w in re.findall(r"[^\W_]+", name.split(",")[0].lower())]
+    head = _words(name.split(",")[0])
     if len(head) != 1:
         return 2
-    return 0 if head[0] in asked else 1 if head[0].startswith(tuple(asked)) else 2
+    whole = ["".join(parts) for parts in asked]
+    return 0 if head[0] in whole else 1 if head[0].startswith(tuple(whole)) else 2
 
 
 def search(text: str, limit: int = SEARCH_MAX) -> tuple[list[dict], bool]:
@@ -645,26 +668,29 @@ def search(text: str, limit: int = SEARCH_MAX) -> tuple[list[dict], bool]:
     Two dataset scans and SEARCH_MAX rows at most.
     """
     name = " ".join((text or "").lower().replace(",", " ").split())[:_LOOKUP_TEXT_MAX]
-    ds = _dataset() if len(name) >= 2 else None
+    asked = [parts for parts in map(_words, name.split()) if parts]
+    ds = _dataset() if len(name) >= 2 and asked else None
     if ds is None:
         return [], False
-    asked = [_singular(w) for w in name.split()]
+    longest = max((part for parts in asked for part in parts), key=len)
     found = []
     try:
-        for row in ds.search_foods(max(asked, key=len), limit=_SEARCH_SCAN_MAX):
+        for row in ds.search_foods(longest, limit=_SEARCH_SCAN_MAX):
             rank = _rank(row.name, asked)
             if rank is not None:
                 found.append((rank, len(row.name), row.name, row.key))
         found.sort()
         items = {key: food for _, _, food, key in found}
         # Spellings only the resolver's own word forms reach ("berries" -> berry).
-        for rec, _score in ds.resolve_food(name).candidates:
+        others = ds.resolve_food(name).candidates
+        for rec, _score in others:
             items.setdefault(rec.key, rec.description)
     except Exception as exc:  # noqa: BLE001 - reported as one typed outage
         raise _unreadable(exc) from None
     limit = max(1, min(int(limit), SEARCH_MAX))
     return ([{"foodKey": k, "name": n} for k, n in list(items.items())[:limit]],
-            len(items) > limit)
+            # The resolver stops at ten without saying so.
+            len(items) > limit or (not found and len(others) >= 10))
 
 
 def convert_amount_for_key(value: float, from_unit: str, to_unit: str,

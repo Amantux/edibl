@@ -265,12 +265,15 @@ def food_identity(product_id):
     if suggest:
         out.update(suggestions=[], strong=False)
     try:
-        out["status"] = food_reference.identity_status(p.food_key, stored_version)
-        out["food"] = food_reference.identity_for_key(p.food_key)
+        # All read before any is reported: half an answer would claim to be current
+        # with no food to show.
+        read = {"food": food_reference.identity_for_key(p.food_key),
+                "status": food_reference.identity_status(p.food_key, stored_version)}
         if suggest:
-            out.update(food_queue.suggestions_for(
+            read.update(food_queue.suggestions_for(
                 p.name, p.brand, p.concept.canonical_name if p.concept else "",
                 p.family))
+        out.update(read)
     except food_reference.ReferenceUnavailable:
         out["available"] = False
     return jsonify(out)
@@ -310,17 +313,21 @@ def set_food_identity(product_id):
     having no identity at all. 409 + candidates is the same shape `consume`
     already uses for an ambiguous product, so the client has one pattern.
     """
-    from ..services.food_reference import (candidates, identity_for_key,
-                                           is_available, resolve_identity)
+    from ..services.food_reference import (ReferenceUnavailable, candidates,
+                                           identity_for_key, is_available,
+                                           resolve_identity)
     p = _get(product_id)
     data = request.get_json(silent=True) or {}
     key = str(data.get("foodKey") or "").strip()
 
+    not_loaded = {"error": "The list of foods isn\u2019t loaded, so nothing was saved."}
     if key and not is_available():
-        return jsonify({"error": "The list of foods isn\u2019t loaded, so nothing "
-                                 "was saved."}), 400
+        return jsonify(not_loaded), 400
     if key:
-        chosen = identity_for_key(key)
+        try:
+            chosen = identity_for_key(key)
+        except ReferenceUnavailable:
+            return jsonify(not_loaded), 400
         if chosen is None:
             # An explicit key that the dataset does not have is a bad request,
             # not a reason to go matching the name instead.
@@ -377,12 +384,14 @@ def undo_food_identity(product_id):
     409 when the product has changed since: undoing then would discard a newer
     choice, possibly somebody else's.
     """
-    done = food_identity_writes.undo(_get(product_id), request.get_json(silent=True))
+    p = _get(product_id)
+    done = food_identity_writes.undo(p, request.get_json(silent=True))
     if done is None:
         return jsonify({"error": "That is not something that can be undone."}), 400
     if not done:
         return jsonify({"error": "This product\u2019s food was changed again since, "
-                                 "so it was left as it is."}), 409
+                                 "so it was left as it is.",
+                        "current": food_identity_writes.state(p)}), 409
     return jsonify({"undone": True})
 
 

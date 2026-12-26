@@ -25,7 +25,7 @@ from ..services.settings import (
 # The guard now lives in services/ so the point of USE (_fetch_models) shares the
 # one implementation with this save path — a base URL from env/add-on options
 # never passes through here, so validating only on save left it unchecked.
-from ..services.url_guard import HA_CORE_URL
+from ..services.url_guard import HA_CORE_URL, GuardRejected
 from ..services.url_guard import llm_url_ok as _llm_url_ok
 
 bp = Blueprint("assistant", __name__)
@@ -77,13 +77,27 @@ def put_chat_settings():
     return jsonify({"stream": stream})
 
 
+def _job_settings_view():
+    """What each area has saved, with a warning if the model it names is shut down."""
+    gid = current_group().id
+    view = get_job_settings(gid)
+    for area in ("enrich", "organize"):
+        try:
+            notice = (assistant.shutdown_notice(assistant.job_cfg(gid, area))
+                      if view[area]["model"] else "")
+        except GuardRejected:       # its server is refused; the job itself says so
+            notice = ""
+        view[area]["modelNotice"] = notice
+    return view
+
+
 @bp.get("/assistant/job-settings")
 @login_required
 def get_job_settings_endpoint():
     """The async-job AI preference: a provider+model default for background work,
     separate from chat. `enrich` = product descriptions; `organize` = categorize +
     cluster. Blank provider = same as chat."""
-    return jsonify(get_job_settings(current_group().id))
+    return jsonify(_job_settings_view())
 
 
 @bp.put("/assistant/job-settings")
@@ -111,7 +125,7 @@ def put_job_settings_endpoint():
     except NotSaved as exc:
         db.session.rollback()
         return jsonify({"error": exc.message}), 422
-    return jsonify(get_job_settings(current_group().id))
+    return jsonify(_job_settings_view())
 
 
 @bp.get("/assistant/settings")

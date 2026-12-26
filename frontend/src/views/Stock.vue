@@ -291,7 +291,7 @@ function downscale(file, max, quality) {
 async function extractPhoto(e) {
   const file = e.target.files?.[0]; e.target.value = ''
   if (!file) return
-  if (!assistantCfg.value.enabled) { flash('Set a provider with a vision model (gpt-4o / claude / llava) to read photos.'); return }
+  if (!assistantCfg.value.enabled) { flash('Set a provider with a vision model (gpt-6-luna / claude / llava) to read photos.'); return }
   extracting.value = true
   try {
     const b64 = await downscale(file, 1600, 0.8)

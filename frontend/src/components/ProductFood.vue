@@ -6,7 +6,7 @@ import { ref, watch } from 'vue'
 import { api } from '../api'
 import { ui } from '../ui'
 import { dataChanged } from '../live'
-import { explain, sameName } from '../composables/useFoodQueue'
+import { explain, isOwn, sameName } from '../composables/useFoodQueue'
 import FoodPicker from './FoodPicker.vue'
 import OwnFoodForm from './OwnFoodForm.vue'
 
@@ -24,6 +24,8 @@ const form = ref(false)           // the picker is showing its add or edit form
 const editing = ref(false)        // editing the food this product already is
 watch(() => props.picking, (open) => { if (!open) { form.value = false; editing.value = false } })
 
+let unsure = null                 // the name in an add that got no reply; it may have landed
+
 const url = (id) => `/products/${id}/food-identity`
 async function load() {
   const id = props.product.id
@@ -35,9 +37,9 @@ async function load() {
     if (id === props.product.id) failed.value = true
   }
 }
-watch(() => props.product.id, () => { identity.value = null; load() }, { immediate: true })
+watch(() => props.product.id, () => { identity.value = null; unsure = null; load() }, { immediate: true })
 
-async function save(send, message, inForm = '') {
+async function save(send, message, inForm = false) {
   if (busy.value) return
   busy.value = true
   const id = props.product.id
@@ -51,15 +53,7 @@ async function save(send, message, inForm = '') {
     } } })
     await load()
   } catch (e) {
-    if (inForm) {
-      // Answered since this was opened. If it says what the form says, an earlier
-      // tap landed and only its reply was lost.
-      if (!e.data?.current) throw e
-      await load()
-      if (!sameName(identity.value?.food?.name, inForm)) throw e
-      emit('update:picking', false)
-      return
-    }
+    if (inForm) throw e       // the form is open and says why
     ui.error(explain(e))
     await load()       // show what is really stored: someone else's answer, or ours
   } finally {
@@ -72,8 +66,20 @@ function choose(food) {
   return save((u) => api.put(u, { foodKey: food.foodKey, expected: identity.value.state }),
     `${props.product.name} is now ${food.name}.`)
 }
-const add = (body) => save((u) => api.post(`${u}/own`, { ...body, expected: identity.value.state }),
-  `${props.product.name} is now ${body.name.trim()}.`, body.name)
+async function sendAdd(u, body) {
+  const expected = identity.value.state
+  try {
+    return await api.post(`${u}/own`, { ...body, expected })
+  } catch (e) {
+    if (!e?.status || e.status >= 500) unsure = body.name
+    const now = e?.data?.current
+    if (!unsure || !isOwn(now?.foodKey) || !sameName(e.data.currentFood?.name, unsure)) throw e
+    // It did. The form may have been corrected since, so send it again.
+    await api.put(`/own-foods/${encodeURIComponent(now.foodKey)}`, body)
+    return { undo: { replacing: now, restore: expected, added: true } }
+  }
+}
+const add = (body) => save((u) => sendAdd(u, body), `${props.product.name} is now ${body.name.trim()}.`, true)
 function startEditing() {
   editing.value = true
   emit('update:picking', true)     // the parent hides its other actions

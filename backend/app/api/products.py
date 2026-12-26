@@ -338,7 +338,7 @@ def _answered_already(p):
                              "so it was left as it is.",
                     "current": food_identity_writes.state(p),
                     # A food just added has a key the client has not seen yet.
-                    "currentName": food.name if food else None}), 409
+                    "currentFood": own_foods.brief(food) if food else None}), 409
 
 
 @bp.put("/products/<product_id>/food-identity")

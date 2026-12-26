@@ -23,6 +23,7 @@ const ARM_MS = 400
 const refused = (e) => !!e?.status && e.status < 500
 
 const plain = (name) => String(name || '').toLowerCase().replace(/\s+/g, '')
+export const isOwn = (key) => String(key || '').startsWith('own:')
 export const sameName = (a, b) => plain(a) === plain(b)
 const same = (a, b) => !!a && !!b
   && ['foodKey', 'datasetVersion', 'dismissedAt'].every((k) => (a[k] ?? null) === (b[k] ?? null))
@@ -107,7 +108,7 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
   function leftTheQueue() { total.value--; cursor-- }
 
   /** Save one answer, telling the server what this card shows. */
-  async function save(item, send, wants, kind) {
+  async function save(item, send, wants, kind, body) {
     const url = `/products/${item.product.id}/food-identity`
     const attempt = async (expected) => {
       try {
@@ -126,7 +127,10 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
       // Our own earlier tap did land; only its reply was lost. Carry on from there,
       // but let Undo go back to what the person started from.
       if (now && unsure?.item === item && unsure.wants.some((w) => w(now, e.data))) {
-        const undo = wants(now, e.data)
+        // The form may have been corrected since that tap, so send it again.
+        const added = kind === 'add' && isOwn(now.foodKey)
+        if (added) await api.put(`/own-foods/${encodeURIComponent(now.foodKey)}`, body)
+        const undo = added || wants(now, e.data)
           ? { replacing: now, added: kind === 'add' || undefined } : (await attempt(now)).undo
         return { undo: { ...undo, restore: item.state } }
       }
@@ -134,13 +138,13 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
     }
   }
 
-  async function answer(kind, send, wants, food) {
+  async function answer(kind, send, wants, food, body) {
     const item = current.value
     if (!item || busy.value || !armed.value) return
     busy.value = kind
     problem.value = ''
     try {
-      const r = await save(item, send, wants, kind)
+      const r = await save(item, send, wants, kind, body)
       last.value = { kind: kind === 'add' ? 'choose' : kind, item, food, undo: r.undo }
       if (kind === 'add') refetch()               // the next cards may suggest it
       answered.value++
@@ -170,7 +174,8 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
    *  form has to answer: a bad value, or a food of that name that is there already. */
   const add = (body) =>
     answer('add', (url, expected) => api.post(`${url}/own`, { ...body, expected }),
-      (now, data) => sameName(data?.currentName, body.name), { name: body.name.trim() })
+      (now, data) => isOwn(now.foodKey) && sameName(data?.currentFood?.name, body.name),
+      { name: body.name.trim() }, body)
 
   /** Forget the cards fetched but not shown, so they come back up to date. */
   function refetch() {
@@ -220,6 +225,8 @@ export function useFoodQueue({ armMs = ARM_MS } = {}) {
       total.value++
       cursor++
       answered.value--
+      // The food this answer added is gone again, so no card may still suggest it.
+      if (was.undo.added) foodChanged(was.undo.replacing.foodKey, null)
       dataChanged()
     }
     last.value = null

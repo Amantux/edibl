@@ -133,5 +133,5 @@ def undo(p, token) -> bool | None:
         return False                    # deleted since, so it cannot come back
     done = _replace(p, replacing, restore)
     if done and token.get("added") is True:
-        own_foods.delete_if_unused(p.group_id, replacing["food_key"])
+        own_foods.delete_if_untouched(p.group_id, replacing["food_key"])
     return done

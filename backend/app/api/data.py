@@ -112,6 +112,12 @@ def export_csv():
                     headers={"Content-Disposition": "attachment; filename=edibl-stock.csv"})
 
 
+def _food_key(product) -> str:
+    identity = product.get("foodIdentity")
+    key = identity.get("foodKey") if isinstance(identity, dict) else None
+    return key if isinstance(key, str) else ""
+
+
 @bp.post("/import")
 @owner_required
 def data_import():
@@ -138,15 +144,17 @@ def data_import():
     # Keys are new here (a key belongs to one household), so remember which food each
     # exported one became. The file is input like any other: checked the same way.
     own_key = {}
-    for entry in data.get("ownFoods") or []:
+    entries = data.get("ownFoods")
+    for entry in entries if isinstance(entries, list) else []:
         try:
-            food = own_foods.add(gid, own_foods.clean(entry))
+            food = own_foods.add(gid, own_foods.clean(entry, imported=True))
             counts["ownFoods"] += 1
         except own_foods.Duplicate as e:
             food = e.food
         except own_foods.Invalid:
             continue
-        own_key[str(entry.get("foodKey"))] = food.food_key
+        if own_foods.is_own(entry.get("foodKey")):
+            own_key[entry["foodKey"]] = food.food_key
 
     prod_by_name = {p.name: p for p in
                     db.session.query(Product).filter_by(group_id=gid).all()}
@@ -162,8 +170,7 @@ def data_import():
                         barcode=src.get("barcode") or "",
                         default_unit=src.get("defaultUnit") or "count",
                         shelf_life_days=src.get("shelfLifeDays"),
-                        food_key=own_key.get(
-                            str((src.get("foodIdentity") or {}).get("foodKey")), ""),
+                        food_key=own_key.get(_food_key(src), ""),
                         notes=src.get("notes") or "", group_id=gid)
             db.session.add(p)
             db.session.flush()

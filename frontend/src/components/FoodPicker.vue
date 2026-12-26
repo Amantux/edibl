@@ -26,7 +26,8 @@ const props = defineProps({
 const emit = defineEmits(['choose', 'form', 'changed'])
 const { query, results, status, more, retry } = useFoodSearch()
 const labelId = useId()
-const foods = computed(() => ({ idle: props.suggestions, ready: results.value })[status.value] || [])
+// `unavailable` too: the household's own foods are found without the list.
+const foods = computed(() => (status.value === 'idle' ? props.suggestions : results.value))
 
 const form = ref(null)            // { food } to edit, { initial } to add
 const trouble = ref('')

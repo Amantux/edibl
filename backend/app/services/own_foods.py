@@ -22,7 +22,7 @@ from fractions import Fraction
 from sqlalchemy.exc import IntegrityError
 
 from ..extensions import db
-from ..models import OWN_FOOD_PREFIX, OwnFood, OwnFoodMeasure, Product
+from ..models import OWN_FOOD_PREFIX, OwnFood, OwnFoodMeasure, Product, utcnow
 from . import food_reference
 from .quantity import convert_for_food_key, unit_factor
 
@@ -85,7 +85,7 @@ def all_for(gid) -> list[OwnFood]:
 
 def name_key(name: str) -> str:
     """Two spellings that differ only in case or spaces are one food."""
-    return "".join(name.casefold().split())
+    return "".join(name.casefold().split())[:255]     # case folding can lengthen it
 
 
 def _text(value, limit: int, what: str, lines: bool = False) -> str:
@@ -123,8 +123,11 @@ def _weight(value) -> Decimal:
     return round(weight, 3)
 
 
-def _measure(data) -> dict | None:
-    """One volume measure, or None when its weight was left blank."""
+def _measure(data, known) -> dict | None:
+    """One volume measure, or None when its weight was left blank.
+
+    `known(measure)` says an estimate was already one, whatever the dataset now says:
+    renaming a food must not turn "about, like flour" into something weighed."""
     if not isinstance(data, dict):
         raise Invalid("Choose a measure, like 1 cup.")
     if data.get("weight") in (None, ""):
@@ -141,15 +144,20 @@ def _measure(data) -> dict | None:
     weight = _weight(data["weight"])
     # "About the same as flour" is only true while it IS flour's figure.
     similar = data.get("similarTo")
-    if similar and weight != _similar_weight(similar, amount, unit, weight_unit):
+    if similar not in [k for _, k in SIMILAR] or not (
+            known((amount, unit, weight, weight_unit, similar))
+            or weight == _similar_weight(similar, amount, unit, weight_unit)):
         similar = None
     return {"kind": "volume", "amount": amount, "unit": unit, "weight": weight,
             "weight_unit": weight_unit, "source": "similar" if similar else "person",
             "source_ref": similar or ""}
 
 
-def clean(data) -> dict:
-    """A request body as {name, description, measures}. Raises Invalid."""
+def clean(data, food=None, imported=False) -> dict:
+    """A request body as {name, description, measures}. Raises Invalid. `food` is the
+    one being edited. An import was an estimate where it came from, so it stays one."""
+    stored = [(m.amount, m.unit, m.weight, m.weight_unit, m.source_ref)
+              for m in (food.measures if food else [])]
     if not isinstance(data, dict):
         raise Invalid("Give the food a name.")
     name = _text(data.get("name"), NAME_MAX, "name")
@@ -161,7 +169,8 @@ def clean(data) -> dict:
     return {"name": name,
             "description": _text(data.get("description"), DESCRIPTION_MAX,
                                  "description", lines=True),
-            "measures": [m for m in map(_measure, measures) if m]}
+            "measures": [m for m in (_measure(m, lambda key: imported or key in stored)
+                                     for m in measures) if m]}
 
 
 # ---- writes ----
@@ -172,7 +181,7 @@ def _named(gid, key, but=None):
 
 
 @contextmanager
-def _one_of_a_name(gid, name):
+def _one_of_a_name(gid, name, but=None):
     """Turn losing a race for a name (the unique constraint) into Duplicate, with the
     whole transaction rolled back. Not a savepoint: on SQLite one that opens the
     transaction COMMITS when it is released, and the food would outlive its match."""
@@ -180,9 +189,10 @@ def _one_of_a_name(gid, name):
         yield
     except IntegrityError:
         db.session.rollback()
-        other = _named(gid, name_key(name))
-        if other is None:
-            raise
+        other = _named(gid, name_key(name), but)
+        if other is None:       # the other constraint: two devices adding one measure
+            raise Invalid("This food was just changed on another device. "
+                          "Try again.") from None
         raise Duplicate(other) from None
 
 
@@ -208,9 +218,13 @@ def _fill(food: OwnFood, values: dict) -> None:
 
 def add(gid, values: dict) -> OwnFood:
     """A new food, NOT committed: the caller's match or import commits it."""
+    other = _named(gid, name_key(values["name"]))
+    if other is not None:                 # before the limit: this one is there already
+        raise Duplicate(other)
     if db.session.query(OwnFood).filter_by(group_id=gid).count() >= PER_HOUSEHOLD:
         raise Invalid(f"You can add at most {PER_HOUSEHOLD} foods of your own.")
-    food = OwnFood(food_key=OwnFood.new_key(), group_id=gid)
+    now = utcnow()                        # equal until it is edited: delete_if_untouched
+    food = OwnFood(food_key=OwnFood.new_key(), group_id=gid, created_at=now, updated_at=now)
     _fill(food, values)
     return food
 
@@ -225,8 +239,9 @@ def add_for(product, values: dict) -> OwnFood:
 def edit(food: OwnFood, values: dict) -> None:
     """Conversions from now on use the new measure. Stock and history hold plain
     amounts worked out when they were recorded, so nothing there changes."""
-    with _one_of_a_name(food.group_id, values["name"]):
+    with _one_of_a_name(food.group_id, values["name"], but=food.food_key):
         _fill(food, values)
+        food.updated_at = utcnow()        # a new weight alone does not touch this row
         db.session.commit()
 
 
@@ -247,9 +262,11 @@ def delete(food: OwnFood) -> None:
     db.session.commit()
 
 
-def delete_if_unused(gid, key) -> None:
+def delete_if_untouched(gid, key) -> None:
+    """For Undo: unless another product uses the food, or somebody has edited it."""
     food = get(gid, key)
-    if food is not None and _users(food).first() is None:
+    if (food is not None and food.updated_at == food.created_at
+            and _users(food).first() is None):
         db.session.delete(food)
         db.session.commit()
 
@@ -326,6 +343,14 @@ def suggest(foods, texts) -> tuple[list[dict], bool]:
 
 def _number(value):
     return None if value is None else float(value)
+
+
+def for_other_apps(food: OwnFood) -> dict:
+    """What a key only Edibl can look up means. `estimated`: the density was copied from
+    a similar food, not measured."""
+    density = grams_per_ml(food)
+    return {"name": food.name, "gramsPerMl": float(density) if density else None,
+            "estimated": any(m.source == "similar" for m in food.measures)}
 
 
 def _said(amount: str, unit: str) -> str:

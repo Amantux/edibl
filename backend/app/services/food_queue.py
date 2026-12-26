@@ -93,7 +93,8 @@ def suggestions_for(name, brand, concept, family, own=()) -> dict:
     unknown = any(judged[f["foodKey"]] for f in mine)
     return {"suggestions": (mine + listed["suggestions"])[:food_reference.SUGGESTIONS_MAX],
             "strong": exact, "withheld": False,
-            "matchedOn": listed["matchedOn"] or (mine[0]["name"] if unknown else "")}
+            "matchedOn": "" if exact else
+            listed["matchedOn"] or (mine[0]["name"] if unknown else "")}
 
 
 def _from_dataset(name, brand, concept, family, asked) -> dict:

@@ -103,6 +103,26 @@ def test_undo_keeps_a_food_another_product_uses(auth_client, app, make):
     assert _identity(auth_client, other)["status"] == "current"
 
 
+def test_undoing_an_ordinary_choice_never_deletes_a_food(auth_client, app, make):
+    pid, first = make("Paste"), make("First")
+    key = _add(auth_client, first)["foodKey"]
+    token = auth_client.put(f"{API}/products/{pid}/food-identity",
+                            json={"foodKey": key}).get_json()["undo"]
+    auth_client.delete(f"{API}/products/{first}/food-identity")
+    auth_client.post(f"{API}/products/{pid}/food-identity/undo", json=token)
+    assert _foods(app) == ["Gochujang"]
+
+
+def test_undo_keeps_a_food_somebody_has_worked_on_since(auth_client, app, make):
+    pid = make("Paste")
+    got = _add(auth_client, pid)
+    auth_client.put(f"{API}/own-foods/{got['foodKey']}",
+                    json={"name": "Gochujang", "measures": [_cup()]})
+    r = auth_client.post(f"{API}/products/{pid}/food-identity/undo", json=got["undo"])
+    assert r.status_code == 200
+    assert _identity(auth_client, pid)["status"] == "none" and _foods(app) == ["Gochujang"]
+
+
 def test_an_answer_somebody_else_gave_meanwhile_leaves_no_stray_food(auth_client, app, make):
     pid = make("Paste")
     seen = _identity(auth_client, pid)["state"]
@@ -131,7 +151,7 @@ def test_a_retry_after_a_lost_reply_names_the_food_it_made(auth_client, make):
     again = _post(auth_client, pid, expected=seen)
     assert again.status_code == 409
     assert again.get_json()["current"]["foodKey"] == made["foodKey"]
-    assert again.get_json()["currentName"] == "Gochujang"
+    assert again.get_json()["currentFood"]["name"] == "Gochujang"
 
 
 @pytest.mark.parametrize("name", ["gochujang", " GOCHU  jang "])
@@ -218,11 +238,14 @@ def test_an_own_food_must_not_contradict_the_products_name_either(auth_client, m
     _add(auth_client, make("A"), "Zzspread")
     make("Vegan Zzspread")
     assert _waiting(auth_client)["Vegan Zzspread"]["suggestions"] == []
+    # Not even when it is described so: prose is not read, and "Not vegan" is prose too.
     key = _search(auth_client, "zzspread")["items"][0]["foodKey"]
     auth_client.put(f"{API}/own-foods/{key}", json={
-        "name": "Zzspread", "description": "Vegan, made from oats"})
+        "name": "Zzspread", "description": "Not vegan. Contains whey."})
+    assert _waiting(auth_client)["Vegan Zzspread"]["suggestions"] == []
+    auth_client.put(f"{API}/own-foods/{key}", json={"name": "Vegan zzspread"})
     got = _waiting(auth_client)["Vegan Zzspread"]
-    assert [f["name"] for f in got["suggestions"]] == ["Zzspread"]
+    assert [f["name"] for f in got["suggestions"]] == ["Vegan zzspread"]
     assert got["withheld"] is False
 
 
@@ -352,6 +375,20 @@ def test_a_weight_that_is_not_the_similar_foods_is_the_persons(
     assert got["food"]["measures"][0]["source"] == "person"
 
 
+def test_an_estimate_stays_one_until_its_weight_changes(auth_client, make, monkeypatch):
+    fill = _cup(_flour(auth_client), similarTo=FLOUR)
+    key = _add(auth_client, make("A"), measures=[fill])["foodKey"]
+    # The dataset is gone, or says something else now.
+    monkeypatch.setattr(own_foods, "_similar_weight", lambda *a: None)
+
+    def save(measure):
+        return auth_client.put(f"{API}/own-foods/{key}", json={
+            "name": "Renamed", "measures": [measure]}).get_json()["measures"][0]["source"]
+    assert save(fill) == "similar"
+    assert save({**fill, "weight": "126"}) == "person"
+    assert save(fill) == "person"         # it no longer is one
+
+
 # ---- editing and deleting ----
 
 def test_editing_changes_it_for_every_product(auth_client, make):
@@ -466,25 +503,29 @@ def test_stock_says_what_an_own_key_means(auth_client, make):
     key = _add(auth_client, pid, measures=[_cup("1.2", unit="ml")])["foodKey"]
     lot = auth_client.get(f"{API}/stock").get_json()["items"][0]
     assert lot["product"]["foodIdentity"] == {
-        "foodKey": key, "datasetVersion": "", "name": "Gochujang", "gramsPerMl": 1.2}
+        "foodKey": key, "datasetVersion": "", "name": "Gochujang", "gramsPerMl": 1.2,
+        "estimated": False}
 
 
-def test_listing_stock_costs_the_same_however_many_own_foods(auth_client, app, make):
+@pytest.mark.parametrize("path", ["/stock", "/products", "/export"])
+def test_listing_costs_the_same_however_many_own_foods(auth_client, app, make, path):
     def count():
         seen = []
 
         def hook(conn, cur, statement, *a):
-            seen.append(statement)
+            if "own_food" in statement:
+                seen.append(statement)
         with app.app_context():
             engine = db.engine
         event.listen(engine, "before_cursor_execute", hook)
         try:
-            assert auth_client.get(f"{API}/stock").status_code == 200
+            assert auth_client.get(API + path).status_code == 200
         finally:
             event.remove(engine, "before_cursor_execute", hook)
         return len(seen)
     _add(auth_client, make("P0"), "Food 0", measures=[_cup()])
     few = count()
+    assert few
     for i in range(1, 6):
         _add(auth_client, make(f"P{i}"), f"Zz food {i}", measures=[_cup()])
     assert count() == few
@@ -510,3 +551,41 @@ def test_export_and_import_carry_own_foods_and_their_matches(
     assert food["measures"][0]["amount"] == "1/3" and food["measures"][0]["weight"] == 83.5
     # Again: nothing doubles.
     assert second_client.post(f"{API}/import", json=file).get_json()["imported"]["ownFoods"] == 0
+
+
+@pytest.mark.parametrize("file", [
+    {"ownFoods": [{"name": "Gochujang"}],
+     "products": [{"name": "Milk", "foodIdentity": None}, {"name": "Bread"}]},
+    {"ownFoods": 5, "products": [{"name": "Milk", "foodIdentity": "x"}]},
+    {"ownFoods": [{"name": "Gochujang", "foodKey": "usda:169640"}],
+     "products": [{"name": "Milk", "foodIdentity": {"foodKey": "usda:169640"}}]},
+    {"ownFoods": [{"name": "X", "foodKey": ["own:1"]}],
+     "products": [{"name": "Milk", "foodIdentity": {"foodKey": ["own:1"]}}]},
+])
+def test_an_edited_import_file_matches_nothing_by_accident(auth_client, app, file):
+    assert auth_client.post(f"{API}/import", json=file).status_code == 200
+    with app.app_context():
+        assert {p.food_key for p in db.session.query(Product)} == {""}
+
+
+def test_an_import_keeps_estimates_and_works_at_the_limit(
+        auth_client, second_client, app, make, gid, monkeypatch):
+    _add(auth_client, make("Paste"), measures=[_cup(_flour(auth_client), similarTo=FLOUR)])
+    file = auth_client.get(f"{API}/export").get_json()
+    monkeypatch.setattr(own_foods, "_similar_weight", lambda *a: None)
+    monkeypatch.setattr(own_foods, "PER_HOUSEHOLD", 1)
+    second_client.post(f"{API}/import", json=file)
+    food = second_client.get(f"{API}/export").get_json()["ownFoods"][0]
+    assert food["measures"][0]["source"] == "similar"
+    # A second file for the same food, with the household already at its limit.
+    file["products"][0]["name"] = "Paste two"
+    second_client.post(f"{API}/import", json=file)
+    with app.app_context():
+        p = db.session.query(Product).filter_by(name="Paste two").one()
+        assert p.food_key == food["foodKey"]
+
+
+def test_a_name_that_grows_when_folded_still_fits(auth_client, app, make):
+    _add(auth_client, make("A"), "\u0390" * 120)
+    with app.app_context():
+        assert len(db.session.query(OwnFood).one().name_key) <= 255

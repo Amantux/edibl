@@ -41,7 +41,10 @@ is shared, read-only reference data, so a household's own foods have to live in 
   `person` as soon as the weight is changed. The figures come from FoodCore. Brown sugar is
   not offered: the dataset only has it packed or loose, which differ too much to pick one.
 - **Adding and matching is one transaction**, so a refused match leaves no stray food.
-- **Nothing is inferred from the description.** Allergens stay "not checked".
+- **Nothing is inferred from the description.** Allergens stay "not checked", and a food is
+  suggested for a "vegan" product only if its *name* says so ("Not vegan" is prose too).
+- **Undoing an add deletes the food** only while nobody has edited it or used it elsewhere.
+- **Two people editing one food: the last save wins.** Accepted for one household.
 - **Deleting is two steps** and names the products that use the food. They return to the
   queue. It cannot be undone, and an older Undo that would bring the key back is refused.
 

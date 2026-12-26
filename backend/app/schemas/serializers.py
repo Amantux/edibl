@@ -195,9 +195,7 @@ def _food_identity_out(p):
     from ..services import own_foods      # local: services import models
     if own_foods.is_own(p.food_key) and p.own_food is not None:
         # No other app can look this key up, so what it means travels with it.
-        density = own_foods.grams_per_ml(p.own_food)
-        out.update(name=p.own_food.name,
-                   gramsPerMl=float(density) if density else None)
+        out.update(own_foods.for_other_apps(p.own_food))
     return out
 
 

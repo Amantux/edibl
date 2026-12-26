@@ -33,6 +33,24 @@ PROVISION_TIMEOUT = 10
 DSN_PREFIX = "postgresql+psycopg://"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect. urlopen's default handler follows 301/302/303 and
+    re-sends the Authorization header to the new Location, so a candidate that
+    answered 302 would hand the provisioning (or Supervisor) token to any host
+    it names. Returning None makes urllib raise HTTPError for the 3xx instead,
+    which the caller treats as a failed candidate."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _open(req, timeout):
+    return _OPENER.open(req, timeout=timeout)
+
+
 def _log(message: str) -> None:
     # Never logs the token or the DSN (which embed credentials).
     print(f"Edibl: pg_provision: {message}", file=sys.stderr)
@@ -47,7 +65,7 @@ def _supervisor_get(path: str):
     try:
         req = urllib.request.Request(
             f"http://supervisor{path}", headers={"Authorization": f"Bearer {token}"})
-        with urllib.request.urlopen(req, timeout=SUPERVISOR_TIMEOUT) as r:
+        with _open(req, SUPERVISOR_TIMEOUT) as r:
             return json.loads(r.read() or b"{}").get("data")
     except Exception as exc:  # noqa: BLE001 - discovery is best-effort
         _log(f"supervisor GET {path} failed: {exc}")
@@ -109,12 +127,16 @@ def _existing_sqlite_has_data() -> bool:
 
 
 def _provision(url: str, token: str):
+    from .services.url_guard import assert_url_ok
+    # The candidate URLs come from Supervisor discovery / the add-on list and
+    # carry the provisioning token: same policy module as every outbound URL.
+    assert_url_ok(url, context="provisioner")
     payload = json.dumps({"app": APP_NAME}).encode()
     req = urllib.request.Request(
         url, data=payload, method="POST",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=PROVISION_TIMEOUT) as resp:
+    with _open(req, PROVISION_TIMEOUT) as resp:
         return json.loads(resp.read() or b"{}").get("dsn")
 
 

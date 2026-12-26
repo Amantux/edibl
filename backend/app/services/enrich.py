@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 import httpx
 from flask import current_app
 
+from .url_guard import GuardRejected
+
 _LOGGER = logging.getLogger("edibl.enrich")
 _SEARCH_URL = "https://ollama.com/api/web_search"
 _TIMEOUT = 20.0
@@ -79,6 +81,10 @@ def _synthesize(fields, results, cfg=None):
         if desc:
             return {"description": desc,
                     "keywords": [str(k).strip() for k in (data.get("keywords") or []) if k]}
+    except GuardRejected:
+        if cfg is not None:
+            raise  # a job (the only caller with a cfg): fail it with the reason
+        _LOGGER.info("model synthesis refused by the URL guard, using snippet")
     except Exception as exc:  # noqa: BLE001 - fall back to raw snippet
         _LOGGER.info("model synthesis failed, using snippet: %s", exc)
     top = results[0] if results else {}

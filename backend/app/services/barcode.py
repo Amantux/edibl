@@ -155,6 +155,13 @@ def _from_product_db(code):
     base = current_app.config.get("BARCODE_DB_URL")
     if not base:
         return None
+    from .url_guard import validate_url
+    # Validated at the point of use: the URL (and the key sent to it) come from
+    # env / add-on options, which no save-time check sees.
+    ok, err = validate_url(base, context="barcode", operator_set=True)
+    if not ok:
+        _LOGGER.warning("product-DB lookup skipped: %s", err)
+        return None
     key = current_app.config.get("BARCODE_DB_KEY")
     headers = {"user_key": key, "key_type": "3scale"} if key else {}
     try:

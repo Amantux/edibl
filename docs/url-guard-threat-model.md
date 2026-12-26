@@ -1,6 +1,89 @@
 # ADR-0007: Threat model — the URL guard (SSRF) for user-influenced outbound URLs
 
-**Status:** accepted · **Date:** 2026-11-27 · **Type:** threat-model ADR (documentation-only — no guard code changed, no hardening added, idea 18 not implemented)
+**Status:** accepted, **amended 2026-12-25 (PRs #122, #126) — see "Revision 1" directly below, which supersedes the original text wherever they disagree** · **Date:** 2026-11-27 · **Type:** threat-model ADR (the original 2026-11-27 text was documentation-only)
+
+## Revision 1 — 2026-12-25 (#122, #126)
+
+> **Marked change.** Everything in this section is new. The original sections below are kept
+> as written for the record; passages they contain that this revision overturns are flagged
+> inline with **[Superseded by Revision 1]**.
+
+### The assumption that failed
+
+The original model rests on **"owner == operator"**: whoever can set an outbound URL is the
+person who runs the server, so the "real attacker" column reads *the owner via env/options*.
+That is false on an instance with **open registration**. Every registrant gets their own
+household and is its owner, and household owners can set the per-household UI overrides
+(`llm_*`, `mymeal_*`). An adversarial review (Dec 2026) turned this into three working PoCs:
+
+- the Home Assistant provider sent `SUPERVISOR_TOKEN` to any owner-chosen base URL
+  (`http://supervisor/host/reboot?`, `https://attacker.example`, …);
+- a self-registered owner pointed the myMeal URL at a LAN device and read its JSON back
+  through `/cook/suggestions`;
+- `POST /integrations/mymeal/test` echoed the target URL and exact status (a port oracle).
+
+So the model now has **two controllers**: the **operator** (env / add-on options; trusted to
+configure the server) and a **household owner** (UI overrides; *not* trusted with the
+operator's network position or credentials). Policies are now decided by **where the URL in
+effect came from**, not only by what it is.
+
+### Rules as built
+
+1. **Supervisor-token rule.** `SUPERVISOR_TOKEN` is attached **only** when the effective
+   base URL is exactly the built-in `http://supervisor/core` (`url_guard.HA_CORE_URL`;
+   `is_ha_core_url`: no port, userinfo, query or fragment, path `/core[/…]`). The
+   `homeassistant` provider ignores any stored, env or per-run base URL at use, and a custom
+   one is refused at save (422). The guard trusts that exact URL over plain HTTP only when
+   `SUPERVISOR_TOKEN` is set; there is **no** address-range allowance for the LLM guard.
+   Dot segments are refused in it, and this provider follows no redirects.
+   **Operator-credential rule.** The same holds for `EDIBL_LLM_API_KEY` and
+   `EDIBL_MYMEAL_TOKEN`: an operator credential goes only to the URL the operator
+   configured (for the LLM, the configured provider's default when no URL is set). A UI or
+   per-request URL gets only a UI-saved or per-request credential
+   (`assistant._finish_cfg`, `integrations._mymeal_conn`).
+2. **No query/fragment in a base URL.** The app appends a path to the LLM base URL, the
+   connected-app URL and the MCP API base; a `?`/`#` would swallow it, so both are refused at
+   save and at use. A redirect *target* may carry a query string.
+3. **Provenance rule (connected-app URL).** `integrations._mymeal_conn()` reports whether the
+   URL in effect is a household UI override or operator-set (env). Plain HTTP is allowed to
+   loopback; as an add-on, to the Supervisor's add-on container range `172.30.33.0/24`
+   (`supervisor/const.py:70-72` @ `2fe5dc97`; the gateway/Supervisor/DNS addresses in
+   `172.30.32.x`, `docker/network.py:183-210`, are excluded) plus `fd0c:ac1e:2100::/48` only
+   beside such a v4; and to any other RFC1918 / `fc00::/7` address **only when operator-set**.
+   Public plain HTTP is refused. HTTPS is allowed except to the never-allowed addresses.
+   HomeHoard (env only) and the discovery probe (Supervisor-listed names, no token) are
+   operator-level. Sibling errors return the status class at most.
+4. **Never-allowed addresses (all contexts, any scheme, any opt-in):** link-local,
+   unspecified, multicast, reserved (loopback excluded from the reserved test). Every
+   resolved address is judged; one refused address refuses the URL.
+5. **Per-context table** (`url_guard.validate_url`): `llm` (loopback; HA core URL as an
+   add-on; private networks + `100.64/10` with `LLM_ALLOW_INSECURE_LAN`), `sibling` (rule 3),
+   `provisioner` / `barcode` (loopback or a private network), `mcp` (loopback, a private
+   network or `100.64/10`). "Private network" means RFC1918 **or** `fc00::/7` everywhere.
+6. **Redirect rule (LLM client).** The initial request gets the base URL's own verdict;
+   every hop is re-checked against the base URL's policy and
+   credentials are stripped on any origin change (scheme, host or port); at most 5 hops. On
+   top: if the base URL has **any** global address, a hop to a different host must resolve
+   only to global addresses; and a hop may never land on loopback or the Home Assistant
+   network (`172.30.32.0/23`, `fd0c:ac1e:2100::/48`) unless the base itself resolves only to
+   that same kind of address. The sibling client never follows redirects; the Postgres
+   provisioner uses an opener that refuses every 3xx (urllib's default re-sent the token).
+7. **Errors.** A refusal is `GuardRejected` (code `ssrf_blocked`) with a curated reason; a
+   connect failure to an allowed LLM endpoint is `EndpointUnreachable` (`connect_failed`),
+   never labelled a refusal. AI jobs translate a refusal, up front or mid-job, to `JobError`
+   carrying the reason.
+   The LAN opt-in is suggested only when enabling it would change the verdict.
+
+### Still not shipped
+
+- **Pinned-address connections are not shipped.** The guard resolves at check time and the
+  connection resolves again, so **DNS rebinding remains an accepted residual**, per hop as
+  well. The kill criterion below still governs pinning.
+- A household owner on an add-on install can still reach **any** add-on in
+  `172.30.33.0/24` over plain HTTP with the sibling token (narrowing it to the discovered
+  myMeal needs discovery state at use time).
+- The discovery debug endpoint reports `selfHostname` and per-candidate status.
+
 
 ## Context
 
@@ -41,7 +124,7 @@ documentation-only: no guard code changed, no hardening added, idea 18 not imple
 | Callsite | `backend/app/services/assistant.py` — `_cfg()` resolves the effective base URL (per-group UI override `llm_base_url` > app config `LLM_BASE_URL` > provider default `_DEFAULTS`); the outbound calls are `_loop_openai_style`, `_stream_openai_style`, `_loop_anthropic`, `_relay_homeassistant` → `_complete`, `_complete_vision`, and `_fetch_models`. |
 | Guard | `backend/app/services/url_guard.llm_url_ok` via `services/assistant._assert_base_url_ok(cfg)` (raises `ValueError("refusing to reach that base URL: …")`), invoked from `run_chat`, `run_chat_stream`, `_complete`, `_complete_vision`; `job_cfg(...)` validates a per-run `baseUrl`; `_fetch_models` validates before constructing the httpx client. |
 | Controller (owner via env / options / settings) | Provider/base URL via env (`EDIBL_LLM_*`) / add-on options (`llm_*`) / per-household UI overrides (`llm_*`) > env > built-in defaults (`ollama → http://localhost:11434`, `openai → https://api.openai.com/v1`, `anthropic → https://api.anthropic.com`, `homeassistant → http://supervisor/core`). |
-| Real attacker | The owner / operator through the env/add-on-options path (which bypasses save-time checks); **not** an untrusted third party. |
+| Real attacker | The owner / operator through the env/add-on-options path (which bypasses save-time checks); **not** an untrusted third party. **[Superseded by Revision 1]** — with open registration a household owner is not the operator. |
 | Residual risks (accepted) | (1) only link-local is blocked — loopback + private LAN are allowed, deliberately; (2) no DNS-rebinding hardening → **accepted residual** (documented in `llm_url_ok`); (3) blank base URL → allowed, falls back to the configured default; (4) unresolvable host → allowed, the real request fails later. |
 | Accepted env/options bypass | The guard runs at the **point of use**, not only at save time; the save-time layers live in `backend/app/api/assistant.py` (`PUT /assistant/settings`, `PUT /assistant/job-settings`, `POST /assistant/models`). |
 
@@ -52,7 +135,7 @@ documentation-only: no guard code changed, no hardening added, idea 18 not imple
 | Callsite | `backend/app/services/integrations.py` — `_url_blocked(base_url)` delegates to `llm_url_ok(base_url or "")`; `_get` / `_write` refuse before building a token-bearing httpx client. |
 | Controller (owner via env / options / settings) | UI override `mymeal_url` (per household) > env `EDIBL_MYMEAL_URL`; token via `EDIBL_MYMEAL_TOKEN`. |
 | Real attacker | The owner through the env/add-on-options path that bypasses the save-time check (`PUT /api/v1/integrations/mymeal` does validate at save, but env/add-on options never pass through it). |
-| Residual risks (accepted) | (1) private LAN is allowed **deliberately** — a sibling add-on legitimately runs on the private LAN; (2) link-local is blocked. |
+| Residual risks (accepted) | (1) private LAN is allowed **deliberately** — a sibling add-on legitimately runs on the private LAN; (2) link-local is blocked. **[Superseded by Revision 1]** — private plain HTTP only when operator-set; from the UI only loopback and the add-on range. |
 | Accepted env/options bypass | The guard runs at the **point of use** (before the bearer token is attached). |
 
 ### C3 — Sibling HomeHoard URL
@@ -65,7 +148,7 @@ documentation-only: no guard code changed, no hardening added, idea 18 not imple
 | Residual risks (accepted) | Same as C2 (private LAN allowed deliberately; link-local blocked). |
 | Accepted env/options bypass | Guard at the point of use via `_get` / `_write`. |
 
-### C4 — Barcode product-database URL (no guard yet)
+### C4 — Barcode product-database URL (no guard yet) **[Superseded by Revision 1 — now guarded, context `barcode`]**
 
 | Field | Value |
 |---|---|
@@ -81,7 +164,7 @@ documentation-only: no guard code changed, no hardening added, idea 18 not imple
 |---|---|---|
 | Web search (`services/enrich.py`) | Fixed `https://ollama.com/api/web_search` + `EDIBL_OLLAMA_SEARCH_KEY | No user-influenced URL; out of the guard's threat model. |
 | HA notification push (`services/ha.py`) | Fixed internal `http://supervisor` | Internal hop; not user-influenced. |
-| MCP server → own REST API (`backend/edibl_mcp.py`) | `EDIBL_MCP_API` (internal) | Internal service-to-service hop; not an external SSRF target. |
+| MCP server → own REST API (`backend/edibl_mcp.py`) | `EDIBL_MCP_API` (internal) | Internal service-to-service hop; not an external SSRF target. **[Superseded by Revision 1 — now guarded at start-up, context `mcp`]** |
 | HA custom integration → Edibl (`custom_components/edibl`) | User-configured host (`CONF_HOST`, default `http://homeassistant.local:7746`) via aiohttp | Outbound from Home Assistant; from Edibl's threat-model perspective it is inbound. Adjacent only. |
 | e2e / add-on Supervisor registration | Fixed / internal (`http://supervisor`) | Test/ops tooling; not user-influenced. |
 
@@ -109,6 +192,9 @@ only** and to allow **loopback + private LAN**, and that policy is mirrored by t
   per-callsite rather than applied uniformly across the LLM and sibling callsites.
 
 ## Kill criterion
+
+**[Revision 1]** The premise below was *not* confirmed (see "The assumption that failed"); redirect
+handling was therefore shipped. Pinned-address connections still are not.
 
 If the threat model is confirmed as **“owner configures their own endpoint”**, further hardening
 (redirect handling, DNS-rebinding resistance, pinned-address connections) is **gated on evidence

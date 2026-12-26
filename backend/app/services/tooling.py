@@ -38,22 +38,28 @@ def _confidence(value) -> float:
 def _job_cfg_or_raise(gid, kind, opts):
     """Config for an organize job, honouring per-run opts > the stored "Background"
     async preference > the chat provider (see assistant.job_cfg)."""
-    from .jobs import JobError
-    cfg = assistant.job_cfg(gid, kind, opts)
+    from .jobs import JobError, guarded_job_cfg
+    cfg = guarded_job_cfg(gid, kind, opts)
     if cfg["provider"] not in assistant._PROVIDERS:
         raise JobError("No LLM provider configured (set one in Settings).")
     return cfg
 
 
 def _complete_obj(cfg, system, user, purpose) -> dict:
-    """One completion → parsed JSON object, or {} on any failure. ``purpose``
-    labels the call in the household's usage ledger."""
+    """One completion → parsed JSON object, or {} on a model failure. A guard
+    refusal (a refused redirect hop, a withheld key) is not one: every item would
+    hit it, so it fails the job with its reason. ``purpose`` labels the call in
+    the household's usage ledger."""
+    from .jobs import JobError
+    from .url_guard import GuardRejected
     try:
         reply = assistant._complete(cfg, system, user, purpose)
         s, e = reply.find("{"), reply.rfind("}")
         if s != -1 and e > s:
             data = json.loads(reply[s:e + 1])
             return data if isinstance(data, dict) else {}
+    except GuardRejected as exc:
+        raise JobError(exc.reason) from exc
     except Exception as exc:  # noqa: BLE001 - best-effort
         _LOGGER.info("completion failed: %s", exc)
     return {}

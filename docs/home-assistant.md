@@ -110,10 +110,10 @@ llm_model:    llama3.1
 
 # That http:// URL points at your LAN, and Edibl refuses plain HTTP off
 # loopback by default. The owner opt-in accepts it: http:// is then allowed
-# on loopback and the private LAN (10/8, 172.16/12, 192.168/16) — prompts
-# and API keys travel unencrypted, and the Data page shows a warning banner
-# while it's on. Link-local / cloud-metadata (169.254.x.x) stays blocked
-# either way.
+# on loopback, the private LAN (10/8, 172.16/12, 192.168/16, fc00::/7) and the
+# 100.64/10 CGNAT space Tailscale uses — prompts and API keys travel
+# unencrypted, and the Data page shows a warning banner while it's on.
+# Link-local / cloud-metadata (169.254.x.x) stays blocked either way.
 llm_allow_insecure_lan: false   # set true for the http:// LAN example above
 
 # OpenAI (or any OpenAI-compatible endpoint):

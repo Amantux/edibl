@@ -31,6 +31,7 @@ import time
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+from app.services.url_guard import assert_url_ok
 from app.settings import load_settings
 
 # Resolved through the one registry, not raw os.environ: this is a separate
@@ -42,6 +43,9 @@ _SETTINGS = load_settings()
 API = _SETTINGS.mcp_api
 TOKEN = _SETTINGS.MCP_API_TOKEN or None
 _HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
+# The API base is operator-configurable (EDIBL_MCP_API) and every tool call
+# carries the token to it: refuse a disallowed target loudly at start-up.
+assert_url_ok(API, context="mcp")
 _HTTP = httpx.Client(base_url=API, headers=_HEADERS, timeout=10)
 
 _fastmcp_kwargs = {}

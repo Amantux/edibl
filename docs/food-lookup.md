@@ -25,16 +25,16 @@ busy.
 ```json
 {
   "query": {"name": "Tahini", "brand": "Sunita", "category": "condiment", "barcode": ""},
-  "description": {"text": "A paste of ground sesame seeds, used in dressings.", "sources": ["s1"]},
+  "description": {"text": "Sesame paste", "sources": ["s1"]},
   "measures": [
     {"amount": 1, "unit": "tbsp", "grams": 15, "gramsPerMl": 1.014,
-     "quote": "1 tbsp (15 g)", "verified": true, "conflict": false, "sources": ["s1"]}
+     "quote": "Serving size 1 tbsp (15 g)", "verified": true, "conflict": false, "sources": ["s1"]}
   ],
   "weights": [
     {"per": "pack", "item": null, "kind": "net", "grams": 280,
      "quote": "Net weight 280 g", "verified": true, "conflict": false, "sources": ["s1"]},
     {"per": "item", "item": "cookies", "kind": null, "grams": 11.33,
-     "quote": "3 cookies (34 g)", "verified": true, "conflict": false, "sources": ["s1"]}
+     "quote": "Serving size 3 cookies (34 g)", "verified": true, "conflict": false, "sources": ["s1"]}
   ],
   "otherNames": [{"name": "Sesame paste", "sources": ["s1"]}],
   "foods": [{"foodKey": "usda:169640", "name": "Honey", "datasetVersion": "SR Legacy 2018-04",
@@ -51,14 +51,22 @@ busy.
 ```
 
 - Every key is always there. Lists can be empty and `description` can be null.
+- `description` is a suggestion: Open Food Facts' English generic name, or its most exact
+  category. Null without a barcode hit, and when the words make a claim about diet,
+  allergens, health, age or safety. **A description written by AI, or taken from the web,
+  is not built.**
+- `otherNames` come only from Open Food Facts and FoodCore, never from web text.
 - `unit` is `tsp`, `tbsp`, `cup`, `fl oz`, `ml` or `l`. `amount` can be a part (0.25 cup).
+  When the source says how much its cup or spoon holds and that is not the US size, the
+  row is in `ml`: "1 tbsp (20 ml) honey = 28 g" is 20 ml, 28 g.
 - `per` is `item` (grams for one; `item` is the source's own word, which may be a
   plural) or `pack` (`kind` is `net` or `drained`, never mixed).
 - `verified` true: code found the quoted words, with that number and unit, in the text
   the source returned (or it is FoodCore's). It does not mean the source is right.
-  **False: only a model has seen it**, which is so for every label photo and for OpenAI
-  answers that came without page snippets. Show those as "check this".
-- `quote` is only the words the number was read from. It is null for FoodCore.
+  **False: only a model has seen it** (every label photo, and OpenAI answers that came
+  without page snippets), **or the page is about this brand's food but says more than its
+  name**, so it may be another variety. Show those as "check this".
+- `quote` is the whole statement, exactly as in the source. It is null for FoodCore.
 - `conflict` true: another row disagrees by more than 15%. Both are listed, never an
   average. Measures are compared by `gramsPerMl`, whatever the unit.
 - Rows come best source first: packet, photo, FoodCore, web.
@@ -73,20 +81,36 @@ busy.
   page whose title does shows its host name. Only `query.name` can hold such words, when
   they are part of the product's own name.
 
-A number is kept only if every word around it is a known measuring word or part of the
-food's own name, and the statement names the food in full, or names none and the page
-title is about this food alone. So "1 cup of peanut butter" says nothing about butter, nor
-does "serving size 1 cup" on a page titled "Lemon tahini dressing" about tahini. Expect
-gaps more often than wrong rows; a person still has to check every row.
+A web page's number is kept only when a whole sentence or label line is one of these,
+with nothing before or after it:
 
-`status.<source>.status` is `ok`, `empty` (looked, found nothing), `skipped` or
-`failed`. `message` can be shown as it is. Reasons:
+- `1 cup [of] FOOD (340 g)`, or with `=`, `is`, `equals` or `weighs`
+- `Serving size 1 tbsp (21 g)`
+- `1 FOOD (50 g)`, `2 FOOD = 100 g`, `Serving size 3 FOOD (34 g)`, when the food itself is counted
+- `Net weight 340 g`, `Drained weight 240 g`, `340 g ℮`
+
+FOOD is the product's name, no more and no less. The two label lines do not name the food,
+so there the page title has to, and say nothing else. A number is also dropped when:
+
+- the title, or what stands before it, says anything but the food's name, measuring words
+  and other rows of a table ("How much sugar is in honey?", "Cooked rice", "UK cups");
+- for a sentence that names the food, anything but such words or label lines follows it
+  ("The real figure is 340 g.");
+- a nutrient, another country's cup or a cooked state is named anywhere before it;
+- the page gives a second, different figure for the same thing, or is about several packs.
+
+So expect far more gaps than rows. A person still has to check every row: a page can be
+wrong.
+
+`status.<source>.status` is `ok`, `partial` (the search stopped early; what it found is
+there), `empty` (looked, found nothing), `skipped` or `failed`. `message` can be shown as it is. Reasons:
 
 | Status | `reason` |
 |---|---|
 | skipped | `not_asked`, `no_barcode`, `barcode_lookup_off`, `reference_unavailable`, `no_name`, `no_provider`, `search_unsupported`, `photo_unsupported`, `budget_reached` |
 | empty | `not_found`, `no_standard_food`, `no_results` |
-| failed | `key_refused`, `server_not_allowed`, `request_refused`, `provider_busy`, `provider_error`, `unreachable`, `timeout`, `unreadable_answer` |
+| partial | `search_incomplete` |
+| failed | `key_refused`, `search_key_refused`, `server_not_allowed`, `request_refused`, `provider_busy`, `provider_error`, `unreachable`, `timeout`, `unreadable_answer` |
 
 ## Which search is used
 

@@ -121,20 +121,26 @@ Assistant add-on the first Home Assistant user to open Edibl is the owner instea
   expose the app. Set `EDIBL_ALLOW_REGISTRATION=false` afterwards if nobody else
   should have an account. Everyone who registers later gets a separate household.
 - **Turning authentication on for an install that ran with `EDIBL_DISABLE_AUTH=true`**
-  works the same way: the first account takes over the existing food. Register
-  before anyone else can reach the app. Also review **Settings → API keys**: keys
-  made while authentication was off still work.
-- **"Household split" in the startup log** means an earlier version gave you a
-  household of your own while MCP kept acting on an empty one. Edibl does not merge
-  them. Your way out is a fresh install that imports your food:
-  1. Signed in as yourself, export the JSON from the **Data** page.
-  2. Stop Edibl and move its data directory aside. Keep it: it is your backup. With
-     Postgres, point Edibl at a new empty database as well.
-  3. Start Edibl, register first, and import the JSON.
+  works the same way: the first account takes over the existing food, unless someone
+  already registered while it was off (see the next point). Register before anyone
+  else can reach the app. Also review **Home Assistant → Access & keys**: keys made
+  while authentication was off still work.
+- **"Household split" in the startup log** means the MCP server and the integration
+  key act on one household and your account is in another. Edibl does not merge them.
+  The way out is a fresh install that imports your food:
+  1. Export the JSON from the **Database** page of your account. If food is missing
+     there, it is in the other household: export that one too, with the key stored in
+     `.integration_token` in the data directory:
+     `curl -H "Authorization: Bearer <key>" http://localhost:7746/api/v1/export`
+  2. Stop Edibl and move its data directory aside. **Keep it**: the export is not a
+     full backup. With Postgres, also point Edibl at a new empty database.
+  3. Start Edibl, register first, and import each JSON file.
 
-  The export holds locations, products, current stock and the shopping list. It does
-  **not** hold consumption history, settings, API keys or other people's accounts,
-  and nested locations come back flat.
+  The import restores names, amounts, dates of purchase and expiry, and the shopping
+  list. It **loses** nested locations, use-by and opened dates, whether a package is
+  open, label allergens, nutrition, minimum quantities, custom units, meal plans,
+  history, settings, API keys and other accounts. An amount recorded as "some" comes
+  back as 1. If that matters more than a working MCP server, stay split.
 
 ## Home Assistant
 

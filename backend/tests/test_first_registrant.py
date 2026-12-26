@@ -319,6 +319,12 @@ def test_switching_auth_off_again_keeps_open_mode_usable(boot):
     open_client = boot(DISABLE_AUTH=True).test_client()
     assert _gid(open_client) == op_gid
     assert open_client.get("/api/v1/tokens").status_code == 200   # owner surface
+    assert open_client.post("/api/v1/tokens", json={"scope": "debug"}).status_code == 201
+
+    # ...and that does not outlive open mode.
+    tok = _token_client(boot())
+    assert tok.get("/api/v1/tokens").status_code == 403
+    assert not _is_instance_admin(tok)
 
 
 def test_home_assistant_addon_is_unchanged(boot, monkeypatch):
@@ -371,6 +377,29 @@ def test_unclaimed_household_with_data_is_named_at_startup(boot, caplog):
     assert not _boot_warnings(boot, caplog, ALLOW_REGISTRATION=False)
     _join(app, "op@x.test")
     assert not _boot_warnings(boot, caplog)      # claimed
+
+
+def test_no_household_warning_on_the_home_assistant_addon(boot, caplog, monkeypatch):
+    app = boot()
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "x")
+    _token_client(app).post("/api/v1/stock", json={"name": "Rice", "quantity": 1,
+                                                   "unit": "kg"})
+    assert not _boot_warnings(boot, caplog)      # unclaimed, with data
+    _join(app, "lan@x.test")
+    assert not _boot_warnings(boot, caplog)      # split
+
+
+def test_split_way_out_recovers_food_from_either_side(boot):
+    """The README's steps: /export works with the integration key as well as a
+    login, and /import adds to what the account already has."""
+    app = boot(DISABLE_AUTH=True)
+    app.test_client().post("/api/v1/stock", json={"name": "Rice", "quantity": 1,
+                                                  "unit": "kg"})
+    op = _join(app, "op@x.test")                 # registered while open: split
+    op.post("/api/v1/stock", json={"name": "Milk", "quantity": 1, "unit": "count"})
+    dump = _token_client(app).get("/api/v1/export").get_json()
+    assert op.post("/api/v1/import", json=dump).status_code == 200
+    assert sorted(_stock(op)) == ["Milk", "Rice"]
 
 
 def test_two_ordinary_households_do_not_warn(boot, caplog):

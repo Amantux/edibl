@@ -13,6 +13,7 @@ from passlib.hash import bcrypt
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
+from sqlalchemy.orm.attributes import set_committed_value
 
 from .extensions import db
 from .logsafe import scrub
@@ -178,8 +179,9 @@ def claim_synthetic_household() -> Group | None:
 
 def household_warning() -> str | None:
     """A startup warning when nobody can administer this instance, or when the
-    next person to register would take over existing data. Reads only."""
-    if current_app.config["DISABLE_AUTH"]:
+    next person to register would take over existing data. Reads only. Silent on
+    the HA add-on, where ownership comes from HA users and the advice is wrong."""
+    if current_app.config["DISABLE_AUTH"] or os.environ.get("SUPERVISOR_TOKEN"):
         return None
     synthetic = db.session.query(User).filter_by(email=DEFAULT_EMAIL).first()
     if synthetic is None or db.session.query(User.id).filter(
@@ -187,14 +189,13 @@ def household_warning() -> str | None:
         return None
     if db.session.query(Group.id).filter(Group.id != synthetic.group_id).first():
         return ("Household split: the integration key and MCP server act on a "
-                "household no person belongs to, so they do not see your food, and "
-                "nobody may be instance administrator. Edibl does not merge "
-                "households by itself; see \"The first account\" in README.md for "
+                "household no person belongs to, not on the household of any "
+                "account, and there may be no instance administrator. Edibl does "
+                "not merge households by itself; see \"The first account\" in README.md for "
                 "the way out.")
     has_data = any(db.session.query(m.id).filter_by(group_id=synthetic.group_id).first()
                    for m in (Product, ShoppingItem))
-    if (has_data and current_app.config["ALLOW_REGISTRATION"]
-            and not os.environ.get("SUPERVISOR_TOKEN")):
+    if has_data and current_app.config["ALLOW_REGISTRATION"]:
         return ("Household data exists but nobody has registered. The first account "
                 "created takes over that data and becomes instance administrator: "
                 "register now, or set EDIBL_ALLOW_REGISTRATION=false.")
@@ -205,14 +206,16 @@ def _default_user() -> User:
     user = db.session.query(User).filter_by(email=DEFAULT_EMAIL).first()
     if user:
         _rotate_known_backdoor_password(user)
-        # A migrated single-user install stays the owner — but once a registrant
-        # has adopted the household (claim_synthetic_household), re-minting the
-        # token must not make this user a second owner. Open mode still needs it:
-        # there this user is everyone.
-        if not user.is_owner and (current_app.config["DISABLE_AUTH"]
-                                  or not _has_other_owner(user)):
-            user.is_owner = True
-            db.session.commit()
+        if not user.is_owner:
+            if not _has_other_owner(user):  # a migrated single-user install
+                user.is_owner = True
+                db.session.commit()
+            elif current_app.config["DISABLE_AUTH"]:
+                # A registrant adopted this household (claim_synthetic_household).
+                # In open mode this user is everyone and needs owner rights, but
+                # only for this request: stored, they would outlive open mode and
+                # leave the integration token a second owner.
+                set_committed_value(user, "is_owner", True)
         return user
     # Concurrency-safe: several first-load requests can race to create the shared
     # local user. Let one win; the losers roll back and re-read the winner's row

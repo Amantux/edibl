@@ -204,8 +204,7 @@ def test_reminting_a_lost_token_does_not_promote_the_synthetic_user(boot, tmp_pa
 
 
 def test_adoption_kills_the_old_backdoor_password(boot):
-    # An old install's synthetic row can still hold the literal "unused": the
-    # boot path reuses a live token without re-reading (and healing) the user.
+    # Asserts on the stored hash: login refuses this password by itself.
     app = boot()
     with app.app_context():
         u = db.session.query(User).filter_by(email=DEFAULT_EMAIL).one()

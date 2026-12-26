@@ -203,7 +203,7 @@ def claim_synthetic_household() -> Group | None:
     if claimed.rowcount != 1:
         return None
     user = db.session.query(User).filter_by(email=DEFAULT_EMAIL).one()
-    # An old install may still hold the known backdoor password; see above.
+    # Whatever password this account had ends with the claim.
     user.password_hash = hash_password(secrets.token_urlsafe(32))
     return user.group
 

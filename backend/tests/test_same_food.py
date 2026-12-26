@@ -227,6 +227,81 @@ def test_stock_can_be_added_without_the_food_list(auth_client, stock, monkeypatc
     assert ids[0] == ids[1]
 
 
+CLAIMS = """vegan|plant based|plant-based|dairy free|dairy-free|gluten free|gluten-free|GF|free from
+FreeFrom|free-from|wheat free|lactose free|nut free|egg free|soy free|soya free|meat free|vegetarian
+veggie|decaf|decaff|decaffeinated|caffeine free|alcohol free|alcohol-free|0.0|0.0%|0,0%|0,0
+non-alcoholic|no alcohol|dealcoholised|zero alcohol|sugar free|no sugar|no added sugar|unsweetened
+zero sugar|diet|zero|low salt|reduced salt|no salt|low sodium|halal|kosher|keto|diabetic|low carb
+sans gluten|glutenfrei|laktosefrei|senza glutine|sin gluten|zuckerfrei|alkoholfrei|meatless|goat|oat
+soya|coconut|substitute|alternative|wholemeal|low lactose|reduced sugar""".replace("\n", "|").split("|")
+FOODS = """milk|butter|cheese|yogurt|cream|eggs|bread|flour|pasta|rice|sugar|salt|honey|jam|coffee|tea
+tea bags|beer|wine|gin|cider|cola|soup|cereal|stock|mince|bacon|sausages|chocolate|crackers
+mayonnaise|ice cream|orange juice""".replace("\n", "|").split("|")
+
+
+@pytest.mark.parametrize("claim", CLAIMS)
+def test_a_word_that_decides_counts_in_the_brand_too(claim):
+    passed = [(food, brand) for food in FOODS for brand in (claim, f"Tesco {claim}", f"{claim} Kitchen")
+              if same_food.compare(food, food.capitalize(), brand) >= same_food.SAME_FOOD]
+    assert passed == []
+
+
+@pytest.mark.parametrize("plain, without", [
+    ("beer", "Beer 0.0"), ("beer", "Heineken 0.0 Beer"), ("red wine", "Red Wine 0.0%"),
+    ("lager", "Lager 0,0%"), ("wine", "Wine 0%"), ("beer", "Beer 0.5%"),
+    ("beer", "Non-alcoholic beer"), ("wine", "Dealcoholised wine")])
+def test_without_alcohol_is_another_drink_both_ways(plain, without):
+    assert same_food.compare(plain, without) == same_food.compare(without, plain) == same_food.DIFFERENT
+
+
+def test_zero_of_something_else_is_not_said_of_alcohol():
+    assert same_food.compare("alcohol-free beer", "Beer 0,0%") == same_food.SAME_WORDS
+    for need, name in [("beer", "Beer 5.0%"), ("beer", "Beer 10.0%"), ("yogurt", "Yogurt 0%")]:
+        assert same_food.compare(need, name) >= same_food.SAME_FOOD, name
+    assert "free:alcohol" not in same_food.said_by("Milk 0.0% fat").claims
+    assert "free:alcohol" not in same_food.said_by("Cola 0% sugar").claims
+
+
+@pytest.mark.parametrize("name, brand", [
+    ("Beer", "Lucky Saint"), ("Wine", "Eisberg"), ("Gin", "Seedlip"), ("Salt", "LoSalt"),
+    ("Sugar", "Truvia"), ("Bread", "Udi's"), ("Sausages", "Tofurky"),
+    ("Beer", "Somebody"), ("Wine", "Somebody"), ("Sugar", "Somebody"), ("Salt", "Somebody"),
+    ("Coffee", "Somebody"), ("Cola", "Diet Coke")])
+def test_a_brand_that_may_make_a_special_version_is_asked(name, brand):
+    assert same_food.compare(name, name, brand) == same_food.UNSURE
+
+
+@pytest.mark.parametrize("need, name", [
+    ("ginger", "Ground Ginger"), ("ground ginger", "Ginger"), ("coriander", "Ground Coriander"),
+    ("parsley", "Dried parsley"), ("pasta", "Penne"), ("pasta", "Spaghetti")])
+def test_a_person_says_whether_this_form_will_do(need, name):
+    assert same_food.compare(need, name) == same_food.UNSURE
+
+
+@pytest.mark.parametrize("need, name, brand", [
+    ("chopped tomatoes", "Chopped Tomatoes in Tomato Juice", ""), ("tuna", "Tuna in brine", ""),
+    ("beef mince", "Lean Beef Steak Mince 5% Fat", ""), ("parmesan", "Parmigiano Reggiano", ""),
+    ("oregano", "Dried Oregano", ""), ("cumin", "Ground Cumin", ""), ("eggs", "Eggs", "St Ewe"),
+    ("salt", "Salt", "Maldon"), ("dried parsley", "Parsley", "Schwartz")])
+def test_the_usual_way_to_buy_it_counts(need, name, brand):
+    assert same_food.compare(need, name, brand) >= same_food.SAME_FOOD
+
+
+@pytest.mark.parametrize("need, name", [
+    ("pasta", "Gluten free penne"), ("pasta", "Red lentil penne"), ("penne", "Spaghetti"),
+    ("sardines", "Sardines in tomato juice")])
+def test_a_form_that_is_another_food_stays_missing(need, name):
+    assert same_food.compare(need, name) == same_food.DIFFERENT
+
+
+def test_ordinary_beer_is_not_taken_for_alcohol_free_beer(auth_client, stock):
+    lot = stock("Beer")
+    auth_client.post(f"{API}/integrations/mymeal/plan", json={"items": [
+        {"name": "beer 0.0", "quantity": 1, "unit": "g"}]})
+    auth_client.post(f"{API}/plan/cook")
+    assert _left(auth_client, lot) == 1000
+
+
 def test_a_maker_of_replacements_in_the_name_is_asked_about():
     assert same_food.compare("butter", "Pure Butter") == same_food.UNSURE
 

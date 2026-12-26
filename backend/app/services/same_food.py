@@ -42,7 +42,7 @@ def _set(text: str) -> frozenset:
 
 
 # "Cheddar style" may be made of anything, and only a recipe says "to taste".
-_HARMLESS = food_claims._HARMLESS - {"style", "taste"}
+_HARMLESS = food_claims._HARMLESS - {"style", "taste"} | {"reggiano"}
 
 # Preparation, wherever it is said. What a recipe asks for may say more: "butter, melted".
 _PREPARED = _set("boneless skinless peeled pitted cored cubed halved quartered crushed "
@@ -286,16 +286,21 @@ nush | beyond meat | beyond | impossible | gardein | vivera | miyokos | rude hea
 sproud | moma | rebel kitchen | ripple | wunda | naturli | earth balance | pure butter | follow your heart
 applewood | sheese | greenvie | coconut collaborative | forager | meatless farm | this isnt
 heura | lightlife | vegenaise | just egg | freee | genius | banza | explore cuisine | minor figures | cauldron
-vitasoy | sojade | glebe farm
+vitasoy | sojade | glebe farm | tofurky | squeaky bean | dandies | freedom mallows | udis | clives
+lucky saint | eisberg | seedlip | athletic brewing | big drop | lyres | nozeco
+canderel | truvia | losalt | lo salt
 """.strip().splitlines() for m in line.split("|")]
 _MAKER = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(m) for m in _MAKERS))
 
-# Foods with a common twin made without milk, meat, egg or wheat.
+# Foods with a common twin made without milk, meat, egg, wheat, alcohol, sugar, sodium or
+# caffeine. An unlisted brand on one of them is a question: no list of makers is complete.
 _REPLACED = _set("""milk butter cheese cream creme yogurt custard ghee cheddar parmesan mozzarella
 feta brie ricotta halloumi mascarpone gouda mince beef pork chicken turkey bacon ham sausage burger
 meatball nugget fish tuna salmon prawn shrimp egg mayonnaise honey flour bread roll wrap tortilla
 pasta spaghetti penne fusilli macaroni linguine lasagne noodle couscous cracker biscuit cookie cake
-pastry pizza chocolate oat pesto gravy stock soy""")
+pastry pizza chocolate oat pesto gravy stock soy
+beer lager ale stout ipa cider wine prosecco cava champagne sangria gin rum vodka whisky whiskey
+tequila spirit liqueur aperitif cocktail vermouth sugar sweetener salt coffee espresso""")
 
 # Words of the reference foods' names that name no food, so a difference in them is a
 # question and not an answer. (food_claims.food_words() has every word of those names.)
@@ -336,14 +341,14 @@ well welsh west whipped whipping whole wild wing winter without yellow york youn
 """) - _set("sweet thai spread nectar roma barbecue rose cooking condensed cured")
 # Said by hardly any reference food, and still no brand.
 _DECIDES = food_claims._ALSO_FOODS | _set("""
-halal kosher decaf decaffeinated keto diabetic unsweetened pasteurised pasteurized unpasteurised
+halal kosher decaf decaff decaffeinated caffeine alcohol keto diabetic unsweetened pasteurised pasteurized unpasteurised
 unpasteurized unhomogenised wholewheat wholemeal wholegrain multigrain malted brioche focaccia
 powder substitute replacer replacement barista mylk goat sheep ewe buffalo ruby tamari pesto satay
 """)
 
 # One word for one thing.
 _ALSO = {"minced": "mince", "skim": "skimmed", "filet": "fillet", "leave": "leaf",
-         "peppercorn": "pepper", "powdered": "ground", "chilly": "chili", "roast": "roasted"}
+         "peppercorn": "pepper", "parmigiano": "parmesan", "powdered": "ground", "chilly": "chili", "roast": "roasted"}
 
 
 @lru_cache(maxsize=8192)
@@ -385,6 +390,8 @@ def _words(name: str, brand: str = "") -> frozenset:
         named = " ".join(_MAKER.sub(" ", named).split()) or named
     words = {w for w in named.split() if w in said.words}
     words |= said.words - set(_plain(name).split())     # what the brand says: "Mince" by Quorn
+    # ... and "Coffee" by "Kenco Decaf". (Eggs by "St Ewe" are no sheep's.)
+    words |= set(_BRAND.sub(" ", _plain(brand)).split()) & _DECIDES
     # A drink made of a plant: "soy drink" is soy milk.
     if any(c.endswith(" milk") for c in said.claims):
         words = {"milk" if w == "drink" else w for w in words}
@@ -462,6 +469,8 @@ def same_product(name: str, brand: str, group: str, other_brand: str, other_grou
         return same_brand and same_group
 
 
+# In a brand these are no name either: "Cola" by "Coca-Cola Zero".
+_SAYS_MORE = _set("diet zero low reduced lite light sodium carb sugar slim skinny")
 # Groups that say where a thing is kept or what sort it is, and not that it is another food.
 _SHELF = _set("""dairy baking bakery meat grocery tin tinned can jar cupboard pantry fridge
 freezer frozen breakfast lunch dinner snack grain cereal basic staple essential produce condiment spice herb
@@ -480,16 +489,34 @@ _SPICE_PEPPER = re.compile(r"\b(?:black|white|ground|cracked|tellicherry)\b|pepp
                            re.IGNORECASE)
 
 
+# Bought fresh as often as dried, and one is no measure of the other. (Oregano is dried.)
+_FRESH_OR_DRIED = re.compile(r"\b(?:ginger|coriander|cilantro|parsley|basil|mint|dill|chives?|"
+                             r"tarragon|sage|thyme|rosemary|garlic|onions?)\b", re.IGNORECASE)
+
+
 @lru_cache(maxsize=8192)
-def _two_kinds(one: str, other: str, brand: str = "") -> bool:
-    """Fresh coriander is not ground coriander, and peppers are not black pepper."""
-    if any(_BRANDS[b] == _foods(_SPICE_RACK) for b in _BRAND.findall(_plain(f"{brand}, {other}"))):
-        other = f"ground {other}"
-    return bool(re.search(r"\bfresh\b", one, re.IGNORECASE) and _NOT_FRESH.search(other)
+def _two_kinds(need: str, name: str, brand: str = "") -> bool:
+    """Ginger is not ground ginger, and peppers are not black pepper."""
+    if any(_BRANDS[b] == _foods(_SPICE_RACK) for b in _BRAND.findall(_plain(f"{brand}, {name}"))):
+        name = f"ground {name}"
+
+    def differ(one, other):
+        return ((re.search(r"\bfresh\b", one, re.IGNORECASE) or _FRESH_OR_DRIED.search(one))
+                and not _NOT_FRESH.search(one) and _NOT_FRESH.search(other)
                 or _VEG_PEPPER.search(one) and (
                     _SPICE_PEPPER.search(other)
                     or re.search(r"\bpepper\b", other, re.IGNORECASE)
                     and not _VEG_PEPPER.search(other)))
+    return bool(differ(need, name) or differ(name, need))
+
+
+# What a tin is filled up with, and how much fat a mince has.
+_FILLED_WITH = re.compile(r"\bin (?:(?:its |their )?own |natural )juice\b|\bin (?:spring |salted )?water\b"
+                          r"|\bin brine\b|(?<=tomatoes )in (?:rich |thick )?tomato juice\b"
+                          r"|\b[1-9]\d?(?:[.,]\d)?\s*% fat\b", re.IGNORECASE)
+# "Pasta" may be any shape, and a person has to say whether this one will do.
+_SHAPES_OF = {"pasta": _set("penne fusilli spaghetti macaroni linguine conchiglie farfalle "
+                            "rigatoni tagliatelle orzo")}
 
 
 @lru_cache(maxsize=8192)
@@ -499,6 +526,8 @@ def _open_question(name: str, brand: str, concept: str, family: str) -> bool:
     if maker(name, brand) or not _unbranded(name, brand)[1]:
         return True
     words = set(_plain(name).split())
+    if set(_plain(brand).split()) & _SAYS_MORE - words:
+        return True
     group = set(_plain(f"{concept} {family}").split()) - words - _HARMLESS - _SHELF
     if group & (food_claims._REPLACES | _DECIDES | {"dried", "powder"}) or group - (
             set() if words & _GENERIC else _BROAD) - _DESCRIBES:
@@ -522,14 +551,16 @@ def _compare(need: str, name: str, brand: str = "", concept: str = "", family: s
     need = without_brand(need, brand) or need
     one, other = _words(need), _words(name, brand)
     common = one & other
-    if not common and not _part_of_a_word(one, other) and not same_name(need, name):
+    shape = any(one - _HARMLESS == {food} and other - _HARMLESS and other - _HARMLESS <= shapes
+                for food, shapes in _SHAPES_OF.items())
+    if not common and not shape and not _part_of_a_word(one, other) and not same_name(need, name):
         return DIFFERENT
     if not claims_agree(need, name, brand, concept, family):
         return DIFFERENT
     if one and one == other:
         return SAME_WORDS if _last(need, common) == _last(name, common) else DIFFERENT
-    if same_name(need, name):
-        return SAME_WORDS                                   # "corn flour" and "cornflour"
+    if same_name(need, name):                               # "corn flour" and "cornflour"
+        return DIFFERENT if (other - one) & (_DECIDES | food_claims._REPLACES) else SAME_WORDS
     foods = common - _HARMLESS
     if not common:
         return UNSURE                                       # "Vollmilch" and "Milch"
@@ -550,9 +581,10 @@ def _compare(need: str, name: str, brand: str = "", concept: str = "", family: s
 
 def compare(need: str, name: str, brand: str = "", concept: str = "", family: str = "") -> int:
     """Does having `name` cover a need for `need`? One of the four answers above."""
+    need, name = (_FILLED_WITH.sub(" ", n or "").strip() or n for n in (need, name))
     answer = _compare(need, name, brand, concept, family)
     if answer >= SAME_FOOD and (
-            _two_kinds(need, name, brand) or _two_kinds(name, need)
+            _two_kinds(need, name, brand)
             or _open_question(name, brand, concept, family)):
         return UNSURE
     return answer

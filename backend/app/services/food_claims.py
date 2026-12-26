@@ -97,7 +97,7 @@ _AROUND = frozenset("based barista edition unsweetened sweetened creamy whole li
                     "whipping cooking sour".split())
 _FLAVOURS = frozenset({"chocolate", "vanilla"})
 _VEGAN = re.compile(r"\b(?:vegan\w*|plantbased|plant)\b(?: based\b)?")
-_MEATLESS = re.compile(rf"\b(?:vegetarian|veggie)\b|\b({'|'.join(_MEATS)}) (?:style|flavou?r)\b")
+_MEATLESS = re.compile(rf"\b(?:vegetarian|veggy)\b|\b({'|'.join(_MEATS)}) (?:style|flavou?r)\b")
 _INSTEAD = re.compile(r"\b(?:alternative|substitute|replacer|imitation|mock|faux|analogue)\b")
 
 # What foodcore must not find in the food. Not lactose: lactose-free milk is milk.
@@ -119,9 +119,34 @@ def _stem(word: str) -> str:
     return word
 
 
+# "0.0" is said of alcohol, unless it is said of fat, sugar or salt; "0%" only on a drink.
+_DRINK = re.compile(r"\b(?:beer|lager|ale|stout|ipa|pils\w*|cider|perry|wine|rose|prosecco|cava|"
+                    r"champagne|sparkling|sangria|gin|rum|vodka|whisk(?:e)?y|tequila|spirit|"
+                    r"liqueur|aperitif|cocktail|mojito|vermouth|bier|cerveza|birra|vino)s?\b")
+_NOT_ALCOHOL = re.compile(r"\b(?:fat|sugar|salt|sodium|carbs?|kcal|yog\w*|milk|cream|cheese|quark|"
+                          r"skyr|kefir|fromage)\b")
+_ZERO = re.compile(r"(?<![\d.,])0+[.,]0+(?![\d.,]*\d)\s*%?")
+_ZERO_PERCENT = re.compile(r"(?<![\d.,])0\s*%")
+_NEARLY_ZERO = re.compile(r"(?<![\d.,])0?[.,]\d+\s*%")
+_NO_ALCOHOL = re.compile(r"\bnon?[ -]?alcohol(?:ic)?\b|\bde-?alcoholi[sz]ed\b|\balcohol[ -]?free\b|"
+                         r"\b(?:zero|without|0%) alcohol\b|\balcohol removed\b|\balkoholfrei\w*")
+
+
+def _alcohol(text: str) -> str:
+    """"Lager 0,0%" and "non-alcoholic lager" say one thing, in one word."""
+    text = _NO_ALCOHOL.sub(" alcoholfree ", text)
+    if _NOT_ALCOHOL.search(text):
+        return text
+    text = _ZERO.sub(" alcoholfree ", text)
+    if _DRINK.search(text):
+        text = _ZERO_PERCENT.sub(" alcoholfree ", text)
+        text = _NEARLY_ZERO.sub(" alcohol ", text)         # 0.5% is little, and not none
+    return text
+
+
 def _plain(text) -> str:
     """Lower-case words without accents or punctuation; "G.F." and "g f" become "gf"."""
-    text = unicodedata.normalize("NFKD", (text or "").lower())
+    text = unicodedata.normalize("NFKD", _alcohol((text or "").lower()))
     # Only the marks Latin, Greek and Cyrillic share are accents. In other scripts a mark is
     # a letter: without them Hindi "oil" and "sesame" were one word.
     text = unicodedata.normalize("NFC", "".join(
@@ -132,6 +157,7 @@ def _plain(text) -> str:
     words = [_stem(w) for w in text.split() if any(c.isalnum() for c in w)]
     text = " ".join(_SAME.get(w, w) for w in words)
     text = re.sub(r"\bsoymilk\b", "soy milk", text)
+    text = re.sub(r"\bfreefrom\b", "free from", text)
     return re.sub(r"\b([dg]) f\b", r"\1f", text)
 
 

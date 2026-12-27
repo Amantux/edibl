@@ -510,14 +510,14 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
   <div class="page-head"><h1>{{ title }}</h1><span class="badge">{{ count }}</span>
     <div class="grow"></div>
     <button class="secondary" @click="showBulk = true">⧉ Bulk add</button>
-    <button @click="openAdd">＋ Add stock</button></div>
+    <button @click="openAdd()">＋ Add stock</button></div>
 
   <!-- Omnibox: search · add · ask -->
   <form class="omnibox" @submit.prevent="omniSubmit">
     <span aria-hidden="true">🔎</span>
     <input class="oi" v-model="omniQuery" placeholder="Search stock, or type a question / “add 2 L milk”…" />
     <button v-if="omniQuery" type="button" class="ghost sm" @click="omniQuery=''" aria-label="Clear">✕</button>
-    <button type="button" class="secondary sm" @click="openAdd">＋ Add</button>
+    <button type="button" class="secondary sm" @click="openAdd()">＋ Add</button>
     <button type="submit" class="secondary sm">Ask</button>
   </form>
 
@@ -741,7 +741,7 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
   </div>
 
   <div v-else class="empty"><div class="ico">🥫</div><p>No stock here yet.</p>
-    <button style="margin-top:10px" @click="openAdd">Add your first item</button></div>
+    <button style="margin-top:10px" @click="openAdd()">Add your first item</button></div>
 
   <!-- Action sheet: styled replacement for the old prompt() dialogs -->
   <div v-if="sheetFor" class="modal-backdrop" @click.self="closeSheet">

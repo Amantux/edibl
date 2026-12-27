@@ -5,6 +5,10 @@ CI** on every release push, so Home Assistant always sees an update.
 
 ## Unreleased
 
+**The add buttons on the Stock page open the form again.** Typing "add butter" there and
+pressing Enter now always shows the form first, and no longer adds butter by itself. Two
+quick taps on Add no longer add the item twice.
+
 **Allergy fix: a product could wrongly say that its label declares no allergens.** Barcodes
 that a shop prints itself, as on ham from the counter, are no longer looked up, because the
 answer was about another shop's item. A product that got its allergens that way now says that

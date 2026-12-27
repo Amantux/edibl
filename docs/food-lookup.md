@@ -74,7 +74,8 @@ busy.
   source: show "Written by your AI provider, not checked" with it. `food_description.py`
   refuses the whole text unless every word is on its list of plain food and cooking words. The
   list has none for absence, people, health, diets, numbers or links. What the food **is** may show
-  an allergen only if the food's own name shows it, and then all of those. What it is **used** for
+  an allergen only if the food's own name shows it, and then all of those; if it names other
+  ingredients ("of oil and vinegar"), it must show them too. What it is **used** for
   may name one only right after "with", "on", "in", "and", "or" or a comma, and "for" must lead to
   a dish, a meal or a way of cooking. It can still be wrong, so it stays "not checked".
 - `otherNames` come only from FoodCore.
@@ -137,7 +138,7 @@ there), `empty` (looked, found nothing), `skipped` or `failed`. `message` can be
 | Status | `reason` |
 |---|---|
 | skipped | `not_asked`, `no_barcode`, `barcode_lookup_off`, `reference_unavailable`, `no_name`, `no_provider`, `search_unsupported`, `photo_unsupported`, `budget_reached` |
-| empty | `not_found`, `no_standard_food`, `no_results`, `no_description` |
+| empty | `not_found`, `no_standard_food`, `no_results`, `no_description`, `description_refused` |
 | partial | `search_incomplete` |
 | failed | `key_refused`, `search_key_refused`, `server_not_allowed`, `model_not_found`, `request_refused`, `provider_busy`, `provider_error`, `unreachable`, `timeout`, `unreadable_answer` |
 

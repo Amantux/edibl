@@ -73,7 +73,11 @@ REASONS = {
     "search_unsupported": ("skipped", "This AI provider or server has no web search "
                                       "Edibl can use."),
     "photo_unsupported": ("skipped", "This AI provider cannot read photos."),
-    "no_description": ("empty", "No description could be suggested. Please write one yourself."),
+    "no_description": ("empty", "Your AI provider had no description for this name. Asking may "
+                                "have cost a little. Please write one yourself."),
+    "description_refused": ("empty", "Your AI provider wrote one, but Edibl isn’t showing it: it "
+                                     "used words Edibl does not allow in a description. It may "
+                                     "have cost a little. You can ask again or write one yourself."),
     "budget_reached": ("skipped", "Today's AI token budget is used up."),
     "no_results": ("empty", "Nothing usable was found."),
     "search_incomplete": ("partial", "The search stopped early, so results may be missing."),
@@ -471,7 +475,10 @@ def _describe(food, cfg, budget) -> tuple[dict, dict | None]:
     except Exception as exc:  # noqa: BLE001 - reported as a reason code
         return _failed("description", exc), None
     text = food_description.accept(food["name"], said)
-    return (_state(), {"text": text}) if text else (_state("no_description"), None)
+    if text:
+        return _state(), {"text": text}
+    return _state("description_refused" if food_description.says_something(said)
+                  else "no_description"), None
 
 
 # --- the lookup ----------------------------------------------------------------------------

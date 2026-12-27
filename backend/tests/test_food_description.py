@@ -1,5 +1,6 @@
 """A description from the AI provider: what is sent, and what may be shown of the answer."""
 import json
+import re
 
 import pytest
 from test_food_lookup import URL, ask, use, wire  # noqa: F401 - fixtures
@@ -35,6 +36,13 @@ def judge(name, what=IS, used=USE):
     ("Worcestershire sauce", "A thin brown fermented sauce", "Used in stews and marinades"),
     ("Peanut butter", "A smooth spread of ground peanuts", "Used on toast and for a thick sauce"),
     ("Cheesecake", "A sweet baked dessert", "Served chilled with fruit"),
+    ("Mayonnaise", "A thick, pale sauce with a mild taste", "Used in sandwiches"),
+    ("Mayonnaise", "A smooth sauce made of oil, vinegar and egg", "Used in sandwiches"),
+    ("Hummus", "A paste of chickpeas, lemon and sesame", "Served with flatbreads"),
+    ("Nori", "A thin sheet of dried seaweed", "Used for sushi and in soups"),
+    ("Polenta", "A coarse yellow cornmeal from the north of Italy", "Served plain, fried or grilled"),
+    ("Chorizo", "A spicy Spanish sausage", "Used in stews and served as tapas"),
+    ("Dark chocolate", "A dark, bittersweet chocolate", "Eaten as a snack"),
 ])
 def test_what_it_is_and_what_it_is_used_for(name, what, used):
     assert judge(name, what, used) == f"{what}. {used.rstrip('.')}."
@@ -51,6 +59,25 @@ def test_what_it_is_and_what_it_is_used_for(name, what, used):
     ("Kecap manis", "A sweet soy sauce"),
     ("Coconut yogurt", "A thick, creamy yogurt"),                   # milk?
     ("Orzo", "A small pasta shaped like rice"),                     # pasta can have egg in it
+    # It lists what is in it and leaves out what the name shows.
+    ("Mayonnaise", "A smooth sauce made of oil and vinegar"),
+    ("Mayonnaise", "A mayonnaise made of oil and vinegar"),
+    ("Mayonnaise", "A smooth oil and vinegar sauce"),
+    ("Mayonnaise", "A thick sauce with oil"),
+    ("Mayonnaise", "A sauce smooth like cream, of oil and vinegar"),
+    ("Mayonnaise", "A sauce like jelly made of oil and vinegar"),
+    ("Hummus", "A paste of chickpeas, garlic and lemon"),
+    ("Hummus", "A chickpea paste"),
+    ("Hummus", "A hummus of chickpeas"),
+    ("Pesto", "A sauce of basil, garlic and olive oil"),
+    ("Tahini", "A smooth paste of ground seeds"),
+    ("Kimchi", "A dish of fermented cabbage and chilli"),           # often with fish
+    ("Soy sauce", "A salty sauce made from soy beans"),             # and wheat
+    ("Dark chocolate", "A sweet block made from cocoa"),
+    # New words that hint at one.
+    ("Rice", "A soft flatbread"), ("Rice", "A small loaf"), ("Rice", "A breaded grain"),
+    ("Rice", "A battered grain"), ("Rice", "A sweet toffee"), ("Rice", "A churned grain"),
+    ("Rice", "A grain with chocolate"), ("Oat milk", "A milk-like drink"),
     ("Granola", "A crunchy mix of baked oats"),
 ])
 def test_an_allergen_the_name_does_not_show_is_refused(name, what):
@@ -64,7 +91,8 @@ def test_an_allergen_the_name_does_not_show_is_refused(name, what):
     "that is healthy", "rich in protein", "high in fibre", "low in fat", "good for digestion",
     "full of vitamins", "a source of iron", "for a diet", "that is halal", "that is organic",
     "that anyone can eat", "for children", "that you can trust", "made only of seeds",
-    "and nothing else", "eaten raw", "with 5 seeds", "with two seeds", "in half", "½ sugar",
+    "and nothing else", "alone", "mostly of oil", "mainly oil", "only oil", "just oil",
+    "of pure oil", "entirely of oil", "purely", "exclusively", "eaten raw", "with 5 seeds", "with two seeds", "in half", "½ sugar",
     "from shop.example", "https://shop.example", "(see the packet)", "and more. Trust it",
     "ohne Zucker", "sans sucre", "<b>bold", "sm\u043eoth",
 ])
@@ -87,12 +115,12 @@ def test_only_two_short_english_phrases_count(what, used):
     "Used in dishes devoid of nuts", "Used in dishes lacking wheat", "Used in cooking that skips dairy",
     "Used in cakes with egg left out", "Used in dishes with milk missing", "Used rather than wheat",
     "Used unlike milk", "Used like milk", "Used as milk", "Used for milk", "Used over milk",
-    "Used to replace egg", "Used in dishes with zero milk", "Used in dishes with hardly milk",
+    "Used to replace egg", "Used in milk-like drinks", "Used with cheese-like sauces", "Used in dishes with zero milk", "Used in dishes with hardly milk",
     # People and health.
     "Used for sore throats", "Drunk for hangovers", "Drunk against colds", "Eaten for good bones",
     "Eaten as a dish gentle on the stomach", "Eaten and tolerated by most", "Eaten by all",
     "Eaten during fasting", "Drunk for hay fever", "Eaten by athletes for recovery",
-    "Used for smooth skin", "Used with oil on dry skin", "Used to cut fat", "Used for", "Used for hot, cold"])
+    "Used for smooth skin", "Used with oil on dry skin", "Used to cut fat", "Used to thin the blood", "Used in dishes rich in fruit", "Used for", "Used for hot, cold"])
 def test_the_use_says_nothing_about_absence_people_or_health(words):
     assert judge("Tahini", used=words) is None
 
@@ -141,13 +169,25 @@ def test_only_the_name_and_brand_are_sent_and_only_when_asked(auth_client, app, 
         assert {(r.purpose, r.calls) for r in db.session.query(AiUsageDaily)} == {("food-lookup", 1)}
 
 
-def test_a_refused_answer_is_not_shown_at_all(auth_client, wire, use):  # noqa: F811
+@pytest.mark.parametrize("reply,reason,told_them", [
+    ({"is": "A paste free from nuts", "use": USE}, "description_refused", "wrote one, but Edibl isn’t showing it"),
+    ({"is": "", "use": ""}, "no_description", "had no description for this name")])
+def test_a_refused_answer_is_not_shown_and_said_so(auth_client, wire, use, reply, reason, told_them):  # noqa: F811
     use("anthropic")
-    wire.reply = {"is": "A paste free from nuts", "use": USE}
+    wire.reply = reply
     out = told(auth_client)
     assert out["writtenDescription"] is None and "free from" not in json.dumps(out)
-    assert out["status"]["description"]["message"] == (
-        "No description could be suggested. Please write one yourself.")
+    said = out["status"]["description"]
+    assert said["reason"] == reason and told_them in said["message"]
+    assert "may have cost a little" in said["message"]
+    assert len(wire.requests) == 1                              # no second try by itself
+
+
+def test_the_examples_in_the_prompt_are_accepted():
+    shown = re.findall(r'^(.+): (\{"is".+\})$', food_description.SYSTEM, re.M)
+    assert len(shown) == 5
+    for name, said in shown:
+        assert food_description.accept(name, json.loads(said)), name
 
 
 @pytest.mark.parametrize("why", ["no_provider", "budget_reached", "reference_unavailable", "no_name"])

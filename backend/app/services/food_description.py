@@ -9,7 +9,8 @@ text rather than repairing it. The rule:
    nothing can be said about them. A word that is missing costs a suggestion, no more.
 2. What the food IS may show an allergen only if the food's own name shows it, and then
    all of those: "sesame paste" for tahini, but no soybeans for gochujang, and no pesto
-   of pine nuts without cheese.
+   of pine nuts without cheese. A text that names other ingredients must show them as well:
+   no mayonnaise "of oil and vinegar" without the egg.
 3. What it is USED for may name a food people are allergic to only as what it is eaten
    with: directly after with, on, in, and, or, or a comma. "For" leads to a dish, a meal
    or a way of cooking.
@@ -28,16 +29,29 @@ SYSTEM = (
     "inside it. Respond ONLY with a JSON object with two string keys:\n"
     '{"is": "A smooth paste of ground sesame seeds", "use": "Used in sauces, dressings and dips"}\n'
     "is: what the food is, one short phrase that starts with A or An. use: what it is used "
-    "for in cooking, one short phrase that starts with Used, Eaten, Served, Added or Drunk. "
-    "Use only short, common food and cooking words. "
-    "Name an ingredient only if the food's name already says it. Never mention allergies, "
-    "what it does not contain, substitutes, diets, health, nutrition, who can eat it, "
-    "numbers, brands or links. If you do not know the food, answer with two empty strings.")
+    "for in cooking, one short phrase that starts with Used, Eaten, Served, Added or Drunk.\n"
+    "A program drops the answer if it breaks one of these rules:\n"
+    "- Use only short, common food and cooking words: shape, texture, taste, colour, region, "
+    "how it is made, dishes, meals.\n"
+    "- In is, name milk, egg, wheat, nuts, fish, soy, sesame or another food people are "
+    "allergic to only if the food's name shows it. If is lists what the food is made of, "
+    "name all of those the name shows. If unsure, describe its look and taste instead.\n"
+    "- In use, name such a food only right after with, on, in, and or or.\n"
+    "- In use, after for comes a dish, a meal or a way of cooking.\n"
+    "- Never mention allergies, what it does not contain, substitutes, diets, health, "
+    "nutrition, who can eat it, numbers, brands or links.\n"
+    "Good answers:\n"
+    'Feta: {"is": "A crumbly white Greek cheese with a salty taste", "use": "Used in salads and pies"}\n'
+    'Mayonnaise: {"is": "A thick, pale sauce with a mild taste", "use": "Used in sandwiches and salads"}\n'
+    'Couscous: {"is": "A dish of tiny steamed balls of wheat", "use": "Served with stews and roasted vegetables"}\n'
+    'Garam masala: {"is": "A warm Indian spice blend", "use": "Added to curries near the end of cooking"}\n'
+    'Cod: {"is": "A white fish with a mild taste", "use": "Used for baking, frying and in stews"}\n'
+    "If you do not know the food, answer with two empty strings.")
 
 _PART_MAX = 160
 _IS, _USE = re.compile("An? "), re.compile("(?:Used|Eaten|Served|Added|Drunk) ")
 
-# Exactly these. Left out on purpose: light, lean, rich, raw, whole, pure, natural, nutty.
+# Exactly these. Left out on purpose: light, lean, raw, whole, pure, natural, nutty.
 _PLAIN = frozenset("""
  a an the of in on with and or to for as at from into over like such it is often
  used eaten served added drunk made make making
@@ -54,18 +68,50 @@ _PLAIN = frozenset("""
  african american asian british caribbean chinese dutch english ethiopian european french german
  greek indian indonesian iranian irish italian japanese korean lebanese mexican moroccan
  mediterranean persian polish portuguese russian scandinavian scottish spanish swedish thai
- tunisian turkish vietnamese eastern western northern southern middle
- before after while then alone together also mainly mostly commonly traditionally usually
+ tunisian turkish vietnamese eastern western northern southern middle north south east west
+ before after while then together also commonly traditionally usually
  creamy buttery milky cheesy eggy fishy wheaty cooking
+ plain roast sieved that by near end rich bittersweet tart zesty warming refreshing sugary syrupy
+ curved slim plump puffy colourful colorful bright glossy shiny cloudy clear speckled striped
+ layered hollow pointed tall heavy delicate subtle intense distinctive tough
+ velvety springy bubbly squeaky waxy fibrous pulpy fleshy jellied tinned canned
+ finely coarsely thinly thickly lightly freshly slowly quickly gently
+ seasoned spiced flavoured flavored infused scented sugared glazed coated topped dusted breaded
+ battered braised stewed poached simmered marinated soaked drained peeled pitted
+ diced minced cubed chunky folded wrapped twisted moulded cooled heated melted
+ preserved matured cultured churned spun raised risen turns turn when until many various other
+ which both but grown popular traditional classic everyday similar several
+ wild edible tropical winter summer spring autumn christmas easter
+ china england france germany greece india ireland italy japan korea mexico scotland spain
+ sweden thailand turkey vietnam wales america asia europe africa welsh cornish belgian swiss
+ danish norwegian austrian hungarian jamaican brazilian peruvian
 """.split())
-# One or many of these.
-_FOODS = frozenset("""
- food paste powder sauce oil spread liquid drink juice syrup puree pulp piece slice strip stick
- cube ball sheet block flake grain granule seed leaf leave stem stalk root bulb pod
- bean lentil pea chickpea pulse fruit berry vegetable herb spice blend mix mixture condiment
- seasoning relish pickle chutney jam jelly marmalade sweetener sugar salt pepper vinegar starch
- fat lard stock water ice peel crust centre center filling texture flavour
- flavor taste aroma colour color kind type variety family
+# One or many of these. What a food can look like, or a part of it.
+_FORMS = frozenset("""
+ food paste powder sauce spread liquid drink puree pulp piece slice strip stick cube ball sheet
+ block flake granule stem stalk root bulb pod blend mix mixture condiment seasoning relish pickle
+ chutney jam jelly marmalade sweetener peel crust centre center filling texture flavour flavor
+ taste aroma colour color kind type variety family shape ring chunk lump bar crumb crystal bead
+ pellet thread strand ribbon tube finger shell layer coating stone bunch tin jar bottle loaf
+ plant tree bark flower petal bud shoot sprout floret head husk rind curl concentrate extract
+ essence tablet sweet cordial squash
+""".split())
+# The same, but ingredients in a list: "made of oil".
+_STUFF = frozenset("""
+ oil juice syrup sugar fat seed leaf leave grain vegetable fruit berry herb spice pulse
+""".split())
+_FOODS = _FORMS | _STUFF | frozenset("""
+ bean lentil pea chickpea salt pepper vinegar starch
+ lard stock water ice gelatine liquorice toffee caramel cider wine beer rum vodka gin
+ malt yeast cacao molasses treacle venison rabbit goose veal gammon chorizo salami pancetta
+ herring cod haddock salmon tuna mackerel trout sardine crab lobster squid mussel clam oyster
+ parmesan cheddar mozzarella feta ricotta buttermilk
+ sprouts swede parsnip artichoke asparagus fennel cress rocket watercress marrow sweetcorn
+ rhubarb gooseberry blackberry currant sultana prune grapefruit tangerine clementine satsuma
+ papaya guava lychee pomegranate kiwi passionfruit elderflower bergamot hibiscus lavender rose
+ chive tarragon chervil bay caraway aniseed anise fenugreek lemongrass horseradish wasabi cayenne
+ caper gherkin olives butterbean millet quinoa buckwheat sago tapioca cornflour
+ cornmeal seaweed chocolate flatbread
  meat beef pork lamb chicken duck turkey ham bacon sausage mince steak
  rice corn maize potato tomato onion garlic ginger chilli chili carrot cabbage cauliflower
  broccoli spinach kale lettuce cucumber courgette aubergine squash pumpkin beetroot radish
@@ -80,7 +126,7 @@ _FOODS = frozenset("""
 """.split())
 # Meals say nothing about what is in them.
 _MEALS = frozenset("""
- dish meal breakfast brunch lunch dinner supper snack starter side dessert topping garnish base
+ tapas dish meal breakfast brunch lunch dinner supper snack starter side dessert topping garnish base
 """.split())
 # Dishes and ways of cooking. "is" may use one only if the food's name has it: a cake
 # or a batter has flour in it, and nothing here knows that.
@@ -89,28 +135,45 @@ _DISHES = _MEALS | frozenset("""
  sandwich wrap burger pizza pie tart quiche omelette risotto paella taco burrito burritos sushi
  cake cupcake cookie brownie muffin scone pancake waffle wafer pudding custard icecream sorbet
  mousse trifle crumble icing frosting batter dough bun roll toast porridge cereal granola muesli
- flatbread smoothie milkshake cocktail latte ramen dumpling bowl plate platter board margarine mayonnaise
+ smoothie milkshake cocktail latte ramen dumpling bowl plate platter board margarine mayonnaise
  hummus guacamole salsa ketchup kebab barbecue bake cooking baking frying roasting grilling
  boiling steaming stewing simmering toasting dipping spreading sprinkling thickening seasoning
  flavouring flavoring sweetening marinating pickling braising poaching drizzling coating stuffing
  drink thicken season flavour flavor sweeten coat stuff sprinkle drizzle fill top finish melt
- stir spoon wash accompany
+ stir spoon wash accompany chip crisp fajitas fajita dal dals poppadom poppadoms flapjack picnic barbecues
+ bake tray roast mash fritter flatbread patty pasty pasties pasta skewer platter buffet party teatime
+ sweets confectionery bakery baklava biryani korma masala tikka tagine chilli goulash lasagne
+ noodle ravioli meatball meatloaf hotpot fondue fondant jelly jellies sundae meringue cheesecake
+ crepe toastie bagel baguette pitta naan chapati focaccia bruschetta crostini canape canapes
+ nachos quesadilla enchilada enchiladas wraps slaw coleslaw relish glazing garnishing grating
+ stirring mixing blending whipping serving pouring filling topping snacking lunches lunchbox packed
+ poach simmer roasts gratin souffle parfait compote coulis cordial punch mulled cider
 """.split())
-# Only in "is": "for smooth skin" and "to cut fat" are not cooking.
-_NOT_USE = frozenset({"skin", "flesh", "cut"})
+_INGREDIENTS = _FOODS - _FORMS - _STUFF
+# Only in "is": "for smooth skin", "to cut fat" and "to thin blood" are not cooking.
+_NOT_USE = frozenset({"skin", "flesh", "cut", "blood", "liver"})
 # What "for" may lead to besides dishes; after any other word it is about people or health.
-_FOR = frozenset("flavour flavor colour color texture sauce filling sweetener spread drink".split())
-# FoodCore reads nouns.
-_TASTES = {"creamy": "cream", "buttery": "butter", "milky": "milk", "cheesy": "cheese",
+_FOR = frozenset("syrup jam flavour flavor colour color texture sauce filling sweetener spread drink".split())
+# What FoodCore does not read.
+_HINTS = {"flatbread": "bread", "flatbreads": "bread", "loaf": "bread", "loaves": "bread",
+          "crumb": "bread", "crumbs": "bread", "breaded": "bread", "battered": "flour",
+          "toffee": "cream", "toffees": "cream", "churned": "milk", "cultured": "milk",
+          "creamy": "cream", "buttery": "butter", "milky": "milk", "cheesy": "cheese",
            "eggy": "egg", "fishy": "fish", "wheaty": "wheat"}
 # Allergens on European labels that foodcore has no rules for.
 _ALSO = {"mustard": "mustard", "celery": "celery", "celeriac": "celery", "lupin": "lupin"}
-_BEFORE = frozenset({"with", "on", "in", "and", "or", ","})
+# "allergen": "peanut butter" is two words and one food.
+_BEFORE = frozenset({"with", "on", "in", "and", "or", ",", "allergen"})
+_LISTS = frozenset({"of", "from", "with", "in"})
 
 
 def ready() -> bool:
     """Whether a text can be judged at all."""
     return food_reference.allergens_named("milk") is not None
+
+
+def says_something(said) -> bool:
+    return any(isinstance(said.get(k), str) and said[k].strip() for k in ("is", "use"))
 
 
 def _tokens(text) -> list[str]:
@@ -125,7 +188,7 @@ def _one_of(word, words) -> bool:
 
 def _shown(words) -> tuple[frozenset, frozenset]:
     """The allergens these words show, as (contained, contained or possibly)."""
-    has, may = food_reference.allergens_named(" ".join(_TASTES.get(w, w) for w in words))
+    has, may = food_reference.allergens_named(" ".join(_HINTS.get(w, w) for w in words))
     also = {_ALSO[_stem(w)] for w in words if _stem(w) in _ALSO}
     return has | also, has | may | also
 
@@ -138,8 +201,28 @@ def _is_fine(words, name) -> bool:
     has, known = _shown(name)
     # A word of the name says no more than the name: "noodle" for rice noodles.
     more = _shown([w for w in words if _stem(w) not in of_name])[1]
-    there = _shown(words)[1]
-    return more <= known and (not there or has <= there)
+    if not more <= known or any(b == "like" and _shown([a])[1] for a, b in zip(words, words[1:])):
+        return False            # "milk-like"
+    words = _without_comparison(words)
+    listed = next((i for i, w in enumerate(words) if w in _LISTS), len(words))
+    # The dish itself says nothing about what is in it: "A hummus of chickpeas and lemon".
+    there = _shown([w for w in words if _one_of(w, _FOODS) or not _one_of(w, _DISHES)])[1]
+    if any(_one_of(w, _INGREDIENTS | _STUFF) for w in words[listed:]) or \
+            "and" in words and any(_one_of(w, _INGREDIENTS) for w in words):
+        return known <= there
+    return has <= there or not (_shown(words)[1] or any(_one_of(w, _INGREDIENTS) for w in words))
+
+
+def _without_comparison(words) -> list[str]:
+    """Without the food after "like": "shaped like rice" does not say it has rice in it."""
+    out, like = [], False
+    for w in words:
+        if like and _one_of(w, _FOODS):
+            like = False
+            continue
+        like = w == "like" or like and w in _PLAIN and w not in _LISTS | {"and"}
+        out.append(w)
+    return out
 
 
 def _use_is_fine(words) -> bool:
@@ -147,10 +230,11 @@ def _use_is_fine(words) -> bool:
     for w in words:
         if not (w == "," or w in _PLAIN or _one_of(w, _FOODS) or _one_of(w, _DISHES)):
             return False
-        allergen = w != "," and bool(_shown([w])[1])
-        if allergen and after not in _BEFORE:
+        # "flatbread" is a dish here; "milk" is not.
+        allergen = w != "," and not (w in _HINTS and _one_of(w, _DISHES)) and bool(_shown([w])[1])
+        if allergen and after not in _BEFORE or w == "like" and after == "allergen":
             return False
-        after = "with" if allergen else w       # "peanut butter": two words, one food
+        after = "allergen" if allergen else w
     return not any(w == "for" and not _is_cooking(words[i + 1:]) for i, w in enumerate(words))
 
 
@@ -166,6 +250,8 @@ def accept(name, said) -> str | None:
              for k in ("is", "use")]
     what, use = parts
     if not (ready() and _IS.match(what) and _USE.match(use)) or max(map(len, parts)) > _PART_MAX:
+        return None
+    if re.search(r"\brich in\b", f"{what} {use}".lower()):          # about nutrition
         return None
     if not (_is_fine(_tokens(what), normalize(name).split()) and _use_is_fine(_tokens(use))):
         return None

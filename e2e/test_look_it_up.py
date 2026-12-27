@@ -285,7 +285,7 @@ def test_a_description_is_written_only_when_asked_and_never_filled_in(app_url, p
 
     def answer(route):
         sent.append(route.request.post_data_json)
-        none = {"status": "empty", "reason": "no_description", "message": "Edibl isn’t showing it."}
+        none = {"status": "empty", "reason": "no_description", "message": "so it isn’t shown."}
         body = _answer()
         route.fulfill(json={**body, "writtenDescription": said["text"] and dict(said),
                             "status": {**body["status"], "description": OK if said["text"] else none}})
@@ -311,7 +311,7 @@ def test_a_description_is_written_only_when_asked_and_never_filled_in(app_url, p
     assert sent == []
     said["text"] = None
     suggest.click()
-    phone.get_by_text("Edibl isn’t showing it.").wait_for()
+    phone.get_by_text("so it isn’t shown.").wait_for()
     assert sent == [{"name": "Zz tahini", "brand": "Zzbrand", "describe": True}]
     said["text"] = WRITTEN
     suggest.click()

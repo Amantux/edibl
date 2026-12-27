@@ -68,6 +68,8 @@ def test_what_it_is_and_what_it_is_used_for(name, what, used):
     ("Mayonnaise", "A thick sauce with oil"),
     ("Mayonnaise", "A sauce smooth like cream, of oil and vinegar"),
     ("Mayonnaise", "A sauce like jelly made of oil and vinegar"),
+    ("Mayonnaise", "A sauce made like in Spain with vinegar"),
+    ("Kimchi", "A fermented cabbage and chilli dish"),
     ("Hummus", "A paste of chickpeas, garlic and lemon"),
     ("Hummus", "A chickpea paste"),
     ("Hummus", "A hummus of chickpeas"),
@@ -175,7 +177,7 @@ def test_only_the_name_and_brand_are_sent_and_only_when_asked(auth_client, app, 
 
 
 @pytest.mark.parametrize("reply,reason,told_them", [
-    ({"is": "A paste free from nuts", "use": USE}, "description_refused", "wrote one, but Edibl isn’t showing it"),
+    ({"is": "A paste free from nuts", "use": USE}, "description_refused", "wrote one, but it didn’t fit Edibl’s rules, so it isn’t shown"),
     ({"is": "", "use": ""}, "no_description", "had no description for this name")])
 def test_a_refused_answer_is_not_shown_and_said_so(auth_client, wire, use, reply, reason, told_them):  # noqa: F811
     use("anthropic")

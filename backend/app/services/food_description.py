@@ -75,7 +75,7 @@ _PLAIN = frozenset("""
  stirred tossed poured sprinkled drizzled scattered dunked spooned wrapped packed
  boneless skinned marked joined softens dissolves dissolve melts thickens sets cooks makes goes
  holds rises up down around through along across inside outside easily often sometimes
- afternoon morning evening sunday weekend everyday
+ grows grow growing iced alcoholic tail afternoon morning evening sunday weekend everyday
 """.split())
 SYSTEM = (
     "You describe one food for a household's food list, in plain English, from general "
@@ -115,7 +115,7 @@ _FORMS = frozenset("""
  essence tablet sweet cordial squash bite tang scent smell heat kick edge ridge hole rectangle square
  crescent teardrop star cross dome cap spear tip needle nail kernel cluster pocket roll parcel
  cone coil spiral disc disk cane sap grass bee confection product agent dough sponge cereal wafer
- bun dumpling
+ bun dumpling patty
 """.split())
 # The same, but ingredients in a list: "made of oil".
 _STUFF = frozenset("""

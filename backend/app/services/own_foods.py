@@ -94,6 +94,12 @@ def all_for(gid) -> list[OwnFood]:
             .order_by(OwnFood.name_key).all())
 
 
+def keys_named(gid, name) -> set[str]:
+    """The key of the household's food of that name, if there is one."""
+    food = _named(gid, name_key(name))
+    return {food.food_key} if food else set()
+
+
 # ---- what a person typed ----
 
 # Invisible, and a part of some letters and emoji: a cook is a person joined to a pan.

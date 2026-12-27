@@ -111,7 +111,7 @@ onMounted(loadDbBackend)
 
   <div class="card">
     <h2>Export</h2>
-    <p class="muted" style="margin-top:0">Download a portable snapshot of your inventory — to keep, or to move to another Edibl instance. (Home Assistant already backs up the add-on's storage automatically.)</p>
+    <p class="muted" style="margin-top:0">Download a portable snapshot of your inventory — to keep, or to move to another Edibl instance. (Home Assistant already backs up the add-on's storage automatically.) Your answers to “Does this count as milk?” are not in it: Edibl asks again after an import.</p>
     <div class="row wrap">
       <button @click="exportJson">⬇️ Export JSON (full)</button>
       <button class="secondary" @click="exportCsv">⬇️ Stock as CSV</button>

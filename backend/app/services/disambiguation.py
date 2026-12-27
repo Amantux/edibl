@@ -95,6 +95,8 @@ def deterministic_reasoning(query: str, candidates: list) -> str:
     if not candidates:
         return f"Nothing in stock matches '{query}'."
     listed = "; ".join(describe_candidate(c) for c in candidates)
+    if len(candidates) == 1:
+        return f"The closest is {listed}. Nothing was changed — say if you meant that."
     return (f"'{query}' matches {len(candidates)} different products: {listed}. "
             f"Nothing was changed — say which one you meant.")
 

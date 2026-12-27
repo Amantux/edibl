@@ -148,7 +148,9 @@ vision-capable model** (gpt-6-luna, Claude, or `llava` on Ollama).
 
 Home Assistant already snapshots the add-on's storage in its own backups. For a
 portable copy, the **Data** page in Edibl exports a full JSON snapshot (and a
-stock CSV) and imports it back — additive, so it never deletes.
+stock CSV) and imports it back — additive, so it never deletes. Your answers to "Does
+this count as milk?" are not in it, because an import finds products by name alone:
+Edibl asks again. Home Assistant's backup has them.
 
 ### B. HA Assist / voice (through MCP)
 

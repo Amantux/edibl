@@ -27,6 +27,7 @@ import json as _json
 import logging
 import sys
 import time
+from urllib.parse import quote
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -88,10 +89,14 @@ def _delete(path):
 # --------------------------------------------------------------------------- #
 @mcp.tool()
 def do_i_have(ingredient: str) -> dict:
-    """Do I have an ingredient, how much, and where? Use for 'do we have milk?'."""
+    """Do I have an ingredient, how much, and where? Use for 'do we have milk?'.
+    `nearMatches` are NOT the ingredient ("Milk" when asked for soya milk): name them to the
+    user, and never count or use them without asking, because of allergies. One with a
+    `question` may be it: ask that, and save the answer with remember_same_food."""
     d = _get("/have", {"ingredient": ingredient})
     return {"ingredient": d["ingredient"], "have": d["have"], "onHand": d["onHand"],
-            "locations": d["locations"]}
+            "locations": d["locations"], "nearMatches": d.get("nearMatches", []),
+            "message": d.get("message", "")}
 
 
 @mcp.tool()
@@ -152,15 +157,54 @@ def wine_cellar() -> list:
 @mcp.tool()
 def check_recipe(ingredients: list) -> dict:
     """Given a recipe's ingredients (from myMeal) as [{name, quantity?, unit?}],
-    report what you have, what's short, and whether you can make it now."""
+    report what you have, what's short, and whether you can make it now.
+    An item's `status` is "have", "missing" or "check". "check" means something there MAY be
+    it: put its `message` to the user as a question, and do not treat it as had."""
     return _post("/plan/check", {"ingredients": ingredients})
 
 
 @mcp.tool()
 def plan_status() -> dict:
     """The current planned demand (from myMeal) reconciled against on-hand stock:
-    per-ingredient availability, the shortfall, and canMakeAll."""
+    per-ingredient availability, the shortfall, and canMakeAll. Items with status "check"
+    are neither had nor missing: put their `message` to the user as a question."""
     return _get("/plan")
+
+
+@mcp.tool()
+def remember_same_food(product_id: str, need: str, counts: bool, state: str,
+                       confirm: bool = False) -> str:
+    """Remember the USER'S answer to "Does Moo Whole Milk count as milk?" for the household.
+    `product_id`, `state` and the question come from `nearMatches` (do_i_have, plan_status,
+    check_recipe); `need` is the food that was asked for; `counts` is what they answered.
+
+    1. Call it WITHOUT `confirm`. Nothing is saved; you get the question.
+    2. Put it to the user and wait for their answer.
+    3. Only then call again with that answer and confirm=true. That saves the answer and
+       takes nothing from the stock.
+
+    Never answer on the user's behalf: a wrong yes can put an allergen in a meal. If what
+    they have differs in a claim or an allergen, only they can say yes to it, in Edibl."""
+    if not confirm:
+        return (f"Nothing has been saved. Ask the user whether this product counts as {need} "
+                "in their kitchen. When they have answered, call remember_same_food again with "
+                "their answer in `counts` and confirm=true.")
+    try:
+        _put(f"/products/{quote(product_id, safe='')}/counts-as",
+             {"need": need, "counts": counts, "state": state, "via": "mcp"})
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 404:
+            return "Nothing was saved: there is no such product."
+        if e.response.status_code != 409:
+            raise
+        said = e.response.json()
+        if said.get("code") == "differs":
+            return (f"Nothing was saved. {said['error']} You cannot answer this for the user: "
+                    "tell them, and that they can say yes to it in Edibl's meal plan.")
+        return f"Nothing was saved. {said['error']}"
+    return (f"Saved: it {'counts' if counts else 'does not count'} as {need} from now on. "
+            "Nothing was taken from the stock. The product's page in Edibl shows that this "
+            "came through MCP, and changes it in one tap. Tell the user.")
 
 
 @mcp.tool()
@@ -173,7 +217,8 @@ def ingest_meal_plan(items: list, meal: str = "", source_ref: str = "") -> dict:
 
 @mcp.tool()
 def order_shortfall() -> dict:
-    """Add everything the current plan is short on to the shopping list."""
+    """Add everything the current plan is short on to the shopping list. What `toCheck` names
+    was NOT added: the user may have it, so say so and ask."""
     return _post("/plan/order")
 
 
@@ -235,9 +280,16 @@ def _clarify(name, candidates):
     if not candidates:
         return f"No stock matching '{name}'."
     listed = "; ".join(_describe_candidate(c) for c in candidates)
+    # "Milk" by Oatly: repeating its name would only ask again, so give its lot's id.
+    ids = "".join(f" For {_describe_candidate(c)}, use name='{c['lotId']}'." for c in candidates
+                  if c.get("lotId") and c["name"].strip().lower() == name.strip().lower())
+    if len(candidates) == 1:
+        return (f"You have {listed}; you asked for '{name}', which may not be the same food. "
+                "Nothing was changed — ask the user whether to use it, and only if they "
+                f"agree call again with that product's exact name.{ids}")
     return (f"'{name}' matches several things: {listed}. Nothing was changed — "
             "show these to the user, ask which they mean, then call again with "
-            "that product's exact name.")
+            f"that product's exact name.{ids}")
 
 
 @mcp.tool()

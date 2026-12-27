@@ -895,6 +895,18 @@ def contains_allergen(name: str, allergens: frozenset) -> bool:
     return any(v.state is AllergenState.CONTAINS for v in screening.verdicts)
 
 
+def allergens_named(name: str) -> dict[str, str]:
+    """{foodcore's key: its label} of the allergens a food's name shows it contains.
+    None found means only that the name does not say so: this is never a clearance."""
+    try:
+        from foodcore.allergens import allergen_ruleset
+        ruleset = allergen_ruleset()
+        return {key: ruleset.label(key).lower() for key in ruleset.keys
+                if contains_allergen(name, frozenset({key}))}
+    except Exception as exc:  # noqa: BLE001 - reported as one typed outage
+        raise _unreadable(exc) from None
+
+
 @lru_cache(maxsize=256)
 def _off_allergen_states(term: str) -> tuple[tuple[str, object], ...]:
     """An OFF allergen term as ((foodcore key, state), …). Empty = not keyable.

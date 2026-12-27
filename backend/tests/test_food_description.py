@@ -20,7 +20,13 @@ def judge(name, what=IS, used=USE):
 @pytest.mark.parametrize("name,what,used", [
     ("Tahini", IS, USE),
     ("Tahini", "A sesame paste", "Used on toast, in cakes and with cheese"),   # dishes may be named
-    ("Gochujang", "A thick fermented chilli paste, spicy and a little sweet", "Used in Korean stews"),
+    ("Gochujang", "A thick, dark red Korean paste, spicy with a little sweet taste", "Used in Korean stews"),
+    ("Crème fraîche", "A thick, creamy French cream", "Used in sauces"),
+    ("Tiramisu", "A soft Italian dessert, served cold", "Eaten after dinner"),
+    ("Pizza", "A flat round bread with tomato sauce and cheese", "Eaten for dinner"),
+    ("Consommé soup", "A clear cold soup", "Served as a cold starter"),
+    ("Gnocchi", "A soft Italian potato dumpling", "Served with a cold sauce"),
+    ("Sirloin", "A tender cut of beef", "Used on top of salads"),
     ("Miso", "A salty fermented soybean paste", "Used in soups and marinades"),
     ("Pesto", "A green basil sauce with pine nuts and cheese", "Used on pasta"),
     ("Oat milk", "A drink made from oats", "Used in coffee and on cereal"),
@@ -42,7 +48,7 @@ def judge(name, what=IS, used=USE):
     ("Spaghetti", "A long, thin Italian pasta", "Served with sauces"),
     ("Anchovies", "A small, salty cured fish", "Used on pizza and in sauces"),
     ("Nori", "A thin sheet of dried seaweed", "Used for sushi and in soups"),
-    ("Polenta", "A coarse yellow cornmeal from the north of Italy", "Served plain, fried or grilled"),
+    ("Polenta", "A coarse yellow cornmeal from north Italy", "Served plain, fried or grilled"),
     ("Chorizo", "A spicy Spanish sausage", "Used in stews and served as tapas"),
     ("Dark chocolate", "A dark, bittersweet chocolate", "Eaten as a snack"),
 ])
@@ -67,6 +73,19 @@ def test_what_it_is_and_what_it_is_used_for(name, what, used):
     ("Mayonnaise", "A smooth oil and vinegar sauce"),
     ("Mayonnaise", "A thick sauce with oil"),
     ("Mayonnaise", "A sauce smooth like cream, of oil and vinegar"),
+    ("Cheese", "A firm cheese drained of milk"), ("Cheese", "A soft cheese clear of milk"),
+    ("Cheese", "A cheese strained of milk"), ("Cheese", "A cheese short of milk"),
+    ("Béchamel", "A smooth sauce of butter"),                       # and the flour?
+    ("Aïoli", "A thick garlic sauce"), ("Crème fraîche", "A thick sauce of oil"),
+    # Dishes foodcore does not know.
+    ("Pizza", "A flat round of tomato sauce and oil"), ("Quiches", "A baked tart with onion"),
+    ("Croissant", "A flaky crescent of sugar"), ("Pancakes", "A flat round with sugar and lemon"),
+    ("Tzatziki", "A sauce of cucumber and garlic"), ("Tiramisu", "A dessert of coffee and cocoa"),
+    ("Cheesecake", "A dessert with fruit and sugar"), ("Brownies", "A dense square of cocoa and sugar"),
+    ("Carbonara", "A sauce with bacon"), ("Tartare sauce", "A sauce with gherkins and capers"),
+    ("Sauce béarnaise", "A sauce with tarragon"), ("Rémoulade", "A sauce with herbs and capers"),
+    ("Panna cotta", "A cold dessert of gelatine and vanilla"), ("Dukkah", "A blend of cumin and coriander"),
+    ("Romesco", "A sauce of pepper and tomato"), ("Gochujang", "A thick fermented chilli paste"),
     ("Mayonnaise", "A sauce like jelly made of oil and vinegar"),
     ("Mayonnaise", "A sauce made like in Spain with vinegar"),
     ("Kimchi", "A fermented cabbage and chilli dish"),
@@ -83,7 +102,8 @@ def test_what_it_is_and_what_it_is_used_for(name, what, used):
     ("Rice", "A battered grain"), ("Rice", "A sweet toffee"), ("Rice", "A churned grain"),
     ("Rice", "A grain with chocolate"), ("Rice", "A soft dough"), ("Rice", "A small sponge"),
     ("Rice", "A dairy product"), ("Rice", "A bread roll"), ("Rice", "A golden yolk"),
-    ("Rice", "A crisp wafer"), ("Rice", "A breakfast cereal"), ("Rice", "A steamed dumpling"), ("Oat milk", "A milk-like drink"),
+    ("Rice", "A crisp wafer"), ("Rice", "A breakfast cereal"), ("Rice", "A steamed dumpling"),
+    ("Rice", "A potato dumpling"), ("Potato", "A potato dough"), ("Oat milk", "A milk-like drink"),
     ("Granola", "A crunchy mix of baked oats"),
 ])
 def test_an_allergen_the_name_does_not_show_is_refused(name, what):
@@ -121,7 +141,10 @@ def test_only_two_short_english_phrases_count(what, used):
     "Used in dishes devoid of nuts", "Used in dishes lacking wheat", "Used in cooking that skips dairy",
     "Used in cakes with egg left out", "Used in dishes with milk missing", "Used rather than wheat",
     "Used unlike milk", "Used like milk", "Used as milk", "Used for milk", "Used over milk",
-    "Used to replace egg", "Used in milk-like drinks", "Used with cheese-like sauces", "Used in dishes with zero milk", "Used in dishes with hardly milk",
+    "Used to replace egg", "Used in dishes clear of oil, milk and egg",
+    "Used in soups drained of milk", "Used in dishes strained of nuts", "Used in cakes short of egg",
+    "Drunk to clear a cold", "Drunk to gently clear a strong cold", "Drunk to end a cold", "Drunk with a cold, hot",
+    "Used on dry nails", "Used in milk-like drinks", "Used with cheese-like sauces", "Used in dishes with zero milk", "Used in dishes with hardly milk",
     # People and health.
     "Used for sore throats", "Drunk for hangovers", "Drunk against colds", "Eaten for good bones",
     "Eaten as a dish gentle on the stomach", "Eaten and tolerated by most", "Eaten by all",

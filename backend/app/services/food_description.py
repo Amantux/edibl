@@ -23,7 +23,6 @@ from functools import lru_cache
 
 from . import food_reference
 from .food_claims import _stem
-from .matching import normalize
 
 _PART_MAX = 160
 _IS, _USE = re.compile("An? "), re.compile("(?:Used|Eaten|Served|Added|Drunk) ")
@@ -49,7 +48,7 @@ _PLAIN = frozenset("""
  before after while then together also commonly traditionally usually
  creamy buttery milky cheesy eggy fishy wheaty cooking
  plain roast sieved that by near end rich bittersweet tart zesty warming refreshing sugary syrupy
- curved slim plump puffy colourful colorful bright glossy shiny cloudy clear speckled striped
+ curved plump puffy colourful colorful bright glossy shiny cloudy clear speckled striped
  layered hollow pointed tall heavy delicate subtle intense distinctive tough
  velvety springy bubbly squeaky waxy fibrous pulpy fleshy jellied tinned canned
  finely coarsely thinly thickly lightly freshly slowly quickly gently
@@ -58,13 +57,13 @@ _PLAIN = frozenset("""
  diced minced cubed chunky folded wrapped twisted moulded cooled heated melted
  preserved matured cultured churned spun raised risen turns turn when until many various other
  which both but grown popular traditional classic everyday similar several
- wild edible tropical winter summer spring autumn christmas easter
+ wild tropical winter summer spring autumn christmas easter
  china england france germany greece india ireland italy japan korea mexico scotland spain
  sweden thailand turkey vietnam wales america asia europe africa welsh cornish belgian swiss
  danish norwegian austrian hungarian jamaican brazilian peruvian cyprus yorkshire devon cornwall
  coloured colored amber beige ivory grey gray silver ruby crimson scarlet pinkish reddish greenish
  yellowish brownish blackish whitish mottled dotted translucent dull
- medium mini miniature giant slender stubby broad rounded square rectangular triangular tubular
+ medium mini miniature giant stubby broad rounded square rectangular triangular tubular
  wavy curly curled coiled spiral domed tapered ridged knotted wrinkled crinkly crinkled veined
  stretchy pillowy gritty grained mealy floury chalky papery leathery feathery gooey gummy gelatinous
  slippery rubbery elastic brittle crusty crusted lumpy meaty fatty watery stiff springy solid
@@ -185,7 +184,7 @@ _DISHES = _MEALS | frozenset("""
 _INGREDIENTS = _FOODS - _FORMS - _STUFF
 # Only in "is": "for smooth skin", "to cut fat" and "to thin blood" are not cooking.
 _NOT_USE = frozenset("""
- skin flesh cut blood liver kidney heart bone joint leg belly body head tongue cheek muscle fat
+ skin flesh cut blood liver kidney heart bone joint leg belly body head tongue cheek muscle fat nail
 """.split())
 _USE_WORDS = (_FOODS | _DISHES) - _NOT_USE
 # What "for" may lead to besides dishes; after any other word it is about people or health.
@@ -203,7 +202,23 @@ _PASTA = frozenset("spaghetti macaroni penne fusilli orzo linguine rigatoni farf
 _ALSO = {"mustard": "mustard", "celery": "celery", "celeriac": "celery", "lupin": "lupin"}
 # "allergen": "peanut butter" is two words and one food.
 _BEFORE = frozenset({"with", "on", "in", "and", "or", ",", "allergen"})
+_OF = frozenset({"made", "make", "making", "end", "cut"})
 _LISTS = frozenset({"of", "from", "with", "in"})
+
+
+# Dishes foodcore does not know: what every usual one contains, and what many do. Read only
+# from the food's own name.
+_WHEAT = {"wheat", "gluten"}
+_DISH_HAS = {
+    "pizza": (_WHEAT, {"milk"}), "quiche": ({"egg", "milk", *_WHEAT}, set()),
+    "croissant": ({"milk", *_WHEAT}, {"egg"}), "pancake": (_WHEAT, {"egg", "milk"}),
+    "tzatziki": ({"milk"}, set()), "tiramisu": ({"egg", "milk", *_WHEAT}, set()),
+    "cheesecake": ({"milk"}, {"egg", *_WHEAT}), "brownie": ({"egg", *_WHEAT}, {"milk", "tree_nuts"}),
+    "carbonara": ({"egg", "milk"}, _WHEAT), "tartare sauce": ({"egg"}, {"mustard"}),
+    "tartar sauce": ({"egg"}, {"mustard"}), "bearnaise": ({"egg", "milk"}, set()),
+    "remoulade": ({"egg"}, {"mustard"}), "panna cotta": ({"milk"}, set()),
+    "dukkah": ({"sesame"}, {"tree_nuts", "peanuts"}), "romesco": ({"tree_nuts"}, _WHEAT),
+    "gochujang": ({"soybeans"}, _WHEAT)}
 
 
 def ready() -> bool:
@@ -215,10 +230,13 @@ def says_something(said) -> bool:
     return any(isinstance(said.get(k), str) and said[k].strip() for k in ("is", "use"))
 
 
+def _without_accents(text) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", text) if not "\u0300" <= c <= "\u036f")
+
+
 def _tokens(text) -> list[str]:
     """Words, and commas; anything else in the text is part of a word that is not known."""
-    text = "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not "\u0300" <= c <= "\u036f")
-    text = re.sub(r"\bice cream", "icecream", text)
+    text = re.sub(r"\bice cream", "icecream", _without_accents(text.lower()))
     return re.findall(r"[^\s,-]+|,", text)
 
 
@@ -229,10 +247,12 @@ def _one_of(word, words) -> bool:
 @lru_cache(maxsize=4096)
 def _shown_by(words) -> tuple[frozenset, frozenset]:
     """The allergens these words show, as (contained, contained or possibly)."""
-    said = ["pasta" if w in _PASTA else _HINTS.get(w) or _HINTS.get(_stem(w)) or w for w in words]
-    # Twice, because it does not know every plural: "anchovies".
-    one, many = (food_reference.allergens_named(" ".join(ws)) for ws in (map(_stem, said), said))
-    has, may = one[0] | many[0], one[1] | many[1]
+    hints = {h for w in words if (h := _HINTS.get(w) or _HINTS.get(_stem(w)))}
+    said = ["pasta" if w in _PASTA else w for w in words
+            if w not in _HINTS and _stem(w) not in _HINTS]
+    # Hints by themselves: "potato dumpling" would read as potato flour.
+    read = [food_reference.allergens_named(t) for t in (" ".join(said), *hints)]
+    has, may = (frozenset().union(*(r[k] for r in read)) for k in (0, 1))
     also = {_ALSO[_stem(w)] for w in words if _stem(w) in _ALSO}
     return has | also, has | may | also
 
@@ -241,12 +261,34 @@ def _shown(words):
     return _shown_by(tuple(words))
 
 
+def _shown_by_name(name) -> tuple[frozenset, frozenset]:
+    has, may = _shown(name)
+    text = f" {' '.join(name)} "
+    for dish, (surely, often) in _DISH_HAS.items():
+        if f" {dish} " in text or f" {dish}s " in text:
+            has, may = has | surely, may | surely | often
+    return has, may
+
+
+def _says_absence(words) -> bool:
+    """"clear of milk", "drained of milk": "of" may only follow something it can be of."""
+    return any(w == "of" and before not in _OF and not _one_of(before, _FOODS | _DISHES)
+               for before, w in zip(["", *words], words))
+
+
+def _is_about_a_cold(words) -> bool:
+    """"to clear a cold". "Clear" and "cold" are fine as looks: "a clear cold soup"."""
+    said = " ".join(words)
+    return bool(re.search(r"\bto (?:\w+ly )*clear\b", said)
+                or re.search(r"\ba cold(?! \w)|\ba cold (?:and|or|in|with|when|goes|after|before)\b", said))
+
+
 def _is_fine(words, name) -> bool:
     of_name = {_stem(w) for w in name}
     if not all(w == "," or w in _PLAIN or w in _NOT_USE or _one_of(w, _FOODS | _MEALS)
                or _stem(w) in of_name and _one_of(w, _DISHES) for w in words):
         return False
-    has, known = _shown(name)
+    has, known = _shown_by_name(name)
     # A word of the name says no more than the name: "noodle" for rice noodles.
     more = _shown([w for w in words if _stem(w) not in of_name])[1]
     if not more <= known or any(b == "like" and _shown([a])[1] for a, b in zip(words, words[1:])):
@@ -301,6 +343,9 @@ def accept(name, said) -> str | None:
         return None
     if re.search(r"\brich in\b", f"{what} {use}".lower()):          # about nutrition
         return None
-    if not (_is_fine(_tokens(what), normalize(name).split()) and _use_is_fine(_tokens(use))):
+    words = _tokens(what), _tokens(use)
+    if any(_says_absence(w) or _is_about_a_cold(w) for w in words):
+        return None
+    if not (_is_fine(words[0], re.findall(r"[^\W_]+", _without_accents(name.lower()))) and _use_is_fine(words[1])):
         return None
     return f"{what}. {use}."

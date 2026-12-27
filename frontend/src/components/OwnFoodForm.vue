@@ -94,7 +94,9 @@ function describeAs(text) {
 }
 const canPutBack = computed(() => mine.value.length > 0 && description.value !== mine.value.at(-1))
 function putBack() {
-  description.value = mine.value.pop()
+  const back = mine.value.pop()
+  describeAs(back)                 // what they changed since is kept as well
+  putIn = ''
   describe.value?.focus()          // the button may be gone
 }
 

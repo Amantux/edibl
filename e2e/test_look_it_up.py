@@ -285,7 +285,7 @@ def test_a_description_is_written_only_when_asked_and_never_filled_in(app_url, p
 
     def answer(route):
         sent.append(route.request.post_data_json)
-        none = {"status": "empty", "reason": "no_description", "message": "No description could be suggested."}
+        none = {"status": "empty", "reason": "no_description", "message": "Edibl isn’t showing it."}
         body = _answer()
         route.fulfill(json={**body, "writtenDescription": said["text"] and dict(said),
                             "status": {**body["status"], "description": OK if said["text"] else none}})
@@ -311,7 +311,7 @@ def test_a_description_is_written_only_when_asked_and_never_filled_in(app_url, p
     assert sent == []
     said["text"] = None
     suggest.click()
-    phone.get_by_text("No description could be suggested.").wait_for()
+    phone.get_by_text("Edibl isn’t showing it.").wait_for()
     assert sent == [{"name": "Zz tahini", "brand": "Zzbrand", "describe": True}]
     said["text"] = WRITTEN
     suggest.click()
@@ -339,6 +339,8 @@ def test_a_description_is_written_only_when_asked_and_never_filled_in(app_url, p
     assert box.input_value() == SECOND + " Changed"
     back.click()
     assert box.input_value() == "Mine"
+    back.click()                                                # and going back lost nothing
+    assert box.input_value() == SECOND + " Changed"
     replace.click()
     phone.get_by_label("Name").fill("Zz other")                 # the words stay marked as the AI's
     marked = phone.get_by_text("The description above was written by your AI provider, not checked.")

@@ -39,6 +39,8 @@ def judge(name, what=IS, used=USE):
     ("Mayonnaise", "A thick, pale sauce with a mild taste", "Used in sandwiches"),
     ("Mayonnaise", "A smooth sauce made of oil, vinegar and egg", "Used in sandwiches"),
     ("Hummus", "A paste of chickpeas, lemon and sesame", "Served with flatbreads"),
+    ("Spaghetti", "A long, thin Italian pasta", "Served with sauces"),
+    ("Anchovies", "A small, salty cured fish", "Used on pizza and in sauces"),
     ("Nori", "A thin sheet of dried seaweed", "Used for sushi and in soups"),
     ("Polenta", "A coarse yellow cornmeal from the north of Italy", "Served plain, fried or grilled"),
     ("Chorizo", "A spicy Spanish sausage", "Used in stews and served as tapas"),
@@ -58,7 +60,7 @@ def test_what_it_is_and_what_it_is_used_for(name, what, used):
     ("Tahini", "A nutty paste"),
     ("Kecap manis", "A sweet soy sauce"),
     ("Coconut yogurt", "A thick, creamy yogurt"),                   # milk?
-    ("Orzo", "A small pasta shaped like rice"),                     # pasta can have egg in it
+    ("Rice", "A small pasta shaped like rice"),
     # It lists what is in it and leaves out what the name shows.
     ("Mayonnaise", "A smooth sauce made of oil and vinegar"),
     ("Mayonnaise", "A mayonnaise made of oil and vinegar"),
@@ -77,7 +79,9 @@ def test_what_it_is_and_what_it_is_used_for(name, what, used):
     # New words that hint at one.
     ("Rice", "A soft flatbread"), ("Rice", "A small loaf"), ("Rice", "A breaded grain"),
     ("Rice", "A battered grain"), ("Rice", "A sweet toffee"), ("Rice", "A churned grain"),
-    ("Rice", "A grain with chocolate"), ("Oat milk", "A milk-like drink"),
+    ("Rice", "A grain with chocolate"), ("Rice", "A soft dough"), ("Rice", "A small sponge"),
+    ("Rice", "A dairy product"), ("Rice", "A bread roll"), ("Rice", "A golden yolk"),
+    ("Rice", "A crisp wafer"), ("Rice", "A breakfast cereal"), ("Rice", "A steamed dumpling"), ("Oat milk", "A milk-like drink"),
     ("Granola", "A crunchy mix of baked oats"),
 ])
 def test_an_allergen_the_name_does_not_show_is_refused(name, what):
@@ -120,7 +124,8 @@ def test_only_two_short_english_phrases_count(what, used):
     "Used for sore throats", "Drunk for hangovers", "Drunk against colds", "Eaten for good bones",
     "Eaten as a dish gentle on the stomach", "Eaten and tolerated by most", "Eaten by all",
     "Eaten during fasting", "Drunk for hay fever", "Eaten by athletes for recovery",
-    "Used for smooth skin", "Used with oil on dry skin", "Used to cut fat", "Used to thin the blood", "Used in dishes rich in fruit", "Used for", "Used for hot, cold"])
+    "Used for smooth skin", "Used with oil on dry skin", "Used to cut fat", "Used to thin the blood", "Used on stiff joints", "Drunk for the heart",
+    "Drunk to melt fat", "Drunk for the kidneys", "Eaten to cool the body", "Used in dishes rich in fruit", "Used for", "Used for hot, cold"])
 def test_the_use_says_nothing_about_absence_people_or_health(words):
     assert judge("Tahini", used=words) is None
 

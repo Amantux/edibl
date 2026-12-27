@@ -54,6 +54,17 @@ that often have such a version (milk, butter, mince, bread, beer, wine, sugar, s
 and others) it asks about a brand it does not know. For other foods, such as jam, cereal, tea
 or soup, it does not ask. So write what matters in the name: "Gluten-free cereal".
 
+**The add buttons on the Stock page open the form again.** Typing "add butter" there and
+pressing Enter now always shows the form first, and no longer adds butter by itself. Two
+quick taps on Add no longer add the item twice.
+
+**Allergy fix: a product could wrongly say that its label declares no allergens.** Barcodes
+that a shop prints itself, as on ham from the counter, are no longer looked up, because the
+answer was about another shop's item. A product that got its allergens that way now says that
+it has not been screened, so please read its label. Nutrition and serving size that came from
+another shop's item stay for now, even if you change the barcode. A label that is saved while
+Edibl looks up the same product is also kept now.
+
 **OpenAI shuts down `gpt-4o-mini` on 14 January 2027, so Edibl now uses `gpt-6-luna`.**
 OpenAI also shuts down `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` that day.
 

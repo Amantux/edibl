@@ -14,7 +14,7 @@ import logging
 
 from sqlalchemy.exc import IntegrityError
 
-from ..extensions import db
+from ..extensions import db, read_again
 from .metrics import Timer
 from .url_guard import GuardRejected
 from ..models import Job, utcnow
@@ -219,10 +219,15 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
                            Product.allergen_source == ""))
             .order_by(Product.created_at.asc()).limit(_NUTRITION_MAX).all())
     filled = screened = 0
-    for p in rows:
+    for pid, code in [(p.id, p.barcode) for p in rows]:
         try:
-            hit = lookup_barcode(p.barcode)
+            hit = lookup_barcode(code)
         except Exception:  # noqa: BLE001 — a transient lookup error: leave NULL, retry next run
+            continue
+        # It took seconds, and somebody may have saved a label meanwhile.
+        p = read_again(Product, pid)
+        if p is None or p.barcode != code:      # deleted, or another pack's by now
+            db.session.commit()
             continue
         nutrition = (hit or {}).get("nutrition")
         if isinstance(nutrition, dict) and nutrition:

@@ -25,6 +25,7 @@ Some rows are wrong, and only the person can tell. So the form has to (`FoodLook
 | `productId` | Optional. A product of this household; its saved name, brand and barcode are the starting point. Its saved label text and matched food count only while the name and barcode sent are the saved ones. Another household's is a 404. |
 | `name`, `brand`, `barcode` | Optional text. A field that is sent replaces the product's. A name or a barcode is required. |
 | `image` | Optional base64 JPEG or PNG of the label, 5 MB at most, `data:` prefix allowed. Its metadata (GPS, orientation) is removed, so draw the photo upright on a canvas first. Without `web`, the packet is not looked up again (`not_asked`). |
+| `describe` | `true` has the AI provider write a description from its own knowledge. It costs money too, sends only the name and brand, and without `web` nothing else is looked up. |
 | `web` | `true` searches the web as well. It costs money at the AI or search provider, so it never runs unless it is asked for: give it its own button. |
 
 It can take up to about 90 seconds. Errors carry an `error` to show: 422 for a bad
@@ -39,6 +40,7 @@ busy.
 {
   "query": {"name": "Tahini", "brand": "Sunita", "barcode": ""},
   "description": {"text": "Tahini", "sources": ["s1"]},
+  "writtenDescription": null,
   "measures": [
     {"amount": 1, "unit": "tbsp", "grams": 15, "gramsPerMl": 1.014,
      "quote": "Serving size 1 tbsp (15 g)", "caution": [], "sources": ["s1"]}
@@ -57,7 +59,8 @@ busy.
     "packet": {"status": "skipped", "reason": "no_barcode", "message": "There is no barcode to look up."},
     "photo": {"status": "skipped", "reason": "not_asked", "message": "Not asked for."},
     "foodcore": {"status": "ok", "reason": null, "message": null},
-    "web": {"status": "ok", "reason": null, "message": null}
+    "web": {"status": "ok", "reason": null, "message": null},
+    "description": {"status": "skipped", "reason": "not_asked", "message": "Not asked for."}
   },
   "usage": {"aiCalls": 2, "searches": 1}
 }
@@ -66,7 +69,15 @@ busy.
 - Every key is always there. Lists can be empty and `description` can be null.
 - `description` is a kind of food ("Honeys") from Open Food Facts' categories, when one is
   on a short fixed list. Nothing about diet, health, age or how it was made is on it. Free
-  text from Open Food Facts, a page or an AI is never used.
+  text from Open Food Facts or a page is never used.
+- `writtenDescription` is `{"text": "…"}` in the AI provider's own words, or null. It has no
+  source: show "Written by your AI provider, not checked" with it. `food_description.py`
+  refuses the whole text unless every word is on its list of plain food and cooking words. The
+  list has none for absence, people, health, diets, numbers or links. What the food **is** may show
+  an allergen only if the food's own name shows it, and then all of those; if it names other
+  ingredients ("of oil and vinegar"), it must show them too. What it is **used** for
+  may name one only right after "with", "on", "in", "and", "or" or a comma, and "for" must lead to
+  a dish, a meal or a way of cooking. It can still be wrong, so it stays "not checked".
 - `otherNames` come only from FoodCore.
 - `unit` is `tsp`, `tbsp`, `cup`, `fl oz`, `ml` or `l`. `amount` can be a part (0.25 cup).
   When the source says how much its cup or spoon holds and that is not the US size, the
@@ -127,7 +138,7 @@ there), `empty` (looked, found nothing), `skipped` or `failed`. `message` can be
 | Status | `reason` |
 |---|---|
 | skipped | `not_asked`, `no_barcode`, `shop_barcode`, `barcode_lookup_off`, `reference_unavailable`, `no_name`, `no_provider`, `search_unsupported`, `photo_unsupported`, `budget_reached` |
-| empty | `not_found`, `no_standard_food`, `no_results` |
+| empty | `not_found`, `no_standard_food`, `no_results`, `no_description`, `description_refused` |
 | partial | `search_incomplete` |
 | failed | `key_refused`, `search_key_refused`, `server_not_allowed`, `model_not_found`, `request_refused`, `provider_busy`, `provider_error`, `unreachable`, `timeout`, `unreadable_answer` |
 

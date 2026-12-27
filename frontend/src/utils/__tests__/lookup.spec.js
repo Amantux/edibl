@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asMeasure, ending, foundOf, groups, itemName, itemNow, merge, notes, resolved, webLink, withItem } from '../lookup'
+import { asMeasure, ending, foundOf, groups, itemName, itemNow, merge, notes, resolved, webLink, withItem, repeats } from '../lookup'
 import { foodChanges, itemChanges, itemLine, packLine, volumeOf } from '../measure'
 
 const tbsp = 14.78676478125
@@ -80,6 +80,28 @@ describe('a second lookup', () => {
     expect(photo.measures.map((m) => m.grams)).toEqual([15])
     expect(photo.status.packet).toEqual(ok)
     expect(merge(packet, resolved(answer())).measures).toEqual([])      // asked again: replaced
+  })
+  it('knows when a kind of food only repeats the name', () => {
+    expect(['Sunita tahini', 'TAHINI'].map((n) => repeats('Tahini', n))).toEqual([true, true])
+    expect(repeats('Peanut butters', 'Smooth peanut butter')).toBe(true)
+    expect(repeats('Tomato sauces', 'Tomatoes')).toBe(false)
+    expect(repeats('Honeys', '')).toBe(false)
+  })
+
+  it('keeps a written description when the next one was refused', () => {
+    const status = (reason) => ({ ...answer().status, description: { status: 'empty', reason } })
+    const old = resolved({ ...answer(), writtenDescription: { text: 'A paste.' } })
+    expect(merge(old, resolved({ ...answer(), status: status('no_description') })).written).toBe('A paste.')
+    expect(merge(old, resolved({ ...answer(), writtenDescription: { text: 'New.' } })).written).toBe('New.')
+  })
+
+  it('has the description as a row of its own, kept when the packet was not asked again', () => {
+    const packet = resolved({ ...answer(), description: { text: 'Honeys', sources: ['s1'] } })
+    const [g] = groups(merge(packet, resolved(answer({ status: { packet: not, web: ok } }))), options)
+    expect([g.kind, g.rows[0].says, g.rows[0].found.title]).toEqual(['description', 'Honeys', packet.description.sources[0].title])
+    expect(merge(packet, resolved(answer())).description).toBe(null)      // asked again: gone
+    expect(ending({ problem: '', result: {} }, 1, true, true)).toBe('1 weight and a description found.')
+    expect(ending({ problem: '', result: {} }, 0, true, true)).toBe('A description found. No weight found for this form.')
   })
   it('says how it ended', () => {
     const state = { problem: '', result: {} }

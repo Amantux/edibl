@@ -65,6 +65,14 @@ it has not been screened, so please read its label. Nutrition and serving size t
 another shop's item stay for now, even if you change the barcode. A label that is saved while
 Edibl looks up the same product is also kept now.
 
+**"Look it up" also offers a description** for a food you add yourself. It is a few plain words
+from the packet's category on Open Food Facts, and it goes into the form only when you choose it.
+
+**"Suggest a description" writes a fuller one**, if you have set up an AI provider: what the food
+is and what it is used for. It runs only when you press it and costs a little each time. It sends
+the name and brand, nothing else. Nobody has checked the text, so it says so. Edibl shows it only
+if it is made of plain food and cooking words. "Put my description back" returns your own text.
+
 **OpenAI shuts down `gpt-4o-mini` on 14 January 2027, so Edibl now uses `gpt-6-luna`.**
 OpenAI also shuts down `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` that day.
 

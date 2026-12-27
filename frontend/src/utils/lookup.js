@@ -11,7 +11,7 @@ export function resolved(answer) {
   const by = Object.fromEntries(answer.sources.map((s) => [s.id, s]))
   const put = (row) => ({ ...row, sources: row.sources.map((i) => by[i]).filter(Boolean) })
   return { measures: answer.measures.map(put), weights: answer.weights.map(put),
-    foods: answer.foods, status: answer.status }
+    description: answer.description ? put(answer.description) : null, written: answer.writtenDescription?.text || '', foods: answer.foods, status: answer.status }
 }
 
 const sameRow = (a, b) => ['amount', 'unit', 'per', 'item', 'kind', 'grams'].every((k) => a[k] === b[k])
@@ -23,8 +23,10 @@ export function merge(old, next) {
   if (next.status.packet.reason === 'not_asked') kept.push('packet')
   const add = (a, b) => [...a, ...b.filter((o) => kept.includes(o.sources[0]?.kind) && !a.some((r) => sameRow(r, o)))]
   const status = { ...next.status }
-  for (const k of ['packet', 'photo', 'web']) if (status[k].reason === 'not_asked') status[k] = old.status[k]
-  return { measures: add(next.measures, old.measures), weights: add(next.weights, old.weights), foods: next.foods, status }
+  for (const k of ['packet', 'photo', 'web', 'description']) if (status[k]?.reason === 'not_asked') status[k] = old.status[k]
+  return { measures: add(next.measures, old.measures), weights: add(next.weights, old.weights),
+    description: next.description || (kept.includes('packet') ? old.description : null),
+    written: next.written || old.written, foods: next.foods, status }
 }
 
 const IE = ['cookies', 'brownies', 'pies', 'smoothies', 'pierogies']
@@ -37,6 +39,13 @@ export function itemName(word, common = []) {
       : /(leaves|loaves|halves)$/.test(w) ? `${w.slice(0, -3)}f`
         : /(ch|sh|x|ss|to)es$/.test(w) ? w.slice(0, -2) : w.slice(0, -1)
   return common.find((c) => c === one) || one
+}
+
+/** Whether a kind of food says no more than the name does: "Peanut butters" for "Sunita peanut butter". */
+export function repeats(says, name) {
+  const words = (s) => String(s || '').toLowerCase().split(/[^\p{L}]+/u).filter(Boolean).map((w) => itemName(w))
+  const known = words(name)
+  return words(says).every((w) => known.includes(w))
 }
 
 /** 0.25 cup -> { amount: '1/4', unit: 'cup' }: the form's own choice when there is one. */
@@ -56,7 +65,7 @@ const far = (rows, size) => Math.max(...rows.map(size)) > 1.15 * Math.min(...row
 
 /**
  * Rows by what they weigh, so that two answers about one thing stand side by side:
- * [{ kind: 'measure'|'item'|'pack', title, differ, rows: [{ ..., id, says, also, found }] }]
+ * [{ kind: 'description'|'measure'|'item'|'pack', title, differ, rows: [{ ..., id, says, also, found }] }]
  */
 export function groups(result, options) {
   const cup = options.volumes.find((v) => v.unit === 'cup' && v.amount === '1')
@@ -66,6 +75,8 @@ export function groups(result, options) {
     if (!g) out.push(g = { kind, key, title, rows: [] })
     g.rows.push({ ...row, kind, id: `${key}-${g.rows.length}`, found: foundOf(row) })
   }
+  // One of the server's own plain kinds of food (KINDS in food_lookup.py), never a page's text.
+  if (result.description) put('description', 'description', 'Kind of food', { ...result.description, says: result.description.text, also: '' })
   for (const m of result.measures) {
     const { amount, unit } = asMeasure(m, options)
     put('measure', 'measure', 'A cup or spoonful', { ...m, amount, unit,
@@ -93,11 +104,13 @@ export function groups(result, options) {
   })
 }
 
-/** How a lookup ended, in one line. `rows`: what this form can take; `state`: useFoodLookup's. */
-export function ending(state, rows, searched) {
+/** How a lookup ended, in one line. `rows`: the weights this form can take; `described`: and
+ *  a description; `state`: useFoodLookup's. */
+export function ending(state, rows, searched, described) {
   if (state.problem) return state.problem
   if (!state.result) return ''
-  return rows ? `${rows} ${rows === 1 ? 'weight' : 'weights'} found.` : `No weight found for this form${searched ? '' : ' yet'}.`
+  if (rows) return `${rows} ${rows === 1 ? 'weight' : 'weights'}${described ? ' and a description' : ''} found.`
+  return `${described ? 'A description found. ' : ''}No weight found for this form${searched ? '' : ' yet'}.`
 }
 
 const NAMES = { packet: 'Packet', photo: 'Label photo', foodcore: 'List of foods', web: 'Web' }

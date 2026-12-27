@@ -36,7 +36,9 @@ def _parse_dt(v):
 @bp.get("/export")
 @login_required
 def export():
-    """Full JSON snapshot of this household's inventory."""
+    """Full JSON snapshot of this household's inventory. Not in it: the answers to "Does
+    this count as milk?" (services.food_answers), since an import finds products by name
+    alone and an answer must not land on another product of that name."""
     gid = current_group().id
     q = lambda m: db.session.query(m).filter_by(group_id=gid)  # noqa: E731
     weights: dict[str, list] = {}

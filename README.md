@@ -157,6 +157,7 @@ Assistant add-on the first Home Assistant user to open Edibl is the owner instea
   The import restores names, amounts, dates of purchase and expiry, and the shopping
   list. It **loses** nested locations, use-by and opened dates, whether a package is
   open, label allergens, nutrition, minimum quantities, custom units, meal plans,
+  your answers to "Does this count as milk?",
   history, settings, API keys and other accounts. An amount recorded as "some" comes
   back as 1. If that matters more than a working MCP server, stay split.
 

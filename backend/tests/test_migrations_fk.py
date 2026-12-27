@@ -241,6 +241,30 @@ def test_0017_downgrade_clears_own_matches_and_keeps_the_rest(tmp_path):
     c.close()
 
 
+# ---- 0020: what a person answered ---- #
+
+def test_0020_adds_and_drops_the_answers_and_keeps_the_products(tmp_path):
+    db = _seed_head(tmp_path)
+    c = sqlite3.connect(db)
+    gid, pid = c.execute("SELECT group_id, id FROM products").fetchone()
+    row = {"id": "a", "group_id": gid, "product_id": pid, "need": "milk", "need_key": "milk",
+           "counts": 1, "state": "s"}
+    _insert(c, "same_food_answers", row)
+    with pytest.raises(sqlite3.IntegrityError):         # one answer per product and need
+        _insert(c, "same_food_answers", {**row, "id": "b", "counts": 0})
+    c.commit()
+    before = c.execute("SELECT id, name FROM products").fetchall()
+    c.close()
+    r = _alembic(db, "downgrade", "0019_weight_sources")
+    assert r.returncode == 0, r.stderr[-800:]
+    _assert_clean(db)
+    c = sqlite3.connect(db)
+    assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='same_food_answers'").fetchone()
+    assert c.execute("SELECT id, name FROM products").fetchall() == before
+    c.close()
+    assert _alembic(db, "upgrade", "head").returncode == 0
+
+
 # ---- 0019: where a looked-up weight was read ---- #
 
 def test_0019_adds_and_drops_the_sources_and_keeps_the_weights(tmp_path):

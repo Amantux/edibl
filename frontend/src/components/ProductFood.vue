@@ -11,6 +11,7 @@ import FoodPicker from './FoodPicker.vue'
 import FoundFrom from './FoundFrom.vue'
 import { itemLine, packLine } from '../utils/measure'
 import OwnFoodForm from './OwnFoodForm.vue'
+import CountsAs from './CountsAs.vue'
 import WeightForm from './WeightForm.vue'
 
 const props = defineProps({
@@ -163,6 +164,7 @@ const clear = () => save((u) => api.del(`${u}?expected=${encodeURIComponent(JSON
     <p v-if="!picking && identity" class="pf-line">
       <span class="pf-text"><template v-if="identity.packWeight">{{ packLine(identity.packWeight) }}<template v-for="k in ['net', 'drained']" :key="k"><FoundFrom v-if="identity.packWeight.found?.[k]" :label="k === 'net' ? 'Net weight' : 'Drained weight'" :found="identity.packWeight.found[k]" /></template></template><template v-else>Pack weight: not given</template></span>
       <span class="pf-acts"><button type="button" class="linkbtn" :aria-label="identity.packWeight ? 'Change the pack weight' : 'Add a pack weight'" @click="openPanel('pack')">{{ identity.packWeight ? 'Change' : 'Add' }}</button></span></p>
+    <CountsAs v-if="!picking" :product="product" />
   </section>
 </template>
 

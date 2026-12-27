@@ -7,9 +7,12 @@ on-hand, needed, shortfall, and any expiry concern — the basis for "what shoul
 I order?" and "what can I make?".
 """
 
+from sqlalchemy.orm import selectinload
+
 from ..extensions import db
 from ..models import StockLot, Product
 from ..schemas.serializers import expiry_status
+from . import matching
 from .stock_loading import stock_load_opts
 
 
@@ -18,7 +21,9 @@ def _on_hand_by_name(gid):
     ONE entry per lot. Kept per-lot (not pre-summed) so the caller can convert
     each lot into the demanded unit before adding — summing g and kg lots into a
     single number, as this used to, silently inflates on-hand by 1000x."""
-    lots = (db.session.query(StockLot).options(*stock_load_opts())
+    lots = (db.session.query(StockLot).options(
+                *stock_load_opts(),
+                selectinload(StockLot.product).selectinload(Product.concept))
             .filter_by(group_id=gid, finished=False).all())
     agg: dict[str, list] = {}
     for s in lots:
@@ -31,6 +36,24 @@ def _on_hand_by_name(gid):
         exp = expiry_status(s.expiry_date) in ("expiring", "expired")
         agg.setdefault(key, []).append((s.quantity or 0, s.unit, exp, s.product))
     return agg
+
+
+def _what_covers(gid, name, on_hand):
+    """(ids of the products that ARE what is asked for, everything alike). What is only
+    alike does not count, and is named instead (services/same_food.py)."""
+    products = {lot[3].id: lot[3] for lots in on_hand.values() for lot in lots}
+    alike = matching.rank(gid, name, products.values())
+    return {c.product.id for c in alike if c.same}, alike
+
+
+def _answer(alike, name, missing) -> dict:
+    """"have", "missing", or "check": short, but something there may be it. That does not
+    count as having it (`have` stays False) nor as missing, until a person has said."""
+    near = matching.near(alike) if missing else []
+    return {"status": "have" if not missing else
+                      "check" if any(c.unsure for c in near) else "missing",
+            "nearMatches": matching.near_out(near, name),
+            "message": matching.near_message(near, name, "the recipe asks")}
 
 
 def _in_unit(qty, unit, product, wanted):
@@ -67,7 +90,7 @@ def _shown(amount) -> float:
 
 def analyze_demand(gid, demand):
     """`demand` = [{name, quantity?, unit?}]. Returns per-item availability plus a
-    consolidated shortfall list (what to order)."""
+    consolidated shortfall list (what to order), and what a person has to check first."""
     on_hand = _on_hand_by_name(gid)
     items, shortfall = [], []
     for d in demand:
@@ -76,16 +99,17 @@ def analyze_demand(gid, demand):
             continue
         need = _need(d.get("quantity"))
         unit = d.get("unit") or "count"
-        # substring match so "milk" matches "Whole milk". Convert each lot into
+        # "Whole milk" is milk, "Oat milk" is not. Convert each lot into
         # the demanded unit before summing; a lot in an incompatible dimension
         # (mass vs the demanded volume) can't satisfy it and is skipped, so
         # on-hand is measured in the SAME unit as the need — no 2 kg-reads-as-2
         # blindness, no cross-dimension inflation.
         have_qty, have_unit, expiring, estimated = 0.0, unit, False, False
-        for key, lots in on_hand.items():
-            if not (name.lower() in key or key in name.lower()):
-                continue
+        same, alike = _what_covers(gid, name, on_hand)
+        for lots in on_hand.values():
             for qty, u, exp, product in lots:
+                if product.id not in same:
+                    continue
                 known = _in_unit(qty, u, product, unit)
                 if known is None:
                     continue  # different dimension — doesn't count toward this need
@@ -104,14 +128,18 @@ def analyze_demand(gid, demand):
                 "shortfall": _shown(missing),
                 "expiryConcern": expiring,
                 "estimated": estimated,
+                **_answer(alike, name, missing),
             }
         )
-        if missing:
-            shortfall.append({"name": name, "quantity": _shown(missing), "unit": unit})
+        if items[-1]["status"] == "missing":
+            shortfall.append({"name": name, "quantity": _shown(missing), "unit": unit,
+                              "nearMatches": items[-1]["nearMatches"]})
     return {
         "items": items,
         "shortfall": shortfall,
-        "canMakeAll": len(shortfall) == 0,
+        "toCheck": list(dict.fromkeys(
+            i["name"] for i in items if i["status"] == "check")),
+        "canMakeAll": all(i["have"] for i in items),
     }
 
 
@@ -169,14 +197,16 @@ def analyze_demand_phased(gid, demand):
         unit = d.get("unit") or "count"
         needed_by = d.get("neededBy")
 
+        same, alike = _what_covers(gid, name, on_hand)
+
         # Convert remaining stock to the demanded unit and track availability over time
         expiring = estimated = False
         available_lots = []  # [(remaining_qty_in_demand_unit, original_lot_unit, expiring)]
 
-        for key, lots in remaining_stock.items():
-            if not (name.lower() in key or key in name.lower()):
-                continue
+        for lots in remaining_stock.values():
             for qty, u, exp, product in lots:
+                if product.id not in same:
+                    continue
                 known = _in_unit(qty, u, product, unit)
                 if known is None:
                     continue  # different dimension — doesn't count toward this need
@@ -223,6 +253,7 @@ def analyze_demand_phased(gid, demand):
             "shortfall": _shown(missing),
             "expiryConcern": expiring,
             "estimated": estimated,
+            **_answer(alike, name, missing),
         }
 
         # Add phased-specific fields
@@ -233,8 +264,9 @@ def analyze_demand_phased(gid, demand):
 
         items.append(item_result)
 
-        if missing:
-            shortfall_entry = {"name": name, "quantity": _shown(missing), "unit": unit}
+        if item_result["status"] == "missing":
+            shortfall_entry = {"name": name, "quantity": _shown(missing), "unit": unit,
+                               "nearMatches": item_result["nearMatches"]}
             if needed_by:
                 shortfall_entry["neededBy"] = needed_by
             shortfall.append(shortfall_entry)
@@ -243,13 +275,13 @@ def analyze_demand_phased(gid, demand):
         if needed_by and on_hand_at_need > 0:
             # Deduct from available lots
             remaining_to_deduct = on_hand_at_need
-            for key, lots in remaining_stock.items():
-                if not (name.lower() in key or key in name.lower()):
-                    continue
+            for lots in remaining_stock.values():
                 for lot_info in list(lots):
                     if remaining_to_deduct <= 0:
                         break
                     qty, u, exp, product = lot_info
+                    if product.id not in same:
+                        continue
                     known = _in_unit(qty, u, product, unit)
                     if known is None:
                         continue
@@ -267,7 +299,9 @@ def analyze_demand_phased(gid, demand):
     return {
         "items": items,
         "shortfall": shortfall,
-        "canMakeAll": len(shortfall) == 0,
+        "toCheck": list(dict.fromkeys(
+            i["name"] for i in items if i["status"] == "check")),
+        "canMakeAll": all(i["have"] for i in items),
     }
 
 

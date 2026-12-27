@@ -412,20 +412,22 @@ def lifecycle():
 @login_required
 def have():
     """Ingredient query for myMeal / the MCP server: 'do I have X, how much, where?'
-    Matches product/lot names, returns on-hand totals + locations."""
+    Counts what IS the food asked for (services/same_food.py); what is only like it is
+    in `nearMatches`, and `message` says so when that is all there is."""
     ingredient = (request.args.get("ingredient") or request.args.get("q") or "").strip()
     if not ingredient:
         return jsonify({"error": "ingredient/q required"}), 422
-    like = ingredient.lower()
-    matches = [s for s in _active(current_group().id)
-               if s.product and like in s.product.name.lower()]
+    from ..services.matching import near_message, near_out
+    from ..services.onhand import aggregate_on_hand, what_there_is
+    matches, near = what_there_is(current_group().id, ingredient)
     # Aggregate unit-aware: 2 kg + 500 g is 2.5 kg, not 2.5; 3 cans + 500 g stay
     # two buckets, never 503. `byUnit` is the honest breakdown.
-    from ..services.onhand import aggregate_on_hand
     agg = aggregate_on_hand(matches)
     locations = sorted({s.location.name for s in matches if s.location})
     return jsonify({
         "ingredient": ingredient, "have": bool(matches),
         "onHand": agg["onHand"], "unit": agg["unit"], "byUnit": agg["byUnit"],
         "locations": locations, "lots": [stock_out(s) for s in matches],
+        "nearMatches": near_out(near, ingredient),
+        "message": "" if matches else near_message(near, ingredient),
     })

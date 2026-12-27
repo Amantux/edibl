@@ -147,22 +147,30 @@ def cook_ingredients(gid, ingredients, *, source_app="plan", idempotency_key=Non
             "matched": bool(product),
             "status": "consumed" if product else "unmatched",
         }
-        if product is None and resolution.candidates:
+        # "Not milk" was said about these; a recipe is not to ask again.
+        offered = [c for c in resolution.candidates if not c.refused]
+        if product is None and offered:
             from ..services import disambiguation
 
             row["status"] = "needs_confirmation"
+            row["message"] = matching.near_message(
+                offered, name, "the recipe asks"
+            )
+            row["nearMatches"] = (matching.near_out(offered, name)
+                                  if row["message"] else [])
             row["candidates"] = [
                 disambiguation.candidate_out(c)
-                for c in resolution.candidates[: disambiguation.MAX_CANDIDATES]
+                for c in offered[: disambiguation.MAX_CANDIDATES]
             ]
         results.append(row)
     return results
 
 
-def add_shortfall_to_shopping(gid, ingredients):
+def add_shortfall_to_shopping(gid, ingredients, analysis=None):
     """Add each ingredient's shortfall (what's not on hand) to the shopping list as a
-    source='recipe' row, skipping anything already 'needed'. Returns the added rows."""
-    shortfall = analyze_demand_phased(gid, ingredients)["shortfall"]
+    source='recipe' row, skipping anything already 'needed'. Returns the added rows. What a person has to
+    check first (`toCheck`) is not a shortfall, and is not added."""
+    shortfall = (analysis or analyze_demand_phased(gid, ingredients))["shortfall"]
     on_list = {
         i.name.lower()
         for i in db.session.query(ShoppingItem)
@@ -200,6 +208,11 @@ def add_shortfall_to_shopping(gid, ingredients):
                 i.note = f"needed by {d.isoformat()}"
             else:
                 i.note = f"needed by {nb}"
+        # So that nobody buys twice without knowing: "You have Cheddar" for cheese.
+        near = dict.fromkeys(n["name"] for n in s["nearMatches"])
+        if near:
+            there = f"You have {' and '.join(list(near)[:3])}"
+            i.note = (f"{i.note}; {there}" if i.note else there)[:255]
         db.session.add(i)
         added.append(i)
     db.session.commit()
@@ -419,8 +432,10 @@ def order():
         }
         for p in rows
     ]
-    added = add_shortfall_to_shopping(gid, demand)
-    return jsonify({"added": len(added), "items": [shopping_out(i) for i in added]})
+    analysis = analyze_demand_phased(gid, demand)
+    added = add_shortfall_to_shopping(gid, demand, analysis)
+    return jsonify({"added": len(added), "items": [shopping_out(i) for i in added],
+                    "toCheck": analysis["toCheck"]})
 
 
 @bp.post("/plan/cook")
@@ -449,7 +464,9 @@ def cook():
     if data.get("clear"):
         for r in results:
             p = planned_by_key.get(r["name"].lower())
-            if p is not None and r["shortfall"] <= 0:
+            # "Salt, to taste" is 0, so nothing is short: a question is still open.
+            asked = r["status"] == "needs_confirmation"
+            if p is not None and r["shortfall"] <= 0 and not asked:
                 db.session.delete(p)
                 cleared += 1
         if cleared:
@@ -545,12 +562,14 @@ def shop_recipe(recipe_id):
     ingredients, recipe, err = _recipe_or_error(recipe_id)
     if err:
         return err
-    added = add_shortfall_to_shopping(current_group().id, ingredients)
+    analysis = analyze_demand_phased(current_group().id, ingredients)
+    added = add_shortfall_to_shopping(current_group().id, ingredients, analysis)
     return jsonify(
         {
             "recipe": recipe.get("name") or "",
             "added": len(added),
             "items": [shopping_out(i) for i in added],
+            "toCheck": analysis["toCheck"],
         }
     )
 

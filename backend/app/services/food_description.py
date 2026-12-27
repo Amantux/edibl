@@ -223,7 +223,7 @@ _DISH_HAS = {
 
 def ready() -> bool:
     """Whether a text can be judged at all."""
-    return food_reference.allergens_named("milk") is not None
+    return food_reference.allergens_shown("milk") is not None
 
 
 def says_something(said) -> bool:
@@ -251,7 +251,7 @@ def _shown_by(words) -> tuple[frozenset, frozenset]:
     said = ["pasta" if w in _PASTA else w for w in words
             if w not in _HINTS and _stem(w) not in _HINTS]
     # Hints by themselves: "potato dumpling" would read as potato flour.
-    read = [food_reference.allergens_named(t) for t in (" ".join(said), *hints)]
+    read = [food_reference.allergens_shown(t) for t in (" ".join(said), *hints)]
     has, may = (frozenset().union(*(r[k] for r in read)) for k in (0, 1))
     also = {_ALSO[_stem(w)] for w in words if _stem(w) in _ALSO}
     return has | also, has | may | also

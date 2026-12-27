@@ -94,7 +94,10 @@ def _resolve_product(data):
         from ..services.families import generic_family
         family = generic_family(name)
     brand = (data.get("brand") or "").strip()
-    p = db.session.query(Product).filter_by(group_id=gid, name=name).first()
+    from ..services.same_food import same_product
+    # "Milk" by Oatly and any other "Milk" are two products (#161).
+    p = next((p for p in db.session.query(Product).filter_by(group_id=gid, name=name)
+              if same_product(name, brand, family, p.brand or "", p.family or "")), None)
     created = p is None
     if created:
         from ..models import ITEM_TYPES, TRACKING_MODES
@@ -419,7 +422,9 @@ def resolve_stock():
     if not res.candidates:
         return jsonify({"confidence": "none", "candidates": []})
     cands = [_candidate_out(c) for c in res.candidates[:5]]
-    out = {"confidence": "low", "candidates": cands}
+    # "You have Milk; you asked for soya milk", or "" when the question is which one.
+    out = {"confidence": "low", "candidates": cands,
+           "message": matching.near_message(res.candidates, q)}
     # ?explain=1 adds a plain-language reason the candidates differ, for a caller
     # that is about to ask a human. It NEVER changes `confidence`: every mutating
     # MCP tool acts on "high", so letting a model promote a low match here would
@@ -758,9 +763,12 @@ def consume_by_product():
             allow_autoresolve=False, use_llm=bool(data.get("explain")))
         order = {pid: i for i, pid in enumerate(explained["order"])}
         cands.sort(key=lambda c: order.get(c["productId"], len(order)))
+        near = matching.near_message(pending, name_q.strip())
         return jsonify({
             "status": "needs_confirmation",
-            "reasoning": explained["reasoning"],
+            "reasoning": f"{near} {explained['reasoning']}" if near
+                         else explained["reasoning"],
+            "message": near,
             "candidates": cands,
             "preview": disambiguation.consume_preview(
                 cands, by_id, qty, unit=data.get("unit"), scope_ids=scope,
@@ -1098,7 +1106,9 @@ def detect():
         if not name:
             continue
         cands = matching.match_products(gid, name)
-        matched = cands[0].product.id if (cands and cands[0].score >= 0.8) else None
+        # Butter that "counts as vegan butter" is not where new vegan butter goes.
+        matched = next((c.product.id for c in cands
+                        if c.same and c.score >= 0.8 and not c.answered), None)
         d = Detection(
             name=name, quantity=it.get("quantity"), unit=canonical_unit(it.get("unit")),
             category=(it.get("category") or "").strip(),
@@ -1139,7 +1149,7 @@ def _ingest_detection(d, over, gid):
         payload.pop("category")
     if payload.get("storageMethod") is None:
         payload.pop("storageMethod")
-    # Reuse the product this detection was matched to (a ≥0.8 family match recorded
+    # Reuse the product this detection was matched to (the same food, recorded
     # at /stock/detect) — otherwise confirming a re-detection creates a duplicate.
     product = None
     if d.matched_product_id and not payload.get("productId"):

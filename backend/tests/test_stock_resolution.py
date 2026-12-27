@@ -18,7 +18,7 @@ import pytest
 
 import edibl_mcp
 from app.extensions import db
-from app.models import Group, Product
+from app.models import Group, Product, StockLot
 from app.services import matching
 
 
@@ -67,7 +67,8 @@ def _group_with(app, products):
         db.session.add(g)
         db.session.flush()
         for kw in products:
-            db.session.add(Product(group_id=g.id, **kw))
+            p = Product(group_id=g.id, **kw)
+            db.session.add(StockLot(product=p, quantity=1, unit="count", group_id=g.id))
         db.session.commit()
         return g.id
 
@@ -115,7 +116,8 @@ def test_evidence_kind_beats_evidence_count(app):
         ranked = matching.match_products(gid, "pasta")
         assert ranked[0].product.name == "Pasta bake"
         res = matching.resolve_for_mutation(gid, "pasta")
-        assert res.product is not None and res.product.name == "Pasta bake"
+        # It ranks first, and a pasta bake is still not pasta (#161).
+        assert res.product is None and res.candidates[0].product.name == "Pasta bake"
 
 
 def test_weak_evidence_alone_never_picks_between_products(app):
@@ -240,7 +242,8 @@ def test_mcp_use_stock_refuses_a_low_match(mcp_api):
 def test_mcp_use_stock_works_on_a_partial_but_unambiguous_name(mcp_api):
     """Resolution makes partial names work — the old exact-name lookup 404'd."""
     _add(mcp_api, "Whole milk", quantity=4)
-    out = _fn(edibl_mcp.use_stock)("whole", 1)
+    assert "Nothing was changed" in _fn(edibl_mcp.use_stock)("whole", 1)     # names no food
+    out = _fn(edibl_mcp.use_stock)("milk", 1)
     assert "Used 1" in out and "Whole milk" in out
 
 

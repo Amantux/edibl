@@ -32,7 +32,8 @@ do_i_have:
   description: >-
     Check whether Edibl has an item on hand. Returns status "found" (with
     quantity, location and expiry), "not_found", or "needs_clarification" with
-    candidate products when the name is ambiguous — it never guesses.
+    candidate products when the name is ambiguous, or when what is there may not be
+    the same food (`message` says so) — it never guesses.
   fields:
     name:
       name: Name

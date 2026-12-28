@@ -43,5 +43,5 @@ import { toasts, dismiss } from '../ui'
 .tclose:hover { background: var(--surface-2); color: var(--text); }
 @keyframes toastIn { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .toast-item { animation: none; } }
-@media (max-width: 560px) { .toaster { left: 12px; right: 12px; transform: none; max-width: none; } }
+@media (max-width: 560px) { .toaster { left: 12px; right: 12px; width: auto; transform: none; max-width: none; } }
 </style>

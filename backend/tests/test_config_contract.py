@@ -247,6 +247,19 @@ def test_load_settings_ha_json_booleans_stay_booleans():
     assert s.BARCODE_LOOKUP is True
 
 
+def test_llm_allow_insecure_lan_defaults_off_and_resolves_from_its_addon_option():
+    """The add-on surface for the plain-HTTP opt-in. options.json is the only
+    operator surface inside HA, and the SSRF guard reads this flag to decide
+    whether plain HTTP on the LAN is allowed — so the wiring must fail closed
+    (default off) and the toggle must actually reach the setting."""
+    assert resolve().LLM_ALLOW_INSECURE_LAN is False
+
+    s = resolve(ha_options={"llm_allow_insecure_lan": True})
+
+    assert s.LLM_ALLOW_INSECURE_LAN is True
+    assert s.sources["LLM_ALLOW_INSECURE_LAN"] == "ha_option"
+
+
 def test_load_settings_unknown_ha_option_is_ignored_not_fatal():
     s = resolve(ha_options={"some_option_from_a_future_version": "x"})
 

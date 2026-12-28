@@ -169,9 +169,13 @@ def _init_schema(app):
             _maybe_boot_migrate(app)
             _run_migrations(app)
             _run_data_backfills()
+            from .auth import rotate_known_backdoor_passwords
+            rotate_known_backdoor_passwords()
             _seed_reference_data()
             from .services.bootstrap import seed_all_households
             seed_all_households()
+            from .auth import announce_household
+            announce_household()
 
 
 def _warn_stranded_sqlite(app, db_filename):
@@ -343,6 +347,11 @@ def _run_data_backfills():
         _backfill_acquisition_lots()
     if "products" in existing_tables and "food_concepts" in existing_tables:
         _backfill_food_concepts()
+    # Turn the AI keys and base URLs of an earlier version into connections, before a
+    # changed add-on / env provider could pick them up.
+    if "settings" in existing_tables:
+        from .services.ai_connections import migrate_all
+        migrate_all()
 
 
 def _backfill_food_concepts():
@@ -448,11 +457,14 @@ def _register_blueprints(app):
     from .api.assistant import bp as assistant_bp
     from .api.dashboard import bp as dashboard_bp
     from .api.data import bp as data_bp
+    from .api.food_lookup import bp as food_lookup_bp
     from .api.ha import bp as ha_bp
+    from .api.food_answers import bp as food_answers_bp
     from .api.integrations import bp as integrations_bp
     from .api.jobs import bp as jobs_bp
     from .api.locations import bp as locations_bp
     from .api.misc import bp as misc_bp
+    from .api.own_foods import bp as own_foods_bp
     from .api.products import bp as products_bp
     from .api.shopping import bp as shopping_bp
     from .api.stock import bp as stock_bp
@@ -463,11 +475,14 @@ def _register_blueprints(app):
 
     for bp in (users_bp, tokens_bp, locations_bp, products_bp, stock_bp,
                shopping_bp, dashboard_bp, integrations_bp, assistant_bp,
-               data_bp, misc_bp, ha_bp, units_bp, jobs_bp, suggestions_bp):
+               data_bp, misc_bp, ha_bp, units_bp, jobs_bp, suggestions_bp,
+               food_lookup_bp, own_foods_bp, food_answers_bp):
         app.register_blueprint(bp, url_prefix="/api/v1")
 
 
 def _register_errors(app):
+    from .services.ai_connections import SettingsBusy
+
     @app.errorhandler(404)
     def not_found(e):
         if request.path.startswith("/api/"):
@@ -477,6 +492,12 @@ def _register_errors(app):
     @app.errorhandler(429)
     def rate_limited(e):
         return jsonify({"error": "too many requests, slow down"}), 429
+
+    @app.errorhandler(SettingsBusy)
+    def settings_busy(e):
+        db.session.rollback()
+        return jsonify({"error": "The database is busy, so this may not have been "
+                                 "saved. Try again in a moment."}), 503
 
     @app.errorhandler(Exception)
     def unhandled(e):

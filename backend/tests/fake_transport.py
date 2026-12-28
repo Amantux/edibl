@@ -19,7 +19,7 @@ touches no production code.
 from __future__ import annotations
 
 import socket
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
 import httpx

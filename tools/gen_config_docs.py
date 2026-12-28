@@ -33,7 +33,8 @@ GROUPS = [
                        "AI_CONFIDENCE_THRESHOLD", "OLLAMA_SEARCH_KEY"]),
     ("Barcode enrichment", ["BARCODE_LOOKUP", "BARCODE_DB_URL", "BARCODE_DB_KEY"]),
     ("Companion apps", ["MYMEAL_URL", "MYMEAL_TOKEN", "HOMEHOARD_URL", "HOMEHOARD_TOKEN"]),
-    ("MCP (Home Assistant Assist)", ["MCP_ENABLED", "MCP_HOST", "MCP_PORT", "MCP_API",
+    ("MCP (Home Assistant Assist)", ["MCP_ENABLED", "MCP_HOST", "MCP_PORT", "MCP_BIND",
+                                     "MCP_API",
                                      "MCP_API_TOKEN", "MCP_SERVER_TOKEN",
                                      "MCP_EXPOSE_EXTERNAL", "MCP_DEBUG_TOOLS"]),
     ("Serving & misc", ["MAX_UPLOAD_MB", "CURRENCY", "FRONTEND_DIST", "DEBUG"]),
@@ -100,19 +101,6 @@ def render_env_example() -> str:
                            "(Docker secrets)")
             out.append(f"#{f.env_var}={_shown_default(f)}")
             out.append("")
-    # Compose-only knobs are NOT application settings — no Python reads them, so
-    # they are deliberately absent from FIELDS. They still belong here: dropping
-    # them when this file became generated would silently lose documentation the
-    # docker-compose deployment depends on.
-    out += [
-        "# --- docker-compose only " + "-" * 39,
-        "# Host address the MCP port is published on. Not read by the app: it is",
-        "# consumed by docker-compose.yml when mapping the port. 127.0.0.1 keeps",
-        "# MCP reachable only from this host; 0.0.0.0 exposes it on the LAN, which",
-        "# requires EDIBL_MCP_SERVER_TOKEN to be set.",
-        "#EDIBL_MCP_BIND=127.0.0.1",
-        "",
-    ]
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -207,6 +195,9 @@ def render_reference() -> str:
         "- **`EDIBL_MCP_EXPOSE_EXTERNAL`** makes the MCP server reachable from outside",
         "  Home Assistant. It is fail-closed: the server refuses to start unless a",
         "  Full- or MCP-scoped API key already exists, so it is never open.",
+        "- **`EDIBL_MCP_BIND`** beyond loopback makes every MCP request need a",
+        "  credential. With `EDIBL_DISABLE_AUTH=true` and neither a server token nor a",
+        "  Full- or MCP-scoped key, the MCP server does not start; Edibl itself does.",
         "- **`EDIBL_DATABASE_URL` is a secret** — it embeds the database password.",
         "  It is redacted everywhere Edibl reports configuration.",
         "",

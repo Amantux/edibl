@@ -78,9 +78,9 @@ docker compose run --rm app python3 -m app.config_check
 | Variable | Type | Default | Secret | HA option | Notes |
 |---|---|---|---|---|---|
 | `EDIBL_LLM_PROVIDER` | enum/int | `_(empty)_` | no | `llm_provider` | Which LLM backend the assistant uses. Blank = rules only. |
-| `EDIBL_LLM_BASE_URL` | string | `_(empty)_` | no | `llm_base_url` | Base URL of the LLM server (local Ollama, an OpenAI-compatible gateway, or blank for the provider default). |
-| `EDIBL_LLM_ALLOW_INSECURE_LAN` | boolean | `false` | no | `llm_allow_insecure_lan` | Owner opt-in: allow a plain-HTTP LLM base URL on the private LAN (10/8, 172.16/12, 192.168/16). Off by default — HTTPS is required for non-loopback hosts, and link-local (cloud metadata) is always refused. |
-| `EDIBL_LLM_API_KEY` | string | `_(empty)_` | **yes** | `llm_api_key` | API key for the configured LLM provider. Supports `EDIBL_LLM_API_KEY_FILE`. |
+| `EDIBL_LLM_BASE_URL` | string | `_(empty)_` | no | `llm_base_url` | Base URL of the LLM server (local Ollama, an OpenAI-compatible gateway, or blank for the provider default). Only used for EDIBL_LLM_PROVIDER when that is set. |
+| `EDIBL_LLM_ALLOW_INSECURE_LAN` | boolean | `false` | no | `llm_allow_insecure_lan` | Owner opt-in: allow a plain-HTTP LLM base URL on the private LAN (10/8, 172.16/12, 192.168/16, fc00::/7) or the 100.64/10 CGNAT space Tailscale uses. Off by default — HTTPS is required for public hosts, and link-local (cloud metadata) is always refused. |
+| `EDIBL_LLM_API_KEY` | string | `_(empty)_` | **yes** | `llm_api_key` | API key for the configured LLM provider. Only sent to EDIBL_LLM_BASE_URL, or that provider's default when blank; a base URL set in the UI needs its own key. Supports `EDIBL_LLM_API_KEY_FILE`. |
 | `EDIBL_LLM_MODEL` | string | `_(empty)_` | no | `llm_model` | Model name for the configured LLM provider. |
 | `EDIBL_LLM_AGENT_ID` | string | `_(empty)_` | no | `llm_agent_id` | Only for the `homeassistant` provider: which HA conversation agent to target (e.g. conversation.ollama). Blank = HA's default agent. |
 | `EDIBL_LLM_TIMEOUT` | enum/int | `60` | no | — | Per-request timeout for LLM provider calls, in seconds. |
@@ -101,7 +101,7 @@ docker compose run --rm app python3 -m app.config_check
 | Variable | Type | Default | Secret | HA option | Notes |
 |---|---|---|---|---|---|
 | `EDIBL_MYMEAL_URL` | string | `_(empty)_` | no | — | Base URL of a companion myMeal instance. Blank disables the integration. Also settable in the UI, which is remembered. |
-| `EDIBL_MYMEAL_TOKEN` | string | `_(empty)_` | **yes** | — | API token Edibl presents to myMeal. Supports `EDIBL_MYMEAL_TOKEN_FILE`. |
+| `EDIBL_MYMEAL_TOKEN` | string | `_(empty)_` | **yes** | — | API token Edibl presents to myMeal. Only sent to EDIBL_MYMEAL_URL; a URL set in the UI needs its own token. Supports `EDIBL_MYMEAL_TOKEN_FILE`. |
 | `EDIBL_HOMEHOARD_URL` | string | `_(empty)_` | no | — | Base URL of a companion HomeHoard instance. Blank disables it. |
 | `EDIBL_HOMEHOARD_TOKEN` | string | `_(empty)_` | **yes** | — | API token Edibl presents to HomeHoard. Supports `EDIBL_HOMEHOARD_TOKEN_FILE`. |
 
@@ -112,6 +112,7 @@ docker compose run --rm app python3 -m app.config_check
 | `EDIBL_MCP_ENABLED` | boolean | `true` | no | `mcp_enabled` | Run the MCP server so Home Assistant Assist can use Edibl as a tool. |
 | `EDIBL_MCP_HOST` | string | `0.0.0.0` | no | — | Bind address for the MCP server. |
 | `EDIBL_MCP_PORT` | enum/int | `7767` | no | — | Port for the MCP server (SSE). |
+| `EDIBL_MCP_BIND` | string | `_(empty)_` | no | — | Host address the MCP port is published on (docker-compose.yml maps it; blank there = 127.0.0.1, this host only). With any other address and DISABLE_AUTH on, the MCP server does not start without a credential: set EDIBL_MCP_SERVER_TOKEN or create a Full- or MCP-scoped API key. |
 | `EDIBL_MCP_API` | string | `_(empty)_` | no | — | Backend API URL the MCP server calls. Blank = derived from PORT. |
 | `EDIBL_MCP_API_TOKEN` | string | `_(empty)_` | **yes** | — | Token the MCP server uses when app auth is enabled. Supports `EDIBL_MCP_API_TOKEN_FILE`. |
 | `EDIBL_MCP_SERVER_TOKEN` | string | `_(empty)_` | **yes** | `mcp_server_token` | Bearer token Home Assistant must present to reach the MCP server. Supports `EDIBL_MCP_SERVER_TOKEN_FILE`. |
@@ -156,6 +157,9 @@ docker compose run --rm app python3 -m app.config_check
 - **`EDIBL_MCP_EXPOSE_EXTERNAL`** makes the MCP server reachable from outside
   Home Assistant. It is fail-closed: the server refuses to start unless a
   Full- or MCP-scoped API key already exists, so it is never open.
+- **`EDIBL_MCP_BIND`** beyond loopback makes every MCP request need a
+  credential. With `EDIBL_DISABLE_AUTH=true` and neither a server token nor a
+  Full- or MCP-scoped key, the MCP server does not start; Edibl itself does.
 - **`EDIBL_DATABASE_URL` is a secret** — it embeds the database password.
   It is redacted everywhere Edibl reports configuration.
 

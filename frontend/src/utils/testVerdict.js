@@ -10,7 +10,8 @@ export function verdictMessage(v) {
   }
   if (v.reachable) {
     const n = Number(v.model_count) || 0
-    return { ok: true, text: `✓ Connected — ${n} model(s) available.` }
+    // A reachable server can still carry a hint (a server-side key not used here).
+    return { ok: true, text: `✓ Connected — ${n} model(s) available.${v.hint ? ` ${v.hint}.` : ''}` }
   }
   // Most not-reachable verdicts already say what to do: a guard refusal names
   // the fix, the not-configured hint says to choose a provider, and the

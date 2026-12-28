@@ -4,8 +4,9 @@ services:
     container_name: edibl
     ports:
       - "7746:7746"
-      # MCP (AI tooling). Loopback-only by default; set EDIBL_MCP_BIND=0.0.0.0 in
-      # .env to expose on the LAN (then set EDIBL_MCP_SERVER_TOKEN).
+      # MCP (AI tooling). Loopback-only by default; set EDIBL_MCP_BIND=0.0.0.0 to
+      # expose on the LAN. With DISABLE_AUTH on, the MCP server then starts only
+      # with EDIBL_MCP_SERVER_TOKEN set in .env or a Full/MCP API key.
       - "${EDIBL_MCP_BIND:-127.0.0.1}:7767:7767"
     # Copy .env.example -> .env and edit it; every EDIBL_* value there is passed
     # to the container. The `environment:` block below sets sane standalone
@@ -20,6 +21,8 @@ services:
       EDIBL_DISABLE_AUTH: "${EDIBL_DISABLE_AUTH:-false}"
       EDIBL_PROXY_HOPS: "${EDIBL_PROXY_HOPS:-0}"
       EDIBL_MCP_ENABLED: "${EDIBL_MCP_ENABLED:-true}"
+      # The published address above, so the MCP server knows it is reachable.
+      EDIBL_MCP_BIND: "${EDIBL_MCP_BIND:-127.0.0.1}"
       # Bridge to sibling apps (optional):
       # EDIBL_MYMEAL_URL: "http://mymeal:8000"
       # EDIBL_MYMEAL_TOKEN: "${EDIBL_MYMEAL_TOKEN}"

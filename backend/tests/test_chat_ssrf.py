@@ -5,6 +5,8 @@ run_chat / _complete path, so an env/add-on-options base_url reached the actual
 LLM request with the API key attached. A link-local target must be refused
 before any outbound request.
 """
+import pytest
+
 from app.services import assistant
 
 
@@ -43,10 +45,10 @@ def test_complete_refuses_a_link_local_base_url(monkeypatch):
     cfg = {"provider": "ollama", "base_url": "http://169.254.169.254",
            "api_key": "k", "model": "x", "timeout": 5}
     with pytest.raises(ValueError):
-        assistant._complete(cfg, "sys", "user")
+        assistant._complete(cfg, "sys", "user", purpose="chat")
 
 
-def test_test_connection_refuses_a_link_local_base_url(monkeypatch):
+def test_test_connection_refuses_a_link_local_base_url(app, monkeypatch):
     """The Test-connection verdict must run the SAME guard as the chat path:
     a link-local base URL gets guard_ok False + a guard_reason, and — since the
     button probes an owner-entered URL — must not open a client either."""
@@ -58,16 +60,18 @@ def test_test_connection_refuses_a_link_local_base_url(monkeypatch):
         raise AssertionError("client opened for blocked URL")
 
     monkeypatch.setattr(httpx, "Client", spy)
-    _cfg_linklocal(monkeypatch)
+    app.config.update(LLM_PROVIDER="openai", LLM_BASE_URL="http://169.254.169.254")
 
-    verdict = assistant.test_connection()
+    with app.app_context():
+        verdict = assistant.test_connection()
     assert verdict["configured"] is True
     assert verdict["guard_ok"] is False and verdict["guard_reason"]
     assert verdict["reachable"] is False and verdict["model_count"] == 0
     assert verdict["hint"], "a blocked URL needs a hint for the UI"
     # Same verdict when the URL arrives as an explicit argument — the Settings
     # form path that tests a base URL before it is saved.
-    verdict2 = assistant.test_connection(base_url="http://169.254.169.254")
+    with app.app_context():
+        verdict2 = assistant.test_connection(base_url="http://169.254.169.254")
     assert verdict2["guard_ok"] is False and verdict2["reachable"] is False
     assert opened["n"] == 0, "test_connection reached the network for a blocked base URL"
 
@@ -96,8 +100,104 @@ def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
     cfg = {"provider": "ollama", "base_url": "http://192.168.1.5:11434",
            "api_key": "k", "model": "x", "timeout": 5,
            "allow_insecure_lan": True}
-    assistant._complete(cfg, "sys", "user")
+    assistant._complete(cfg, "sys", "user", purpose="chat")
     assert called["url"].startswith("http://192.168.1.5:11434")
+
+
+def test_run_chat_refuses_a_plain_http_public_base_url(monkeypatch):
+    # The core invariant at the point of use: plain HTTP to a PUBLIC host
+    # never leaves the box — not even with the owner opt-in on, which admits
+    # local networks only. Count client OPENS instead of asserting on the
+    # reply, as in the link-local test above.
+    import httpx
+    opened = {"n": 0}
+
+    def spy(*a, **k):
+        opened["n"] += 1
+        raise AssertionError("client opened for blocked URL")
+
+    monkeypatch.setattr(httpx, "Client", spy)
+    monkeypatch.setattr(assistant, "_cfg", lambda gid=None: {
+        "provider": "ollama", "base_url": "http://8.8.8.8/v1",
+        "api_key": "secret", "model": "x", "agent_id": "",
+        "timeout": 5, "max_steps": 3, "allow_insecure_lan": True,
+    })
+
+    assistant.run_chat("g", [{"role": "user", "content": "hi"}])
+    assert opened["n"] == 0, "run_chat reached the network for a public http base URL"
+
+
+@pytest.mark.parametrize("base_url", (
+    "http://10.1.2.3:11434",
+    "http://192.168.1.5:11434",
+    "http://100.64.0.1:11434",        # Tailscale peer space (CGNAT)
+    "http://100.127.255.254:11434",   # top of the CGNAT range
+))
+def test_local_network_base_urls_are_allowed_with_the_opt_in(monkeypatch, base_url):
+    """The opt-in admits the whole local-network set at the point of use —
+    RFC1918 and the 100.64/10 CGNAT space Tailscale assigns to its peers."""
+    import httpx
+    called = {}
+
+    class _Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"message": {"content": "ok"}}
+
+    class _Client:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def post(self, url, **k):
+            called["url"] = url
+            return _Resp()
+
+    monkeypatch.setattr(httpx, "Client", _Client)
+    cfg = {"provider": "ollama", "base_url": base_url,
+           "api_key": "k", "model": "x", "timeout": 5,
+           "allow_insecure_lan": True}
+    assistant._complete(cfg, "sys", "user", purpose="chat")
+    assert called["url"].startswith(base_url)
+
+
+def test_an_address_just_outside_the_cgnat_range_is_refused(monkeypatch):
+    # 100.128.0.1 sits one address above 100.64.0.0/10 — a public address
+    # the opt-in must not reach.
+    import httpx
+    monkeypatch.setattr(httpx, "Client",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("opened for blocked URL")))
+    cfg = {"provider": "ollama", "base_url": "http://100.128.0.1:11434",
+           "api_key": "k", "model": "x", "timeout": 5,
+           "allow_insecure_lan": True}
+    with pytest.raises(ValueError):
+        assistant._complete(cfg, "sys", "user", purpose="chat")
+
+
+def test_https_to_a_public_host_is_unchanged(monkeypatch):
+    # The guard never stands between an https URL and a public host, with or
+    # without the opt-in — the policy only governs plain HTTP.
+    import httpx
+    called = {}
+
+    class _Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"message": {"content": "ok"}}
+
+    class _Client:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def post(self, url, **k):
+            called["url"] = url
+            return _Resp()
+
+    monkeypatch.setattr(httpx, "Client", _Client)
+    cfg = {"provider": "ollama", "base_url": "https://8.8.8.8/v1",
+           "api_key": "k", "model": "x", "timeout": 5}
+    assistant._complete(cfg, "sys", "user", purpose="chat")
+    assert called["url"].startswith("https://8.8.8.8/v1")
 
 
 # --- Per-hop redirect policy: credentials never cross an origin change ---------
@@ -155,7 +255,7 @@ def test_same_origin_redirect_keeps_sending_credentials(monkeypatch):
     _llm_client_over_fake_transport(monkeypatch, handler)
     monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
 
-    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert assistant._complete(_ollama_cfg(), "sys", "user", purpose="chat") == "ok"
     assert len(hops) == 2, "the followed redirect should reach the model"
     first_url, first_headers = hops[0]
     second_url, second_headers = hops[1]
@@ -187,7 +287,7 @@ def test_cross_origin_redirect_arrives_with_no_credential_headers(monkeypatch):
     _llm_client_over_fake_transport(monkeypatch, handler)
     monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
 
-    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert assistant._complete(_ollama_cfg(), "sys", "user", purpose="chat") == "ok"
     assert len(hops) == 2, "the followed redirect should reach the model"
     first_url, first_headers = hops[0]
     second_url, second_headers = hops[1]
@@ -223,7 +323,7 @@ def test_multi_hop_same_then_cross_origin_drops_credentials_on_cross_hop(monkeyp
     _llm_client_over_fake_transport(monkeypatch, handler)
     monkeypatch.setattr(assistant, "_ollama_headers", _ollama_call_headers)
 
-    assert assistant._complete(_ollama_cfg(), "sys", "user") == "ok"
+    assert assistant._complete(_ollama_cfg(), "sys", "user", purpose="chat") == "ok"
     assert len(hops) == 3, "the same-origin → cross-origin chain should be followed"
 
     first_url, first_headers = hops[0]

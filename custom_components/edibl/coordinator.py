@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
+from urllib.parse import quote
 
 import aiohttp
 
@@ -14,6 +15,11 @@ from .const import DEFAULT_SCAN_INTERVAL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 _TIMEOUT = aiohttp.ClientTimeout(total=15)
+
+
+class EdiblApiError(Exception):
+    """An Edibl request failed. The message is curated and safe to show a user:
+    it never carries the upstream response body or the raw aiohttp error text."""
 
 
 class EdiblCoordinator(DataUpdateCoordinator):
@@ -39,6 +45,25 @@ class EdiblCoordinator(DataUpdateCoordinator):
             resp.raise_for_status()
             return await resp.json()
 
+    async def _get_curated(self, path: str):
+        """GET for service calls: any transport/HTTP failure becomes EdiblApiError."""
+        try:
+            return await self._get(path)
+        except aiohttp.ClientResponseError as err:
+            raise EdiblApiError(f"Edibl API returned {err.status}") from err
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise EdiblApiError("Edibl is unreachable or returned an unreadable reply") from err
+
+    async def async_resolve_stock(self, query: str) -> dict:
+        """Confidence-tiered name resolution (REST /stock/resolve)."""
+        return await self._get_curated(f"/stock/resolve?q={quote(query, safe='')}")
+
+    async def async_expiring(self, days: int) -> dict:
+        return await self._get_curated(f"/dashboard/expiring?days={int(days)}")
+
+    async def async_shopping_list(self, status: str) -> list:
+        return await self._get_curated(f"/shopping?status={quote(status, safe='')}")
+
     async def _async_update_data(self) -> dict:
         try:
             dashboard = await self._get("/dashboard")
@@ -54,7 +79,7 @@ class EdiblCoordinator(DataUpdateCoordinator):
         except aiohttp.ClientResponseError as err:
             raise UpdateFailed(f"Edibl API returned {err.status}") from err
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise UpdateFailed(f"Edibl unreachable: {err}") from err
+            raise UpdateFailed(f"Edibl unreachable ({type(err).__name__})") from err
 
     async def _post(self, path: str, payload: dict) -> None:
         async with self._session.post(

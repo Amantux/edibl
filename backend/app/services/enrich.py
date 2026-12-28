@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 import httpx
 from flask import current_app
 
+from .url_guard import GuardRejected
+
 _LOGGER = logging.getLogger("edibl.enrich")
 _SEARCH_URL = "https://ollama.com/api/web_search"
 _TIMEOUT = 20.0
@@ -31,12 +33,18 @@ def enabled() -> bool:
     return bool(_search_key())
 
 
+def fetch_results(query, *, key, max_results=3, timeout=_TIMEOUT, event_hooks=None):
+    """The search itself; raises on failure, so a caller can say it failed."""
+    with httpx.Client(timeout=timeout, event_hooks=event_hooks) as client:
+        r = client.post(_SEARCH_URL, headers={"Authorization": f"Bearer {key}"},
+                        json={"query": query, "max_results": max_results})
+    r.raise_for_status()
+    return (r.json() or {}).get("results") or []
+
+
 def web_search(query, *, key, max_results=3):
     try:
-        r = httpx.post(_SEARCH_URL, headers={"Authorization": f"Bearer {key}"},
-                       json={"query": query, "max_results": max_results}, timeout=_TIMEOUT)
-        r.raise_for_status()
-        return (r.json() or {}).get("results") or []
+        return fetch_results(query, key=key, max_results=max_results)
     except Exception as exc:  # noqa: BLE001
         _LOGGER.info("web_search failed: %s", exc)
         return []
@@ -55,7 +63,7 @@ def _complete_json(system, user, cfg=None) -> dict | None:
     cfg = cfg or _cfg()
     if cfg.get("provider") not in _PROVIDERS:
         return None
-    reply = _complete(cfg, system, user)
+    reply = _complete(cfg, system, user, purpose="enrich")
     s, e = reply.find("{"), reply.rfind("}")
     if s != -1 and e > s:
         data = json.loads(reply[s:e + 1])
@@ -79,6 +87,10 @@ def _synthesize(fields, results, cfg=None):
         if desc:
             return {"description": desc,
                     "keywords": [str(k).strip() for k in (data.get("keywords") or []) if k]}
+    except GuardRejected:
+        if cfg is not None:
+            raise  # a job (the only caller with a cfg): fail it with the reason
+        _LOGGER.info("model synthesis refused by the URL guard, using snippet")
     except Exception as exc:  # noqa: BLE001 - fall back to raw snippet
         _LOGGER.info("model synthesis failed, using snippet: %s", exc)
     top = results[0] if results else {}

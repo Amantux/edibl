@@ -5,10 +5,12 @@ This is the riskiest code in the migration switch, so it gets direct coverage:
 a future edit that breaks the stamp revision id, env.py URL passing, or the
 create_all→stamp→upgrade ordering must fail here, not in production.
 """
+import importlib.util
 import os
 
 import pytest
 from alembic.config import Config as AlembicConfig
+from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
@@ -113,3 +115,33 @@ def test_url_validation_and_normalization(tmp_path):
         DATABASE_URL = "mysql://u@h/db"
     with pytest.raises(RuntimeError, match="unsupported"):
         Mysql.sqlalchemy_uri()
+
+
+# ---- migration 0015 (ai_usage_daily) slot + idempotency -------------------- #
+def _load_mig_0015(app):
+    path = os.path.join(os.path.dirname(app.root_path),
+                        "migrations", "versions", "0015_ai_usage_daily.py")
+    spec = importlib.util.spec_from_file_location("mig0015", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_migration_0015_takes_its_assigned_slot(app):
+    with app.app_context():
+        mod = _load_mig_0015(app)
+        assert mod.revision == "0015_ai_usage_daily"
+        assert mod.down_revision == "0014_product_food_identity"
+
+
+def test_migration_0015_upgrade_is_idempotent(app):
+    # The table already exists (the 0001 metadata baseline created it), so
+    # upgrade() must detect it and no-op rather than raise — the guard the
+    # migration relies on when re-run against a fresh DB. Downgrade is not
+    # exercised here: it would drop the table the rest of the session needs.
+    with app.app_context():
+        mod = _load_mig_0015(app)
+        ctx = MigrationContext.configure(db.session.connection())
+        with Operations.context(ctx):
+            mod.upgrade()  # table present → no-op, no raise
+        assert "ai_usage_daily" in inspect(db.engine).get_table_names()

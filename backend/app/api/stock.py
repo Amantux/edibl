@@ -4,7 +4,6 @@ from decimal import Decimal
 
 from flask import Blueprint, request, jsonify, abort
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import selectinload
 
 from ..extensions import db, limiter
 from ..utils import to_int, to_positive_float
@@ -14,7 +13,8 @@ from ..auth import login_required, current_group, current_user
 from ..schemas.serializers import stock_out, expiry_status, to_money
 from ..services.estimation import estimate_expiry, product_insights
 from ..services.settings import get_currency
-from ..services import inventory
+from ..services import inventory, item_weights
+from ..services.stock_loading import stock_load_opts
 from ..services.units import canonical_unit
 
 bp = Blueprint("stock", __name__)
@@ -94,7 +94,10 @@ def _resolve_product(data):
         from ..services.families import generic_family
         family = generic_family(name)
     brand = (data.get("brand") or "").strip()
-    p = db.session.query(Product).filter_by(group_id=gid, name=name).first()
+    from ..services.same_food import same_product
+    # "Milk" by Oatly and any other "Milk" are two products (#161).
+    p = next((p for p in db.session.query(Product).filter_by(group_id=gid, name=name)
+              if same_product(name, brand, family, p.brand or "", p.family or "")), None)
     created = p is None
     if created:
         from ..models import ITEM_TYPES, TRACKING_MODES
@@ -260,16 +263,7 @@ def _build_lot(data, product, gid, currency=None):
     )
 
 
-# Everything stock_out reads off a lot, eager-loaded so a list of N lots is a
-# handful of queries instead of ~2N (product + acquisition_lot were per-row
-# lazy loads). /dashboard is polled by the HACS coordinator every 300s.
-def _stock_load_opts():
-    return (
-        selectinload(StockLot.product),
-        selectinload(StockLot.location),
-        selectinload(StockLot.created_by_user),
-        selectinload(StockLot.acquisition_lot),
-    )
+_stock_load_opts = stock_load_opts  # shared loader lives in services/stock_loading
 
 
 @bp.get("/stock")
@@ -428,7 +422,9 @@ def resolve_stock():
     if not res.candidates:
         return jsonify({"confidence": "none", "candidates": []})
     cands = [_candidate_out(c) for c in res.candidates[:5]]
-    out = {"confidence": "low", "candidates": cands}
+    # "You have Milk; you asked for soya milk", or "" when the question is which one.
+    out = {"confidence": "low", "candidates": cands,
+           "message": matching.near_message(res.candidates, q)}
     # ?explain=1 adds a plain-language reason the candidates differ, for a caller
     # that is about to ask a human. It NEVER changes `confidence`: every mutating
     # MCP tool acts on "high", so letting a model promote a low match here would
@@ -699,7 +695,10 @@ def consume_by_product():
     the milk in the Garage"); it never spills outside the scope — an amount larger
     than what's there consumes what it can and reports the rest as `shortfall`.
 
-    Returns each lot's resulting event so every draw is independently reversible."""
+    `consumed` and `shortfall` are in the unit asked for, or without one in the lots' own.
+    `draws` has what each lot gave, in that lot's unit, with its resulting event, so every
+    draw is independently reversible. `notKnown` says why some stock could not be used for
+    this unit (nobody said what one clove weighs) and where to put that right, or is null."""
     from ..services.inventory import selection
     gid = current_group().id
     data = request.get_json(force=True) or {}
@@ -764,9 +763,12 @@ def consume_by_product():
             allow_autoresolve=False, use_llm=bool(data.get("explain")))
         order = {pid: i for i, pid in enumerate(explained["order"])}
         cands.sort(key=lambda c: order.get(c["productId"], len(order)))
+        near = matching.near_message(pending, name_q.strip())
         return jsonify({
             "status": "needs_confirmation",
-            "reasoning": explained["reasoning"],
+            "reasoning": f"{near} {explained['reasoning']}" if near
+                         else explained["reasoning"],
+            "message": near,
             "candidates": cands,
             "preview": disambiguation.consume_preview(
                 cands, by_id, qty, unit=data.get("unit"), scope_ids=scope,
@@ -782,14 +784,21 @@ def consume_by_product():
     # unchanged. `policy` MUST stay keyword — demand_unit sits before it now.
     picks, shortfall = selection.plan_consumption(
         lots, qty, demand_unit=data.get("unit"), policy=policy)
+    # Asked before anything is taken: a lot that is used up says nothing any more.
+    unknown = (item_weights.not_known(product, str(data["unit"]), lots)
+               if data.get("unit") and shortfall else None)
     results = []
     for p in picks:
         res = inventory.consume_lot(
             p.lot, amount=p.take, outcome=data.get("outcome"),
             actor_user_id=current_user().id, source_app=data.get("sourceApp", "web"))
         results.append({"lot": stock_out(res.lot), "amount": p.take,
-                        "eventId": res.event.id if res.event else None})
-    return jsonify({"consumed": round(sum(p.take for p in picks), 4),
+                        "estimated": p.estimated, "eventId": res.event.id if res.event else None})
+    # Not the sum of the takes: grams and kilos do not add up.
+    unit = str(data.get("unit") or "").strip()
+    return jsonify({"consumed": round(max(qty - shortfall, 0.0), 4), "unit": unit or None,
+                    "notKnown": unknown,
+                    "estimated": any(p.estimated for p in picks),
                     "shortfall": shortfall, "policy": policy, "draws": results})
 
 
@@ -1097,7 +1106,9 @@ def detect():
         if not name:
             continue
         cands = matching.match_products(gid, name)
-        matched = cands[0].product.id if (cands and cands[0].score >= 0.8) else None
+        # Butter that "counts as vegan butter" is not where new vegan butter goes.
+        matched = next((c.product.id for c in cands
+                        if c.same and c.score >= 0.8 and not c.answered), None)
         d = Detection(
             name=name, quantity=it.get("quantity"), unit=canonical_unit(it.get("unit")),
             category=(it.get("category") or "").strip(),
@@ -1138,7 +1149,7 @@ def _ingest_detection(d, over, gid):
         payload.pop("category")
     if payload.get("storageMethod") is None:
         payload.pop("storageMethod")
-    # Reuse the product this detection was matched to (a ≥0.8 family match recorded
+    # Reuse the product this detection was matched to (the same food, recorded
     # at /stock/detect) — otherwise confirming a re-detection creates a duplicate.
     product = None
     if d.matched_product_id and not payload.get("productId"):

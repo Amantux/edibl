@@ -88,7 +88,7 @@ def _move_product(item, gid):
         p = db.session.get(Product, item.product_id)
         if p is not None and p.group_id == gid:
             return p
-    res = matching.resolve_for_mutation(gid, item.name)
+    res = matching.resolve_for_mutation(gid, item.name, filing=True)
     if res.product is not None:
         return res.product
     return _resolve_product({"productName": item.name, "unit": item.unit})

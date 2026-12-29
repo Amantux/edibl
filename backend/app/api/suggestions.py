@@ -60,6 +60,17 @@ def list_suggestions():
     return jsonify({"items": [_out(s, names) for s in rows]})
 
 
+@bp.get("/suggestions/count")
+@login_required
+def count_suggestions():
+    """Pending-proposal count for the nav badge: both kinds, this group only."""
+    count = (db.session.query(AiSuggestion)
+             .filter(AiSuggestion.group_id == current_group().id,
+                     AiSuggestion.status == "pending")
+             .count())
+    return jsonify({"count": count})
+
+
 @bp.post("/suggestions/<sugg_id>/accept")
 @login_required
 def accept(sugg_id):

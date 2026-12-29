@@ -20,11 +20,12 @@ import json
 import logging
 import os
 import re
+from contextlib import contextmanager
 from datetime import datetime
 
-from flask import current_app
+from flask import current_app, g
 
-from . import ai_usage
+from . import ai_usage, openai_models
 from ..extensions import db
 from ..models import (
     OUTCOMES,
@@ -49,7 +50,10 @@ from ..services.inventory import (
     split_lot,
     thaw_lot,
 )
+from .ai_connections import VENDOR_URLS, VENDORS, default_url, resolve, server_name
+from .ai_connections import view as connection_view
 from .sanitize import safe_upstream_detail
+from .url_guard import HA_CORE_URL, GuardRejected, same_base_url
 
 _LOGGER = logging.getLogger("edibl.assistant")
 
@@ -73,6 +77,10 @@ SYSTEM_PROMPT = (
     "and opens the bug reporter prefilled with your summary for the user to review and "
     "submit. Only add the marker once you actually have a summary, never just because a "
     "bug was mentioned in passing."
+    " When a tool says a product may be what was asked for ('Does Moo Whole Milk count as "
+    "milk?'), put that question to the user, with the product's full name, and end your "
+    "reply there. Only when they have answered it, save it with remember_same_food. Never "
+    "answer it for them."
 )
 
 _MYMEAL_PROMPT = (
@@ -96,16 +104,6 @@ def _active(gid):
             .filter_by(group_id=gid, finished=False).all())
 
 
-def _match_lots(gid, name):
-    """Raw substring match across products, FEFO-sorted. Fine for a READ (a
-    question about "milk" should summarise every milk); NOT safe for a mutation —
-    use `_lots_for_mutation`, which resolves to ONE product first."""
-    q = (name or "").lower().strip()
-    lots = [s for s in _active(gid) if s.product and q and q in s.product.name.lower()]
-    lots.sort(key=lambda s: (s.expiry_date is None, s.expiry_date or s.created_at))
-    return lots
-
-
 def _lots_for_mutation(gid, name):
     """``(lots, ask)`` — the resolved product's lots (FEFO), or a question.
 
@@ -114,11 +112,15 @@ def _lots_for_mutation(gid, name):
     of acting on whichever happens to expire first (ADR-0003). Exactly one of the
     two is non-None; `ask` is ready to return to the model as the tool result.
 
-    Reads deliberately keep `_match_lots`: summarising everything that matches is
-    the right answer to a question, and refusing one would be a regression.
+    A question ("do I have milk?") counts every product that is milk instead: see
+    `h_do_i_have`.
     """
     from . import disambiguation, matching
-    resolution = matching.resolve_for_mutation(gid, name)
+    chosen = db.session.get(Product, (name or "").strip())
+    if chosen and chosen.group_id == gid:
+        resolution = matching.Resolution(chosen, False, [])
+    else:
+        resolution = matching.resolve_for_mutation(gid, name)
     if resolution.product is None:
         if not resolution.candidates:
             return [], None          # caller emits its own "no stock matching"
@@ -126,8 +128,14 @@ def _lots_for_mutation(gid, name):
                  for c in resolution.candidates[:disambiguation.MAX_CANDIDATES]]
         # use_llm=False: this text goes straight back into the chat model, which
         # phrases the question itself — see h_record_consumption.
-        return None, disambiguation.explain_candidates(
+        why = disambiguation.explain_candidates(
             gid, name, cands, allow_autoresolve=False, use_llm=False)["reasoning"]
+        for c in cands:
+            if matching.normalize(c["name"]) == matching.normalize(name):
+                # "Milk" by Oatly: repeating its name would only ask again.
+                why += f" For {disambiguation.describe_candidate(c)}, call again with " \
+                       f"name='{c['productId']}'."
+        return None, f"{matching.near_message(resolution.candidates, name)} {why}".strip()
     lots = [s for s in resolution.product.stock if not s.finished]
     lots.sort(key=lambda s: (s.expiry_date is None, s.expiry_date or s.created_at))
     return lots, None
@@ -135,7 +143,10 @@ def _lots_for_mutation(gid, name):
 
 def _resolve_product(gid, name, category="other", family=""):
     name = (name or "").strip()
-    p = db.session.query(Product).filter_by(group_id=gid, name=name).first()
+    from .same_food import same_product
+    # "Milk" by Oatly and any other "Milk" are two products (#161).
+    p = next((p for p in db.session.query(Product).filter_by(group_id=gid, name=name)
+              if same_product(name, "", family or "", p.brand or "", p.family or "")), None)
     if not p:
         p = Product(name=name, category=(category or "other").strip(),
                     family=(family or "").strip(), group_id=gid)
@@ -147,9 +158,14 @@ def _resolve_product(gid, name, category="other", family=""):
 
 
 def h_do_i_have(gid, ingredient=""):
-    lots = _match_lots(gid, ingredient)
+    from .matching import near_message
+    from .onhand import what_there_is
+    lots, near = what_there_is(gid, ingredient)
+    if not lots and any(c.unsure for c in near):
+        return near_message(near, ingredient)
     if not lots:
-        return f"No, there's no {ingredient} in stock."
+        return (f"No, there's no {ingredient} in stock. "
+                f"{near_message(near, ingredient)}").strip()
     # Report each unit on its own: summing 2 kg + 500 g into "2.5" (or 502) lies.
     from .onhand import aggregate_on_hand
     agg = aggregate_on_hand(lots)
@@ -222,7 +238,7 @@ def h_add_stock(gid, name, quantity=1, unit="count", category="other",
 def _lot_snapshot(s):
     """Everything needed to recreate a lot on undo."""
     return {
-        "name": s.product.name if s.product else "",
+        "product_id": s.product_id, "name": s.product.name if s.product else "",
         "category": s.product.category if s.product else "other",
         "family": s.product.family if s.product else "",
         "location": s.location.name if s.location else "",
@@ -470,9 +486,7 @@ def h_group_products(gid, family, products=None):
         nm = str(raw or "").strip()
         if not nm:
             continue
-        p = (db.session.query(Product)
-             .filter(Product.group_id == gid, Product.name.ilike(f"%{nm}%"))
-             .order_by(Product.name.asc()).first())
+        p = _product_named(gid, nm)
         if not p:
             missing.append(nm)
             continue
@@ -490,17 +504,29 @@ def h_group_products(gid, family, products=None):
     return msg + ".", {"op": "restore_families", "changes": changes}
 
 
+def _product_named(gid, name):
+    """The product that is this food, in stock or not. None when only something like it is
+    there: "Almond Milk" is not the milk to keep in the house, also when it counts as milk
+    for this household."""
+    from .matching import match_products
+    return next((c.product for c in match_products(gid, name)
+                 if c.same and not c.answered), None)
+
+
 def h_set_staple(gid, product, staple=True, threshold=None):
     """Mark a product as a core / always-in-stock staple (or unmark it), optionally
     setting the low-stock threshold that triggers an auto shopping-list add. Reversible."""
     nm = (product or "").strip()
     if not nm:
         return "Which product should I mark as a staple?"
-    p = (db.session.query(Product)
-         .filter(Product.group_id == gid, Product.name.ilike(f"%{nm}%"))
-         .order_by(Product.name.asc()).first())
+    p = _product_named(gid, nm)
     if not p:
-        return f"Couldn't find a product matching '{nm}'."
+        from .matching import match_products, near_names
+        cands = match_products(gid, nm)
+        near = " or ".join(c.product.name for c in cands if c.same) or near_names(cands)
+        return (f"Couldn't find one product matching '{nm}'."
+                + (f" The closest: {near}. Ask which is meant and give its exact name."
+                   if near else ""))
     prev = {"staple": bool(p.staple), "reorder_threshold": p.reorder_threshold}
     was_staple = bool(p.staple)
     p.staple = bool(staple)
@@ -548,6 +574,44 @@ def h_describe_area(gid, area, description=None, generate=False):
     db.session.commit()
     return (f"{loc.name}: {loc.description}",
             {"op": "restore_area_desc", "locationId": loc.id, "prev": prev})
+
+
+def h_remember_same_food(gid, product="", need="", counts=None):
+    """Keep the person's answer to "does this count as that?"."""
+    from . import food_answers
+    from .same_food import same_name
+    if not isinstance(counts, bool) or not str(need).strip():
+        return "Nothing was saved: say which food was asked for, and true or false."
+    found = [p for p in db.session.query(Product).filter_by(group_id=gid)
+             if same_name(p.name, str(product))]
+    if not found:
+        return f"Nothing was saved: there is no product called '{product}'."
+    if len(found) > 1:
+        return (f"Nothing was saved: there are {len(found)} products called '{product}'. "
+                "Ask the user to answer it in the meal plan, where each has its own question.")
+    # Not in the same breath as finding out: the user has to have read the question just now.
+    if not food_answers.was_asked(g.get("chat_said", ("", "")), found[0], need, counts):
+        return (f"Nothing was saved: the user has not been asked, or did not answer yes or no. "
+                f"Ask them: 'Does {food_answers.label(found[0], need)} count as {need}?' and end "
+                "your reply there. They can also answer it in the meal plan.")
+    try:
+        done = food_answers.save(found[0], need, counts, seen=food_answers.state(found[0]),
+                                 via=food_answers.came_by())
+    except food_answers.Refused as e:
+        if e.code != "differs":
+            return f"Nothing was saved: {e.message}"
+        return (f"Nothing was saved. {e.message} You cannot answer this for the user: tell "
+                "them, and that they can say yes to it in the meal plan.")
+    return (f"{found[0].name} {'counts' if counts else 'does not count'} as {need} from now on.",
+            {"op": "restore_same_food", "productId": found[0].id, "need": need,
+             "counts": counts, "before": done["before"]})
+
+
+def _last_said(messages) -> tuple[str, str]:
+    """(the assistant's last message, the user's reply to it)."""
+    if [m.get("role") for m in messages[-2:]] != ["assistant", "user"]:
+        return "", ""
+    return tuple(str(m.get("content") or "") for m in messages[-2:])
 
 
 # name -> (handler, JSON-schema parameters, description)
@@ -685,6 +749,16 @@ TOOLS = {
                     "required": ["product"]},
                    ("Mark a product as a core 'always in stock' staple (or unmark it), so "
                    "it's auto-added to the shopping list when it runs low. Reversible.")),
+    "remember_same_food": (
+        h_remember_same_food,
+        {"type": "object", "properties": {
+            "product": {"type": "string", "description": "the product's full name"},
+            "need": {"type": "string", "description": "the food that was asked for"},
+            "counts": {"type": "boolean", "description": "the user's own answer"}},
+         "required": ["product", "need", "counts"]},
+        "Remember the user's answer to 'Does <product> count as <need>?'. Only after they "
+        "have answered yes or no to exactly that question: never decide it yourself, because "
+        "of allergies. Reversible."),
     "describe_area": (h_describe_area,
                       {"type": "object", "properties": {
                           "area": {"type": "string", "description": "storage area name, "
@@ -704,7 +778,7 @@ TOOLS = {
 _MUTATING = {"add_stock", "update_stock", "delete_stock", "record_consumption",
              "open_stock", "adjust_stock", "move_stock", "split_stock",
              "freeze_stock", "thaw_stock", "add_to_shopping_list", "group_products",
-             "set_staple", "describe_area"}
+             "set_staple", "describe_area", "remember_same_food"}
 _READONLY_LABELS = {
     "do_i_have": "Checked stock", "whats_in_stock": "Listed stock",
     "expiring_soon": "Checked what's expiring", "grouped_stock": "Grouped stock",
@@ -915,16 +989,26 @@ def _active_tools():
     return TOOLS
 
 
+class ToolError(Exception):
+    """A tool failure whose message is safe to show the model and the user."""
+
+
 def _run_tool(gid, name, args, actions):
     fn = _active_tools().get(name)
     if not fn:
         return f"Unknown tool: {name}"
     try:
         result = fn[0](gid, **(args or {}))
-    except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
-        _LOGGER.warning("tool %s failed: %s", name, exc)
+    except ToolError as exc:
         db.session.rollback()
         return f"Tool error: {exc}"
+    except Exception:  # noqa: BLE001 — the model gets a fixed message, not exc text
+        # The text goes to the external LLM provider and may reach the user; a
+        # driver error can echo a DSN. The real exception is logged here.
+        _LOGGER.exception("tool %s failed", name)
+        db.session.rollback()
+        return ("Tool error: that action failed unexpectedly. "
+                "Tell the user it didn't work and to try again.")
     # Mutating handlers return (text, undo); read-only ones return just text.
     if isinstance(result, tuple):
         text, undo = result
@@ -999,8 +1083,9 @@ def apply_undo(gid, undo):
         return "Undone — the edit was reverted."
     if op == "recreate_lot":  # undo a delete
         lot = undo.get("lot") or {}
-        product = _resolve_product(gid, lot.get("name"), lot.get("category", "other"),
-                                   lot.get("family", ""))
+        product = _owned(Product, lot.get("product_id"), gid) or _resolve_product(
+            gid, lot.get("name"), lot.get("category", "other"),
+            lot.get("family", ""))
         s = StockLot(
             product_id=product.id, location_id=_find_location(gid, lot.get("location")),
             quantity=float(lot.get("quantity") or 1), unit=lot.get("unit") or "count",
@@ -1047,6 +1132,21 @@ def apply_undo(gid, undo):
             from .core_items import safe_sync
             safe_sync(gid, product_id=p.id)
         return "Undone — reverted the staple change."
+    if op == "restore_same_food":  # undo remember_same_food
+        from . import food_answers
+        p = _owned(Product, undo.get("productId"), gid)
+        before = undo.get("before")
+        if p is None:
+            return "Nothing to undo — that product no longer exists."
+        need = str(undo.get("need") or "")
+        if not food_answers.is_now(p, need, undo.get("counts")):
+            return "Nothing was undone — it was answered again since. Look at the product's page."
+        try:
+            food_answers.restore(p, need, before if isinstance(before, dict) else None,
+                                 undo.get("counts"))
+        except food_answers.Refused:          # a yes to something that differs: ask again
+            food_answers.forget(p, need)
+        return "Undone — Edibl goes by what it knew before."
     if op == "restore_area_desc":  # undo describe_area
         from ..models import Location
         loc = _owned(Location, undo.get("locationId"), gid)
@@ -1093,14 +1193,155 @@ def apply_undo(gid, undo):
 # --------------------------------------------------------------------------- #
 # Provider config
 # --------------------------------------------------------------------------- #
-_DEFAULTS = {
-    "ollama": ("http://localhost:11434", "llama3.1"),
-    "openai": ("https://api.openai.com/v1", "gpt-4o-mini"),
-    "anthropic": ("https://api.anthropic.com", "claude-opus-4-8"),
-    # Reuse Home Assistant's own configured conversation agent via the Supervisor
-    # API (no separate LLM config). Requires homeassistant_api on the add-on.
-    "homeassistant": ("http://supervisor/core", ""),
-}
+# (base URL, model). Home Assistant reuses its own configured conversation agent via
+# the Supervisor API (no separate LLM config; requires homeassistant_api on the
+# add-on), at a fixed address: see _finish_cfg.
+_DEFAULTS = {p: (VENDOR_URLS[p], model) for p, model in (
+    ("ollama", "llama3.1"), ("openai", openai_models.DEFAULT_MODEL),
+    ("anthropic", "claude-opus-4-8"), ("homeassistant", ""))}
+
+
+class KeyWithheld(GuardRejected):
+    """The endpoint refused us and a key exists that was not sent to it.
+    A GuardRejected: like a refused URL it is a configuration problem every
+    later call hits too, so a job must fail with it rather than skip the item."""
+
+    code = "credential_withheld"
+
+
+class ModelNotFound(GuardRejected):
+    """The provider answered that it has no such model. A GuardRejected for the same
+    reason as KeyWithheld. ``str()`` is for the person and quotes nothing upstream."""
+
+    code = "model_not_found"
+
+
+CHAT_MODEL_SETTING = "Settings → Chat assistant → Model"
+JOB_MODEL_SETTING = "Settings → AI for background tasks"
+
+
+def _default_model(provider, base_url):
+    if provider == "openai":
+        return openai_models.default_model(base_url)
+    return _DEFAULTS.get(provider, ("", ""))[1]
+
+
+def _shut_down(cfg) -> bool:
+    return cfg["provider"] == "openai" and openai_models.is_shut_down(
+        cfg.get("model"), cfg.get("base_url"))
+
+
+def shutdown_notice(cfg) -> dict | None:
+    """For the settings page, when OpenAI is shutting the chosen model down: what to
+    say, and the model to use instead."""
+    if not _shut_down(cfg):
+        return None
+    return {"use": openai_models.DEFAULT_MODEL,
+            "text": f"OpenAI's shutdown date for {cfg['model']} is "
+                    f"{openai_models.SHUTDOWN_DATE}. After that, AI features that use it "
+                    "stop working."}
+
+
+# "The model `x` does not exist" (OpenAI, vLLM), "model 'x' not found" (Ollama) and
+# "model: x" (Anthropic), but not a path with "/models/" in it.
+_NO_MODEL = re.compile(r"^model: \S|(?<![/\w])model:?\s+\S+\s+(?:does not exist|not found)", re.I)
+
+
+def _says_no_such_model(response) -> bool:
+    if response.request.method != "POST" or response.status_code not in (400, 403, 404):
+        return False
+    response.read()
+    try:
+        body = response.json()
+        error = body.get("error") or body              # vLLM may send it flat
+    except (ValueError, AttributeError):
+        return False
+    if isinstance(error, dict):
+        if error.get("code") in ("model_not_found", "DeploymentNotFound"):   # OpenAI, Azure
+            return True
+        error = error.get("message")
+    error = str(error or "")
+    return ("invalid model name" in error.lower()      # LiteLLM, with a 400
+            or response.status_code == 404 and bool(_NO_MODEL.search(error)))
+
+
+def _no_such_model(cfg) -> str:
+    model = cfg.get("model") or ""
+    openai = cfg["provider"] == "openai" and openai_models.asks_openai(cfg["base_url"])
+    if _shut_down(cfg):
+        why = f"OpenAI's shutdown date for it is {openai_models.SHUTDOWN_DATE}."
+    else:
+        why = "It may be shut down, mistyped or not open to your key."
+    return (f"{server_name(cfg['base_url'])} has no model “{model}”. {why} Choose "
+            f"{openai_models.DEFAULT_MODEL if openai and model != openai_models.DEFAULT_MODEL else 'another model'}"
+            f" in {cfg.get('model_setting') or CHAT_MODEL_SETTING}.")
+
+
+def _failure_reply(provider, exc) -> str:
+    """What chat says when the provider failed."""
+    if isinstance(exc, ModelNotFound):
+        return str(exc)
+    return (f"The '{provider}' assistant is unreachable "
+            f"({safe_upstream_detail(exc)}). {_PROVIDER_ERROR_HINT}")
+
+
+def _unused_key(cfg):
+    """Why a key we hold is not used for this request, or ""."""
+    if cfg.get("key_server"):
+        return (f"The saved API key is for {cfg['key_server']}, so it is not sent to "
+                f"{server_name(cfg['base_url'])}. Enter the key for this server in Settings")
+    if cfg.get("key_unconfirmed"):
+        return ("An API key saved by an earlier version is not used until you confirm "
+                "or re-enter it in Settings")
+    if cfg.get("env_key_withheld"):
+        return ("The key in the server's configuration is only sent to the base URL "
+                "configured with it; if this server needs one, enter a key for this base "
+                "URL next to it in Settings")
+    return ""
+
+
+def _operator_base_url(c):
+    """Where the operator's LLM_API_KEY belongs: the configured base URL, or the
+    configured provider's built-in default when none is set ("" = nowhere)."""
+    provider = c.get("LLM_PROVIDER") or ""
+    if provider == "homeassistant":
+        return HA_CORE_URL
+    return c.get("LLM_BASE_URL") or _DEFAULTS.get(provider, ("", ""))[0]
+
+
+def _finish_cfg(cfg):
+    """Last step of every LLM config: attach an OPERATOR credential, or don't.
+
+    The Home Assistant provider takes no household key: one stored for another
+    vendor would reach the Supervisor in place of its token.
+
+    Callers put only a household-saved or per-request key in ``api_key``
+    (ai_connections.resolve). The base URL may be one any household owner typed — with open registration, any
+    registrant — so the operator's secrets are added here, by destination:
+
+    - LLM_API_KEY only when the final base URL is the operator's own;
+    - the add-on's Supervisor token only for the Home Assistant provider, whose
+      base URL is always HA_CORE_URL (a stored / env / per-run one is ignored;
+      the settings endpoints refuse one at save time).
+
+    ``env_key_withheld`` records that a key exists but was not sent, so a 401/403
+    can say what to do about it (_llm_client). Returns cfg.
+    """
+    c = current_app.config
+    if cfg["provider"] == "homeassistant":
+        cfg["base_url"], cfg["api_key"] = HA_CORE_URL, ""
+    cfg["env_key_withheld"] = False
+    env_key = c.get("LLM_API_KEY") or ""
+    if cfg["provider"] and not cfg["api_key"]:
+        if env_key and same_base_url(cfg["base_url"], _operator_base_url(c)):
+            cfg["base_url"], cfg["api_key"] = _operator_base_url(c), env_key
+        elif cfg["provider"] == "homeassistant":
+            cfg["api_key"] = os.environ.get("SUPERVISOR_TOKEN", "")
+        else:
+            cfg["env_key_withheld"] = bool(env_key)
+    if cfg["api_key"]:
+        cfg["key_server"], cfg["key_unconfirmed"] = "", False
+    return cfg
 
 
 def _llm_overrides(gid=None):
@@ -1119,46 +1360,32 @@ def _llm_overrides(gid=None):
     return get_llm_overrides(gid)
 
 
-def _active_key(ov, c, provider):
-    """API key for the ACTIVE chat provider: its per-provider UI key, else the legacy
-    single UI key (back-compat with the pre-per-provider storage), else the env key."""
-    if not provider:
-        return ""
-    return (ov.get(f"{provider}_api_key")
-            or ov.get("llm_api_key")
-            or c.get("LLM_API_KEY") or "")
-
-
-def _job_key(ov, c, provider):
-    """API key for a provider a background job switched TO (not the chat provider):
-    only that provider's own stored key, or the env key when it is the env-configured
-    provider, or the Supervisor token for Home Assistant. Never the legacy single key
-    or the chat provider's key — no cross-vendor leak."""
-    if provider == "homeassistant":
-        return os.environ.get("SUPERVISOR_TOKEN", "")
-    if ov.get(f"{provider}_api_key"):
-        return ov[f"{provider}_api_key"]
-    if provider and provider == (c.get("LLM_PROVIDER") or ""):
-        return c.get("LLM_API_KEY") or ""
-    return ""
-
-
-def _assert_base_url_ok(cfg) -> None:
+def _assert_base_url_ok(cfg, base_url=None,
+                        refused="refusing to reach that base URL") -> None:
     """SSRF guard at the point of USE for the LLM base URL.
 
-    resolve_and_pin runs at save-time, in list_models and in job opts — but the chat
-    and completion paths built cfg via _cfg() (which reads LLM_BASE_URL / add-on
-    options directly) and posted to it with the API key attached, never
-    checking. An env/options link-local value therefore bypassed every other
-    guard. Runs on every outbound call. Empty base_url (the homeassistant
-    provider uses the Supervisor) is allowed by resolve_and_pin.
+    The decision itself lives in :mod:`app.services.url_policy`
+    (:func:`resolve_and_pin`, the same call every other guard site makes); this
+    helper applies it and raises when the host is refused. resolve_and_pin runs
+    at save-time, in list_models and in job opts — but the chat and completion
+    paths built cfg via _cfg() (which reads LLM_BASE_URL / add-on options
+    directly) and posted to it with the API key attached, never checking. An
+    env/options link-local value therefore bypassed every other guard. Runs on
+    every outbound call. Empty base_url (the homeassistant provider uses the
+    Supervisor) is allowed by resolve_and_pin.
+
+    ``base_url`` overrides ``cfg["base_url"]`` (the async per-run AI server opt);
+    ``refused`` names the refused target in the error, for that context.
     """
     from .url_policy import resolve_and_pin
+    url = base_url if base_url is not None else (cfg.get("base_url") or "")
+    # A blank value falls back to the provider's default base URL, so check
+    # that default rather than waving the blank through (from #107).
+    url = url or _DEFAULTS.get(cfg.get("provider") or "", ("", ""))[0]
     _host, _ip, err = resolve_and_pin(
-        cfg.get("base_url") or "",
-        allow_insecure_lan=cfg.get("allow_insecure_lan", False))
+        url, allow_insecure_lan=cfg.get("allow_insecure_lan", False))
     if err is not None:
-        raise ValueError(f"refusing to reach that base URL: {err}")
+        raise GuardRejected(f"{refused}: {err}")
 
 
 def _usage_of(data, provider):
@@ -1194,7 +1421,12 @@ def _meter(cfg, purpose, prompt_tokens, completion_tokens):
                         exc_info=True)
 
 
-def _llm_client(timeout, base_url, allow_insecure_lan=False):
+# Redirect hops an LLM call follows before giving up (httpx's default is 20).
+_LLM_MAX_REDIRECTS = 5
+
+
+@contextmanager
+def _llm_client(timeout, cfg):
     """httpx client for the LLM endpoints, under the consolidated redirect policy.
 
     Redirects are followed (a provider may answer with a 3xx to another path or
@@ -1203,17 +1435,52 @@ def _llm_client(timeout, base_url, allow_insecure_lan=False):
     configured base URL; each followed hop is re-validated against it. The owner
     opt-in the base URL was checked with is carried through, so an allowed
     plain-HTTP LAN base URL is not refused by its own hop check.
+
+    The Home Assistant provider follows none: its request carries the Supervisor
+    token, and /core has no reason to send it to another Supervisor path.
+
+    A connect failure (refused, TLS handshake, connect timeout) to the allowed
+    endpoint becomes :class:`EndpointUnreachable` (code ``connect_failed``) with
+    a scrubbed reason (from #114): one attempt, no retry. httpx maps connect-phase socket
+    and TLS errors to ConnectError / ConnectTimeout; read-phase errors keep
+    their own type.
     """
     import httpx
 
-    from .url_policy import llm_hop_hook
+    from .url_policy import EndpointUnreachable, llm_hop_hook
 
-    return httpx.Client(
+    def _explain_withheld_key(response):
+        if response.status_code in (401, 403) and _unused_key(cfg):
+            raise KeyWithheld(f"the endpoint refused the request. {_unused_key(cfg)}")
+
+    def _explain_missing_model(response):
+        if _says_no_such_model(response):
+            raise ModelNotFound(_no_such_model(cfg))
+
+    extra = cfg.get("event_hooks") or {}     # a caller's own (services/food_web_search)
+    with httpx.Client(
         timeout=timeout,
-        follow_redirects=True,
-        event_hooks={"request": [llm_hop_hook(base_url,
-                                              allow_insecure_lan=allow_insecure_lan)]},
-    )
+        follow_redirects=cfg["provider"] != "homeassistant",
+        max_redirects=_LLM_MAX_REDIRECTS,
+        event_hooks={"request": [llm_hop_hook(
+                         cfg["base_url"],
+                         allow_insecure_lan=cfg.get("allow_insecure_lan", False)),
+                         *extra.get("request", ())],
+                     "response": [_explain_withheld_key, *extra.get("response", ()),
+                                  _explain_missing_model]},     # reads the body: last
+    ) as client:
+        try:
+            yield client
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            reason = safe_upstream_detail(exc)
+            _LOGGER.warning("LLM endpoint connect failed: %s", reason)
+            raise EndpointUnreachable(
+                f"could not connect to the LLM endpoint ({reason})") from exc
+
+
+def _chosen_model(ov):
+    """The chat model somebody set, or "" for the default."""
+    return ov.get("llm_model") or current_app.config.get("LLM_MODEL") or ""
 
 
 def _cfg(gid=None):
@@ -1229,16 +1496,11 @@ def _cfg(gid=None):
     c = current_app.config
     ov = _llm_overrides(gid)
     provider = ov.get("llm_provider") or c.get("LLM_PROVIDER") or ""
-    base, model = _DEFAULTS.get(provider, ("", ""))
-    api_key = _active_key(ov, c, provider)
-    if provider == "homeassistant" and not api_key:
-        # Add-ons receive a Supervisor token in the environment.
-        api_key = os.environ.get("SUPERVISOR_TOKEN", "")
-    return {
+    conn = resolve(ov, "chat", provider)
+    return _finish_cfg({
         "provider": provider,
-        "base_url": ov.get("llm_base_url") or c.get("LLM_BASE_URL") or base,
-        "api_key": api_key,
-        "model": ov.get("llm_model") or c.get("LLM_MODEL") or model,
+        **conn,
+        "model": _chosen_model(ov) or _default_model(provider, conn["base_url"]),
         "agent_id": ov.get("llm_agent_id") or c.get("LLM_AGENT_ID") or "",
         "timeout": c.get("LLM_TIMEOUT", 60),
         "max_steps": c.get("LLM_MAX_STEPS", 6),
@@ -1249,7 +1511,7 @@ def _cfg(gid=None):
         "allow_insecure_lan": c.get("LLM_ALLOW_INSECURE_LAN", False),
         # Household this cfg serves — the ledger key for usage metering.
         "gid": gid,
-    }
+    })
 
 
 def job_cfg(gid, kind, opts=None):
@@ -1257,52 +1519,42 @@ def job_cfg(gid, kind, opts=None):
     cluster). Precedence: per-run ``opts`` (provider/model) > the stored async
     preference for the kind > the chat provider.
 
-    Keys are stored per-provider, so switching a job to a DIFFERENT vendor uses that
-    vendor's OWN key + default base URL (never the chat provider's key). Local Ollama
-    needs none; Home Assistant uses its Supervisor token. A model-only change (or the
-    same provider) keeps the chat provider's credentials."""
-    opts = opts or {}
+    The server and key are the area's own connection for that provider, else the
+    chat connection for it (ai_connections.resolve); an area set to "same as chat"
+    uses chat's. Local Ollama needs no key; Home Assistant uses its Supervisor
+    token."""
+    from .settings import job_override
+    opts = {k: str(v or "").strip() for k, v in (opts or {}).items()
+            if k in ("provider", "model", "baseUrl", "apiKey")}
     base = _cfg(gid)   # honour this group's UI-configured provider in the worker
-    try:
-        from .settings import job_override
-        # gid is passed explicitly: jobs run in the worker thread, which has an
-        # app context but NO request, so current_group() would raise and the
-        # preference (per-group, no env fallback) would be silently dropped.
-        pref = job_override(gid, kind)
-    except Exception:  # noqa: BLE001 — no app/request context
-        pref = {"provider": None, "model": None, "base_url": None, "api_key": None}
-    provider = (opts.get("provider") or pref["provider"] or "").strip()
-    model = (opts.get("model") or pref["model"] or "").strip()
-    base_url = (opts.get("baseUrl") or pref["base_url"] or "").strip()
-    api_key = (opts.get("apiKey") or pref["api_key"] or "").strip()
-    cfg = dict(base)
-    if provider and provider != base["provider"]:
-        d_base, d_model = _DEFAULTS.get(provider, ("", ""))
-        cfg["provider"] = provider
-        cfg["base_url"] = d_base
-        # That provider's OWN stored key (per-provider storage) — never the chat
-        # provider's key. Home Assistant uses the Supervisor token.
-        cfg["api_key"] = _job_key(_llm_overrides(gid), current_app.config, provider)
-        cfg["model"] = d_model
+    # gid is passed explicitly: jobs run in the worker thread, which has an app
+    # context but NO request, so current_group() would raise and the preference
+    # (per-group, no env fallback) would be silently dropped.
+    pref = job_override(gid, kind)
+    provider = opts.get("provider") or pref["provider"] or base["provider"]
+    cfg = dict(base, provider=provider)
+    model = opts.get("model") or pref["model"]
     if model:
         cfg["model"] = model
-    # Its own server / key, applied LAST so it wins over the provider defaults
-    # above. This is what lets the slow async work run on a local box while chat
-    # stays on something faster.
-    if base_url:
-        # Validated at the point of USE: this can also arrive through per-run
-        # opts, which never pass the settings endpoint's guard. The single
-        # consolidated policy lives in url_policy.resolve_and_pin; the owner
-        # opt-in comes from the chat cfg (_cfg()), not from the per-run opts.
-        from .url_policy import resolve_and_pin
-        _host, _ip, err = resolve_and_pin(
-            base_url, allow_insecure_lan=cfg.get("allow_insecure_lan", False))
-        if err is not None:
-            raise ValueError(f"the async AI server URL is not allowed: {err}")
-        cfg["base_url"] = base_url
-    if api_key:
-        cfg["api_key"] = api_key
-    return cfg
+    if opts.get("model"):
+        cfg["model_setting"] = "the model field of this run"
+    elif pref["model"] or pref["provider"]:
+        cfg["model_setting"] = JOB_MODEL_SETTING
+    if not (opts.get("provider") or pref["provider"] or opts.get("baseUrl")
+            or opts.get("apiKey")):
+        return cfg      # same as chat
+    ov = _llm_overrides(gid)
+    cfg.update(resolve(ov, pref["area"] if pref["provider"] else "chat",
+                       provider, opts.get("baseUrl") or None, opts.get("apiKey", "")))
+    if not model:       # chat's choice is for chat's provider; the default, for this server
+        cfg["model"] = ((provider == base["provider"] and _chosen_model(ov))
+                        or _default_model(provider, cfg["base_url"]))
+    # Validated at the point of USE: a URL can also arrive through per-run opts,
+    # which never pass the settings endpoint's guard. The single consolidated
+    # policy lives in url_policy.resolve_and_pin; the owner opt-in comes from the
+    # chat cfg (_cfg()), not from the per-run opts.
+    _assert_base_url_ok(cfg, refused="the async AI server URL is not allowed")
+    return _finish_cfg(cfg)
 
 
 def _ollama_headers(cfg):
@@ -1359,24 +1611,29 @@ def settings_public(gid=None):
     env_provider = current_app.config.get("LLM_PROVIDER") or ""
     source = "ui" if ov.get("llm_provider") else ("addon" if env_provider else "none")
 
-    def _key_saved(p):
-        # Per-provider key status, so the UI shows the right saved-key state as you
-        # switch the provider dropdown (mirrors how the key resolves at run time).
-        c = current_app.config
-        return bool(_active_key(ov, c, p) if p == cfg["provider"] else _job_key(ov, c, p))
+    # What is saved for every provider, so the form shows the selected one's at once.
+    connections = {}
+    for p in VENDORS:
+        eff = _finish_cfg({"provider": p, **resolve(ov, "chat", p)})
+        connections[p] = {**connection_view(ov, "chat", p), "hasKey": bool(eff["api_key"]),
+                          "envKeyWithheld": eff["env_key_withheld"]}
     return {
         "provider": cfg["provider"] or "",
-        "baseUrl": ov.get("llm_base_url", ""),
+        "baseUrl": connections.get(cfg["provider"], {}).get("baseUrl", ""),
+        "connections": connections,
         # Owner-level opt-in for plain-HTTP LAN base URLs (Data.vue's AI card
         # shows it next to the base URL field). Not a UI-editable setting: it
         # is an env/add-on option, read-only here.
         "allowInsecureLan": bool(current_app.config.get("LLM_ALLOW_INSECURE_LAN", False)),
         "model": ov.get("llm_model", ""),
+        "modelNotice": shutdown_notice(cfg),
         # Show the effective agent id so an add-on/env value is visible in the UI
         # (not only a UI override) — the two config surfaces then agree.
         "agentId": ov.get("llm_agent_id") or current_app.config.get("LLM_AGENT_ID", ""),
         "hasApiKey": bool(cfg["api_key"]),
-        "hasKeys": {p: _key_saved(p) for p in ("openai", "anthropic", "ollama")},
+        # The server's configuration has a key, but it is not used for this URL.
+        "envKeyWithheld": cfg["env_key_withheld"],
+        "hasKeys": {p: v["hasKey"] for p, v in connections.items()},
         "enabled": cfg["provider"] in _PROVIDERS,
         "tools": cfg["provider"] in _TOOL_PROVIDERS,
         "source": source,
@@ -1386,7 +1643,9 @@ def settings_public(gid=None):
                      "homeassistant": False},
         "canListModels": {"ollama": True, "openai": True, "anthropic": True,
                           "homeassistant": False},
-        "defaults": {p: {"baseUrl": b, "model": m} for p, (b, m) in _DEFAULTS.items()},
+        "defaults": {p: {"baseUrl": b, "model": _default_model(
+                         p, connections.get(p, {}).get("baseUrl") or default_url(p))}
+                     for p, (b, _) in _DEFAULTS.items()},
         # AI usage settings the usage panel loads: the daily token budget (None =
         # unset), the per-provider price table ($/1M tokens, {} = none set), and
         # the ledger retention in days (default 365; 0 = keep forever). None of
@@ -1405,13 +1664,14 @@ _UNSET = object()
 
 
 def save_settings(gid, provider=None, base_url=None, api_key=None, model=None,
-                  agent_id=None, daily_budget_tokens=_UNSET, token_prices=_UNSET):
+                  agent_id=None, confirm_key=False, daily_budget_tokens=_UNSET,
+                  token_prices=_UNSET):
     """Persist UI overrides for the chat provider, then return the new view.
     ``daily_budget_tokens`` (int; None clears) and ``token_prices`` (dict; {}
     clears) are applied only when the endpoint actually received them."""
     from .settings import set_ai_budget, set_ai_prices, set_llm
     set_llm(gid, provider=provider, base_url=base_url, api_key=api_key,
-            model=model, agent_id=agent_id)
+            model=model, agent_id=agent_id, confirm_key=confirm_key)
     if daily_budget_tokens is not _UNSET:
         set_ai_budget(gid, daily_budget_tokens)
     if token_prices is not _UNSET:
@@ -1442,8 +1702,7 @@ def _fetch_models(cfg):
     # redirect re-check.
     _assert_base_url_ok(cfg)
 
-    with _llm_client(min(cfg["timeout"], 15), cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(min(cfg["timeout"], 15), cfg) as client:
         if p == "ollama":
             r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
             r.raise_for_status()
@@ -1461,35 +1720,30 @@ def _fetch_models(cfg):
     return []
 
 
-def _resolve_llm_cfg(provider, base_url, api_key, saved):
-    """Effective config for an explicitly requested provider/base URL/key — the
-    Settings-form resolution shared by list_models and test_connection, so the
-    Test-connection verdict probes exactly what the model picker would reach.
-    Args win; otherwise the saved chat config (``saved`` = _cfg(): UI overrides >
-    add-on/env > default) when it is the active provider, else that provider's
-    OWN stored key (per-provider storage) and default base URL."""
-    b, _m = _DEFAULTS.get(provider, ("", ""))
-    same = provider == saved["provider"]
-    # For a provider that isn't the active chat one, use ITS own stored key
-    # (per-provider storage), so listing models for a background-task provider works.
-    return {
+def _resolve_llm_cfg(provider, base_url, api_key, saved, area="chat"):
+    """Effective config for the Settings form's values — shared by list_models and
+    test_connection, so the Test-connection verdict probes exactly what the model
+    picker would reach, and both what chat / the job area would use after a save.
+    ``base_url`` None means the saved one, "" the default. ``saved`` is _cfg()."""
+    return _finish_cfg({
         "provider": provider,
-        "base_url": base_url or (saved["base_url"] if same else "") or b,
-        "api_key": api_key or (saved["api_key"] if same
-                               else _job_key(_llm_overrides(), current_app.config, provider)),
+        **resolve(_llm_overrides(), area, provider, base_url, api_key or ""),
         "timeout": saved["timeout"],
         "allow_insecure_lan": saved.get("allow_insecure_lan", False),
-    }
+    })
 
 
-def list_models(provider=None, base_url=None, api_key=None):
+def list_models(provider=None, base_url=None, api_key=None, area="chat"):
     """List models available on the (optionally overridden) provider — lets the UI
-    populate a model picker before saving. Returns {models, provider, error?}."""
+    populate a model picker before saving. A job ``area`` with no provider is "same
+    as chat". Returns {models, provider, error?}."""
+    if not provider:
+        area, base_url = "chat", base_url or None
     saved = _cfg()
     provider = provider or saved["provider"]
     if provider not in _PROVIDERS:
         return {"models": [], "provider": provider or "none", "error": "no provider set"}
-    cfg = _resolve_llm_cfg(provider, base_url, api_key, saved)
+    cfg = _resolve_llm_cfg(provider, base_url, api_key, saved, area)
     if provider == "homeassistant":
         return {"models": [], "provider": provider,
                 "error": "Models are managed in Home Assistant's Ollama integration."}
@@ -1539,7 +1793,11 @@ def test_connection(provider=None, base_url=None, api_key=None):
         models = _fetch_models(cfg)
     except Exception as exc:  # noqa: BLE001 — the verdict carries the detail
         verdict["hint"] = safe_upstream_detail(exc)
+        if _unused_key(cfg) and not isinstance(exc, KeyWithheld):
+            verdict["hint"] += f". {_unused_key(cfg)}"
         return verdict
+    # Some servers list their models without a key and refuse the first chat.
+    verdict["hint"] = _unused_key(cfg) or None
     verdict["reachable"] = True
     verdict["model_count"] = len(models)
     return verdict
@@ -1560,6 +1818,7 @@ def run_chat(gid, messages):
     actions = []
     try:
         _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
+        g.chat_said = _last_said(messages)
         if provider == "homeassistant":
             reply, usage = _relay_homeassistant(messages, cfg)
         elif provider == "anthropic":
@@ -1568,8 +1827,7 @@ def run_chat(gid, messages):
             reply, usage = _loop_openai_style(gid, messages, cfg, actions)
     except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
         _LOGGER.warning("assistant provider '%s' failed: %s", provider, exc)
-        return {"reply": f"The '{provider}' assistant is unreachable "
-                f"({safe_upstream_detail(exc)}). {_PROVIDER_ERROR_HINT}",
+        return {"reply": _failure_reply(provider, exc),
                 "actions": actions, "provider": f"{provider}:error",
                 "model": cfg["model"], "enabled": True}
     return {"reply": reply, "actions": actions, "provider": provider,
@@ -1596,6 +1854,7 @@ def run_chat_stream(gid, messages):
     usage = None
     try:
         _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
+        g.chat_said = _last_said(messages)
         if provider in ("ollama", "openai"):
             reply, usage = yield from _stream_openai_style(gid, messages, cfg, actions)
         elif provider == "homeassistant":
@@ -1611,8 +1870,7 @@ def run_chat_stream(gid, messages):
     except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
         _LOGGER.warning("assistant stream provider '%s' failed: %s", provider, exc)
         yield {"type": "done",
-               "reply": f"The '{provider}' assistant is unreachable "
-                        f"({safe_upstream_detail(exc)}). {_PROVIDER_ERROR_HINT}",
+               "reply": _failure_reply(provider, exc),
                "actions": actions, "provider": f"{provider}:error",
                "model": cfg["model"], "enabled": True}
         return
@@ -1705,8 +1963,7 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
     total_p = total_c = 0
 
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg["timeout"], cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools(), "stream": True}
@@ -1714,6 +1971,7 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
                 # Ask for usage on the stream itself (ollama reports the counts
                 # on its done chunk instead; it ignores unknown fields anyway).
                 body["stream_options"] = {"include_usage": True}
+                body.update(openai_models.chat_params(cfg["model"], cfg["base_url"]))
             content, tool_calls, assistant_msg, (p, c) = yield from _stream_turn(
                 client, url, headers, body, is_ollama)
             _meter(cfg, "chat-stream", p, c)
@@ -1750,8 +2008,7 @@ def _complete(cfg, system, user, purpose):
     no usage (homeassistant → 0 tokens, never dropped)."""
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
     provider = cfg["provider"]
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg["timeout"], cfg) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1765,7 +2022,7 @@ def _complete(cfg, system, user, purpose):
         if provider == "openai":
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
             r = client.post(cfg["base_url"] + "/chat/completions", headers=headers, json={
-                "model": cfg["model"],
+                "model": cfg["model"], **openai_models.chat_params(cfg["model"], cfg["base_url"]),
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]})
             r.raise_for_status()
@@ -1891,15 +2148,14 @@ _EXTRACT_IMAGE_USER = "Extract the food/grocery items from this receipt or order
 
 def _complete_vision(cfg, system, user, image_b64, media_type, purpose):
     """One completion where the user turn includes an image. Requires a vision
-    model (gpt-4o / claude / llava). image_b64 is raw base64 (no data: prefix).
+    model (gpt-6-luna / claude / llava). image_b64 is raw base64 (no data: prefix).
 
     ``purpose`` labels the call in the household's usage ledger, exactly as in
     ``_complete`` — a vision call is one billed call like any other."""
     _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
 
     provider = cfg["provider"]
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg["timeout"], cfg) as client:
         if provider == "ollama":
             r = client.post(cfg["base_url"] + "/api/chat", headers=_ollama_headers(cfg), json={
                 "model": cfg["model"], "stream": False,
@@ -1914,7 +2170,7 @@ def _complete_vision(cfg, system, user, image_b64, media_type, purpose):
             headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
             data_url = f"data:{media_type};base64,{image_b64}"
             r = client.post(cfg["base_url"] + "/chat/completions", headers=headers, json={
-                "model": cfg["model"],
+                "model": cfg["model"], **openai_models.chat_params(cfg["model"], cfg["base_url"]),
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": [
                                  {"type": "text", "text": user},
@@ -1952,7 +2208,7 @@ def extract_items(text=None, image=None, media_type="image/jpeg"):
             if cfg["provider"] == "homeassistant":
                 return {"items": [], "enabled": True, "provider": cfg["provider"],
                         "error": "Photo extraction needs a vision model — use "
-                                 "ollama/openai/anthropic (e.g. gpt-4o, claude, llava)."}
+                                 "ollama/openai/anthropic (e.g. gpt-6-luna, claude, llava)."}
             reply = _complete_vision(cfg, _EXTRACT_SYSTEM, _EXTRACT_IMAGE_USER,
                                      image, media_type or "image/jpeg",
                                      purpose="vision-extract")
@@ -1962,6 +2218,8 @@ def extract_items(text=None, image=None, media_type="image/jpeg"):
                 return {"items": [], "enabled": True, "provider": cfg["provider"],
                         "error": "empty text"}
             reply = _complete(cfg, _EXTRACT_SYSTEM, t, purpose="extract")
+    except ModelNotFound as exc:
+        return {"items": [], "enabled": True, "provider": cfg["provider"], "error": str(exc)}
     except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
         _LOGGER.warning("extract via '%s' failed: %s", cfg["provider"], exc)
         return {"items": [], "enabled": True, "provider": cfg["provider"],
@@ -2099,7 +2357,8 @@ def reconcile_units(edibl_units, mymeal_units):
 
 def classify_food(name, purpose="classify", gid=None):
     """Contextualize a food item. Returns a normalized classification dict plus a
-    `source` of llm | heuristic. Never raises — degrades to the heuristic.
+    `source` of llm | heuristic. Never raises — degrades to the heuristic — except
+    ModelNotFound for the reprocess job, which stops: every item would get it.
 
     ``purpose`` labels the usage-ledger row (the reprocess job passes 'reprocess');
     ``gid`` comes from a background job so the group's provider and the ledger
@@ -2119,6 +2378,8 @@ def classify_food(name, purpose="classify", gid=None):
             if isinstance(raw, dict):
                 return {**_normalize_classification(name, raw), "source": "llm"}
         except Exception as exc:  # noqa: BLE001 — fall back to the heuristic
+            if purpose == "reprocess" and isinstance(exc, ModelNotFound):
+                raise
             _LOGGER.info("classify via '%s' failed, using heuristic: %s", cfg["provider"], exc)
     return {**_normalize_classification(name, None), "source": "heuristic"}
 
@@ -2143,13 +2404,14 @@ def _loop_openai_style(gid, user_messages, cfg, actions, purpose="chat"):
     url = cfg["base_url"] + ("/api/chat" if is_ollama else "/chat/completions")
     total_p = total_c = 0
 
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg["timeout"], cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "messages": convo,
                     "tools": _openai_tools()}
             if is_ollama:
                 body["stream"] = False
+            else:
+                body.update(openai_models.chat_params(cfg["model"], cfg["base_url"]))
             r = client.post(url, headers=headers, json=body)
             r.raise_for_status()
             data = r.json()
@@ -2194,8 +2456,7 @@ def _loop_anthropic(gid, user_messages, cfg, actions, purpose="chat"):
     url = cfg["base_url"] + "/v1/messages"
     total_p = total_c = 0
 
-    with _llm_client(cfg["timeout"], cfg["base_url"],
-                     cfg.get("allow_insecure_lan", False)) as client:
+    with _llm_client(cfg["timeout"], cfg) as client:
         for _ in range(cfg["max_steps"]):
             body = {"model": cfg["model"], "max_tokens": 1024,
                     "system": _system_prompt(), "tools": _anthropic_tools(),

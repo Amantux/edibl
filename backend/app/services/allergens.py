@@ -37,6 +37,8 @@ from __future__ import annotations
 
 import logging
 
+from .barcode import in_shop
+
 _LOGGER = logging.getLogger("edibl.allergens")
 
 SOURCE_OFF = "openfoodfacts"
@@ -207,6 +209,10 @@ def stored_allergens(p) -> dict | None:
         return None
     if not (data.get("rulesetVersion")
             or getattr(p, "allergen_ruleset_version", "")):
+        return None
+    # Looked up before Edibl knew better: a shop made that number itself, so this is the
+    # label of another shop's item.
+    if in_shop(data.get("sourceId") or ""):
         return None
     return data
 

@@ -83,7 +83,7 @@ def _map_recipe_ingredients(recipe):
 def cook_ingredients(gid, ingredients, *, source_app="plan", idempotency_key=None):
     """Deduct each ingredient from real stock — match a food/beverage product and
     consume the needed amount across its lots (prefer-open, then first-expiring,
-    spilling). Returns [{name, consumed, shortfall, matched}]. Shared by /plan/cook and
+    spilling). Returns [{name, consumed, shortfall, estimated, matched}]. Shared by /plan/cook and
     the recipe-cook route; never guesses across food types (an unmatched item is
     reported, not consumed).
 
@@ -112,7 +112,7 @@ def cook_ingredients(gid, ingredients, *, source_app="plan", idempotency_key=Non
         )
         demand_unit = (it.get("unit") or "").strip() or None
         product = resolution.product
-        consumed, shortfall = 0.0, qty
+        consumed, shortfall, picks = 0.0, qty, []
         if product:
             lots = [s for s in product.stock if not s.finished]
             # qty is in the recipe's unit; lots are in their own units. Convert
@@ -142,26 +142,35 @@ def cook_ingredients(gid, ingredients, *, source_app="plan", idempotency_key=Non
             "name": name,
             "consumed": round(consumed, 4),
             "shortfall": round(shortfall, 4),
+            "estimated": any(pk.estimated for pk in picks),
             "unit": demand_unit,
             "matched": bool(product),
             "status": "consumed" if product else "unmatched",
         }
-        if product is None and resolution.candidates:
+        # "Not milk" was said about these; a recipe is not to ask again.
+        offered = [c for c in resolution.candidates if not c.refused]
+        if product is None and offered:
             from ..services import disambiguation
 
             row["status"] = "needs_confirmation"
+            row["message"] = matching.near_message(
+                offered, name, "the recipe asks"
+            )
+            row["nearMatches"] = (matching.near_out(offered, name)
+                                  if row["message"] else [])
             row["candidates"] = [
                 disambiguation.candidate_out(c)
-                for c in resolution.candidates[: disambiguation.MAX_CANDIDATES]
+                for c in offered[: disambiguation.MAX_CANDIDATES]
             ]
         results.append(row)
     return results
 
 
-def add_shortfall_to_shopping(gid, ingredients):
+def add_shortfall_to_shopping(gid, ingredients, analysis=None):
     """Add each ingredient's shortfall (what's not on hand) to the shopping list as a
-    source='recipe' row, skipping anything already 'needed'. Returns the added rows."""
-    shortfall = analyze_demand_phased(gid, ingredients)["shortfall"]
+    source='recipe' row, skipping anything already 'needed'. Returns the added rows. What a person has to
+    check first (`toCheck`) is not a shortfall, and is not added."""
+    shortfall = (analysis or analyze_demand_phased(gid, ingredients))["shortfall"]
     on_list = {
         i.name.lower()
         for i in db.session.query(ShoppingItem)
@@ -199,6 +208,11 @@ def add_shortfall_to_shopping(gid, ingredients):
                 i.note = f"needed by {d.isoformat()}"
             else:
                 i.note = f"needed by {nb}"
+        # So that nobody buys twice without knowing: "You have Cheddar" for cheese.
+        near = dict.fromkeys(n["name"] for n in s["nearMatches"])
+        if near:
+            there = f"You have {' and '.join(list(near)[:3])}"
+            i.note = (f"{i.note}; {there}" if i.note else there)[:255]
         db.session.add(i)
         added.append(i)
     db.session.commit()
@@ -231,9 +245,11 @@ def set_mymeal_settings():
         # The point-of-use guard in integrations._get/_write is the real
         # boundary (env/options bypass this), but a save-time error is better
         # UX than a silent later failure.
-        from ..services.url_policy import llm_url_ok
+        from ..services.url_guard import sibling_url_ok
 
-        ok, err = llm_url_ok(url)
+        # Saved from the UI = a household override, not operator-set — unless it
+        # names the operator's own URL (the form is prefilled with it).
+        ok, err = sibling_url_ok(url, operator_set=integ.is_operator_mymeal_url(url))
         if not ok:
             return jsonify({"error": err or "URL is not allowed"}), 422
         kwargs["url"] = url
@@ -416,8 +432,10 @@ def order():
         }
         for p in rows
     ]
-    added = add_shortfall_to_shopping(gid, demand)
-    return jsonify({"added": len(added), "items": [shopping_out(i) for i in added]})
+    analysis = analyze_demand_phased(gid, demand)
+    added = add_shortfall_to_shopping(gid, demand, analysis)
+    return jsonify({"added": len(added), "items": [shopping_out(i) for i in added],
+                    "toCheck": analysis["toCheck"]})
 
 
 @bp.post("/plan/cook")
@@ -446,7 +464,9 @@ def cook():
     if data.get("clear"):
         for r in results:
             p = planned_by_key.get(r["name"].lower())
-            if p is not None and r["shortfall"] <= 0:
+            # "Salt, to taste" is 0, so nothing is short: a question is still open.
+            asked = r["status"] == "needs_confirmation"
+            if p is not None and r["shortfall"] <= 0 and not asked:
                 db.session.delete(p)
                 cleared += 1
         if cleared:
@@ -542,12 +562,14 @@ def shop_recipe(recipe_id):
     ingredients, recipe, err = _recipe_or_error(recipe_id)
     if err:
         return err
-    added = add_shortfall_to_shopping(current_group().id, ingredients)
+    analysis = analyze_demand_phased(current_group().id, ingredients)
+    added = add_shortfall_to_shopping(current_group().id, ingredients, analysis)
     return jsonify(
         {
             "recipe": recipe.get("name") or "",
             "added": len(added),
             "items": [shopping_out(i) for i in added],
+            "toCheck": analysis["toCheck"],
         }
     )
 

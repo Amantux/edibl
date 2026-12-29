@@ -184,3 +184,115 @@ def test_other_groups_budget_does_not_block_this_group(auth_client, app, gid):
             jobs.enqueue("enrich", other_id)
     # ...but this household's own queue is untouched by the other's budget.
     assert auth_client.post("/api/v1/jobs/enrich").status_code == 202
+
+
+# --- GET /jobs listing: ordering, ?limit=, per-job summary, scoping ----------- #
+
+def _add_job(gid, kind, *, status="done", result=None, error="", minutes_ago=0):
+    """Insert a finished-ish Job row with an explicitly staggered created_at
+    (the column default would otherwise bunch same-second timestamps together
+    and make ordering assertions non-deterministic)."""
+    j = Job(kind=kind, group_id=gid, status=status, error=error,
+            created_at=utcnow() - timedelta(minutes=minutes_ago))
+    if result is not None:
+        j.result = result
+    db.session.add(j)
+    return j
+
+
+def test_list_jobs_newest_first(auth_client, app, gid):
+    with app.app_context():
+        old = _add_job(gid, "enrich", minutes_ago=30)
+        mid = _add_job(gid, "cluster", minutes_ago=15)
+        new = _add_job(gid, "categorize", minutes_ago=1)
+        db.session.commit()
+        expected = [new.id, mid.id, old.id]
+    items = auth_client.get("/api/v1/jobs").get_json()["items"]
+    assert [i["id"] for i in items] == expected
+
+
+def test_list_jobs_limit_default_invalid_and_clamp(auth_client, app, gid):
+    with app.app_context():
+        for i in range(55):  # more than the 50 clamp and the 20 default
+            _add_job(gid, "cleanup", minutes_ago=60 - i)
+        db.session.commit()
+
+    def items(qs=""):
+        return auth_client.get("/api/v1/jobs" + qs).get_json()["items"]
+
+    default = items()
+    assert len(default) == 20                    # missing limit → today's default
+    assert len(items("?limit=abc")) == 20        # invalid → default
+    assert len(items("?limit=0")) == 20          # <1 → default
+    two = items("?limit=2")
+    assert len(two) == 2                         # honoured when valid
+    assert [i["id"] for i in two] == [i["id"] for i in default][:2]  # the 2 newest
+    assert len(items("?limit=999")) == 50        # absurd → clamped to 50
+
+
+def test_list_jobs_kind_filter_still_applies(auth_client, app, gid):
+    with app.app_context():
+        _add_job(gid, "enrich", minutes_ago=2)
+        _add_job(gid, "cluster", minutes_ago=1)
+        db.session.commit()
+    items = auth_client.get("/api/v1/jobs?kind=cluster").get_json()["items"]
+    assert [i["kind"] for i in items] == ["cluster"]
+
+
+def test_list_jobs_summary_per_kind(auth_client, app, gid):
+    from sqlalchemy import update as sa_update
+
+    with app.app_context():
+        enrich = _add_job(gid, "enrich",
+                          result={"described": 12, "scanned": 15, "remaining": 3,
+                                  "nutritionFilled": 0, "allergensScreened": 0})
+        cat = _add_job(gid, "categorize",
+                       result={"applied": 3, "queued": 2, "scanned": 5})
+        cluster = _add_job(gid, "cluster", result={"proposed": 4, "scanned": 9})
+        reproc = _add_job(gid, "reprocess",
+                          result={"reclassified": 5, "familyAssigned": 2,
+                                  "expiryUpdated": 1, "scanned": 8})
+        boom = _add_job(gid, "enrich", status="error",
+                        error="Web search isn't configured (set an Ollama search key).")
+        quiet = _add_job(gid, "cleanup", status="error")  # empty error → "Failed"
+        pending = _add_job(gid, "categorize", status="pending")
+        running = _add_job(gid, "cluster", status="running")
+        unknown = _add_job(gid, "chore", result={"whatever": 1})  # unknown kind
+        nul = _add_job(gid, "enrich")  # done, but result forced to NULL below
+        db.session.commit()
+        db.session.execute(sa_update(Job).where(Job.id == nul.id)
+                           .values(result=None))
+        db.session.commit()
+        ids = {k: v.id for k, v in
+               dict(enrich=enrich, cat=cat, cluster=cluster, reproc=reproc,
+                    boom=boom, quiet=quiet, pending=pending, running=running,
+                    unknown=unknown, nul=nul).items()}
+
+    items = {i["id"]: i for i in auth_client.get("/api/v1/jobs").get_json()["items"]}
+    assert "12" in items[ids["enrich"]]["summary"]
+    assert "3 still missing" in items[ids["enrich"]]["summary"]
+    assert "3" in items[ids["cat"]]["summary"] and "2 queued" in items[ids["cat"]]["summary"]
+    assert "4" in items[ids["cluster"]]["summary"]
+    assert "5" in items[ids["reproc"]]["summary"]
+    assert items[ids["boom"]]["summary"] == "Web search isn't configured (set an Ollama search key)."
+    assert items[ids["quiet"]]["summary"] == "Failed"
+    assert items[ids["pending"]]["summary"] is None
+    assert items[ids["running"]]["summary"] is None
+    assert items[ids["unknown"]]["summary"] is None
+    assert items[ids["nul"]]["summary"] is None  # done + non-dict result → None
+    # The additive field rides along on the single-job GET too.
+    one = auth_client.get(f"/api/v1/jobs/{ids['enrich']}").get_json()
+    assert one["summary"] == items[ids["enrich"]]["summary"]
+
+
+def test_list_jobs_other_group_not_listed(auth_client, app, gid):
+    with app.app_context():
+        other = Group(name="Other")
+        db.session.add(other)
+        db.session.flush()
+        mine = _add_job(gid, "enrich", minutes_ago=5)
+        _add_job(other.id, "enrich", minutes_ago=1)
+        db.session.commit()
+        mine_id = mine.id
+    items = auth_client.get("/api/v1/jobs").get_json()["items"]
+    assert [i["id"] for i in items] == [mine_id]

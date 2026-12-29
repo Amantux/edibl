@@ -58,12 +58,13 @@ _UQ_COLS = ("group_id", "day", "purpose", "provider", "model")
 
 
 def _nonneg(value) -> int:
-    """A count that is missing, non-numeric, or negative counts as 0."""
+    """A count that is missing, non-numeric, or negative counts as 0; an absurd one
+    is cut to more than any call uses, so that the call itself is still counted."""
     try:
         n = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
-    return n if n > 0 else 0
+    return min(max(n, 0), 10**7)
 
 
 def _ledger_values(gid, purpose, provider, model,

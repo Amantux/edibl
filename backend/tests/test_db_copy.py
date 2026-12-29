@@ -44,6 +44,25 @@ def test_copy_preserves_all_tables_ids_and_counts(app, tmp_path):
     eng.dispose()
 
 
+def test_copy_keeps_own_foods_and_what_they_weigh(app, tmp_path):
+    from app.services import own_foods
+    _seed(app)
+    with app.app_context():
+        p = db.session.query(Product).one()
+        food = own_foods.add(p.group_id, own_foods.clean({"name": "Gochujang", "measures": [
+            {"amount": "1/3", "unit": "cup", "weight": "83.5", "weightUnit": "g"}]}))
+        p.food_key = key = food.food_key
+        db.session.commit()
+    target = f"sqlite:///{tmp_path}/target.db"
+    assert copy_database(app.config["SQLALCHEMY_DATABASE_URI"], target)["ok"]
+    eng = create_engine(target)
+    with eng.connect() as c:
+        assert c.exec_driver_sql(
+            "SELECT p.food_key, m.amount, m.weight FROM products p JOIN own_food_measures m "
+            "ON m.food_key = p.food_key").all() == [(key, "1/3", 83.5)]
+    eng.dispose()
+
+
 def test_order_for_self_fk_puts_parents_first():
     # Child listed before its parent in the input → parent must come out first,
     # or Postgres's per-row FK check rejects the child.

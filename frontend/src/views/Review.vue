@@ -1,7 +1,9 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { api } from '../api'
+import { dataChanged } from '../live'
 import { ui } from '../ui'
+import MatchFoodsPrompt from '../components/MatchFoodsPrompt.vue'
 
 const categorize = ref([])
 const clusters = ref([])
@@ -25,14 +27,14 @@ function drop(s, list) { list.value = list.value.filter(x => x.id !== s.id) }
 async function accept(s, list) {
   if (isActing(s.id)) return
   acting.value = [...acting.value, s.id]
-  try { const r = await api.post(`/suggestions/${s.id}/accept`); drop(s, list); ui.success(`Applied “${r.label}”.`) }
+  try { const r = await api.post(`/suggestions/${s.id}/accept`); dataChanged(); drop(s, list); ui.success(`Applied “${r.label}”.`) }
   catch (e) { ui.error(e.message || 'Could not apply.') }
   finally { acting.value = acting.value.filter(x => x !== s.id) }
 }
 async function reject(s, list) {
   if (isActing(s.id)) return
   acting.value = [...acting.value, s.id]
-  try { await api.post(`/suggestions/${s.id}/reject`); drop(s, list) }
+  try { await api.post(`/suggestions/${s.id}/reject`); dataChanged(); drop(s, list) }
   catch (e) { ui.error(e.message || 'Could not reject.') }
   finally { acting.value = acting.value.filter(x => x !== s.id) }
 }
@@ -43,6 +45,7 @@ onMounted(load)
 <template>
   <div class="page">
     <h1>Review suggestions</h1>
+    <MatchFoodsPrompt />
 
     <div v-if="loading" class="card"><p class="muted">Loading…</p></div>
     <div v-else-if="failed" class="card">
@@ -50,7 +53,7 @@ onMounted(load)
     </div>
     <div v-else-if="!categorize.length && !clusters.length" class="card empty">
       <div class="empty-ico">🗂️</div>
-      <p>Nothing to review right now. Run <router-link to="/settings">Auto-categorize products</router-link> or
+      <p>No category or family suggestions right now. Run <router-link to="/settings">Auto-categorize products</router-link> or
         <router-link to="/settings">Propose families</router-link> in Settings — confident categories
         apply automatically, and anything less certain shows up here.</p>
     </div>

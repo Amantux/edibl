@@ -95,6 +95,8 @@ def deterministic_reasoning(query: str, candidates: list) -> str:
     if not candidates:
         return f"Nothing in stock matches '{query}'."
     listed = "; ".join(describe_candidate(c) for c in candidates)
+    if len(candidates) == 1:
+        return f"The closest is {listed}. Nothing was changed — say if you meant that."
     return (f"'{query}' matches {len(candidates)} different products: {listed}. "
             f"Nothing was changed — say which one you meant.")
 
@@ -109,10 +111,7 @@ def consume_preview(candidates, products_by_id, quantity, unit=None,
     different lot than the confirmed call then drew.
 
     `wouldConsume`/`shortfall` are in the DEMAND unit and the row carries that
-    `unit`, because the real response reports `consumed` as a sum of per-lot
-    takes in LOT units — "would use 500 (g)" next to "used 0.5 (kg)" is the same
-    draw at two scales, and a preview that reads as a different number is worse
-    than none.
+    `unit`, like `consumed` in the real response. `fromLots` is in each lot's own.
     """
     from .inventory import selection
     out = []
@@ -131,11 +130,12 @@ def consume_preview(candidates, products_by_id, quantity, unit=None,
             "name": c["name"],
             "wouldConsume": round(max(quantity - shortfall, 0.0), 4),
             "shortfall": round(shortfall, 4),
+            "estimated": any(p.estimated for p in picks),
             # The unit `wouldConsume`/`shortfall` are quoted in: the demand unit
             # when one was given, else the drawn lots' own unit.
             "unit": (unit or (picks[0].lot.unit if picks else
                               (lots[0].unit if lots else ""))),
-            "fromLots": [{"lotId": p.lot.id, "take": p.take,
+            "fromLots": [{"lotId": p.lot.id, "take": p.take, "estimated": p.estimated,
                           "unit": p.lot.unit,
                           "location": (p.lot.location.name
                                        if p.lot.location else "")}
@@ -195,7 +195,8 @@ def explain_candidates(gid, query, candidates, *, allow_autoresolve=False,
                              "location", "lots", "nextExpiry")}
                            for c in candidates],
         })
-        reply = assistant._complete(cfg, _DISAMBIGUATE_SYSTEM, payload)
+        reply = assistant._complete(cfg, _DISAMBIGUATE_SYSTEM, payload,
+                                purpose="disambiguate")
         if reply:
             s, e = reply.find("{"), reply.rfind("}")
             if s != -1 and e != -1 and e > s:

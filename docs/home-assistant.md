@@ -108,10 +108,18 @@ llm_provider: ollama
 llm_base_url: http://homeassistant.local:11434   # the HA "Ollama" add-on's server
 llm_model:    llama3.1
 
+# That http:// URL points at your LAN, and Edibl refuses plain HTTP off
+# loopback by default. The owner opt-in accepts it: http:// is then allowed
+# on loopback, the private LAN (10/8, 172.16/12, 192.168/16, fc00::/7) and the
+# 100.64/10 CGNAT space Tailscale uses — prompts and API keys travel
+# unencrypted, and the Data page shows a warning banner while it's on.
+# Link-local / cloud-metadata (169.254.x.x) stays blocked either way.
+llm_allow_insecure_lan: false   # set true for the http:// LAN example above
+
 # OpenAI (or any OpenAI-compatible endpoint):
 llm_provider: openai
 llm_api_key:  sk-...
-llm_model:    gpt-4o-mini
+llm_model:    gpt-6-luna
 
 # Reuse Home Assistant's OWN configured conversation agent (no LLM config here):
 llm_provider: homeassistant
@@ -134,13 +142,15 @@ In **Bulk add**, paste a grocery receipt / order confirmation and hit **✨ Extr
 from text**, or tap **📷 Photo** to snap the receipt — the LLM pulls out the food
 items (name / quantity / unit / category), you review the rows, then **Add all**.
 Text works with any provider (including `homeassistant`); **photo needs a
-vision-capable model** (gpt-4o, Claude, or `llava` on Ollama).
+vision-capable model** (gpt-6-luna, Claude, or `llava` on Ollama).
 
 ## Backup & export
 
 Home Assistant already snapshots the add-on's storage in its own backups. For a
 portable copy, the **Data** page in Edibl exports a full JSON snapshot (and a
-stock CSV) and imports it back — additive, so it never deletes.
+stock CSV) and imports it back — additive, so it never deletes. Your answers to "Does
+this count as milk?" are not in it, because an import finds products by name alone:
+Edibl asks again. Home Assistant's backup has them.
 
 ### B. HA Assist / voice (through MCP)
 
@@ -149,7 +159,9 @@ Let Home Assistant's own assistant reach Edibl's tools:
 1. In the add-on: `mcp_enabled: true` and map port `7767`. For the bearer token,
    either mint an **MCP** (or **Full**) key in **Settings → Access & keys**, or
    set the legacy `mcp_server_token` option. Minting an MCP key turns on MCP
-   authentication; revoke it to cut access.
+   authentication; revoke it to cut access. The key must come from the
+   household the MCP server acts as (the one the integration key is bound to);
+   a key from another household gets `401`, with the reason in the log.
 2. Add HA's **Model Context Protocol** integration (MCP Client) pointing at
    `http://<addon-host>:7767/sse` with that key/token.
 3. Set your Assist pipeline's conversation agent to **Ollama** or **OpenAI

@@ -14,8 +14,9 @@ import logging
 
 from sqlalchemy.exc import IntegrityError
 
-from ..extensions import db
+from ..extensions import db, read_again
 from .metrics import Timer
+from .url_guard import GuardRejected
 from ..models import Job, utcnow
 
 _LOGGER = logging.getLogger("edibl.jobs")
@@ -24,6 +25,10 @@ _LOGGER = logging.getLogger("edibl.jobs")
 STALE_AFTER_S = 20 * 60
 
 _HANDLERS: dict[str, callable] = {}
+
+
+_GENERIC_JOB_ERROR = ("The job failed unexpectedly. Try running it again; "
+                      "if it keeps failing, check the server log.")
 
 
 class JobError(RuntimeError):
@@ -37,6 +42,25 @@ def register(kind: str):
     return deco
 
 
+def guarded_job_cfg(gid: str, kind: str, opts: dict) -> dict:
+    """The LLM config for an AI job (assistant.job_cfg), with its base URL
+    checked up front.
+
+    A URL-guard refusal becomes a JobError carrying the guard's curated reason,
+    so the user sees *why* the job failed whatever run_job does with other
+    exceptions (job.error is shown in the UI). Checking once here also stops a
+    refused base URL from being swallowed per item by the best-effort
+    completion helpers, which would end the job "done" with nothing done.
+    """
+    from .assistant import _assert_base_url_ok, job_cfg
+    try:
+        cfg = job_cfg(gid, kind, opts)
+        _assert_base_url_ok(cfg)
+    except GuardRejected as exc:
+        raise JobError(exc.reason) from exc
+    return cfg
+
+
 def known_kinds() -> tuple[str, ...]:
     return tuple(_HANDLERS)
 
@@ -48,15 +72,39 @@ def _active_job(gid: str, kind: str) -> Job | None:
             .first())
 
 
+def _assert_ai_budget(gid: str) -> None:
+    """Refuse NEW jobs once this household's metered tokens today have reached
+    its daily AI budget (``ai_budget`` setting; unset — or corrupt/negative —
+    reads as no budget, so the gate can never be poisoned by hand-edited data).
+
+    The gate is a pause, not a quota: it reads without locking, so two
+    concurrent enqueues may both pass before either job runs, and jobs already
+    in the queue keep running to completion. Chat never goes through the job
+    queue, so it is structurally unaffected either way.
+    """
+    from .ai_usage import today_tokens
+    from .settings import get_ai_budget
+
+    budget = get_ai_budget(gid)
+    if budget is not None and today_tokens(gid) >= budget:
+        raise JobError("daily AI budget reached")
+
+
 def enqueue(kind: str, gid: str, params: dict | None = None) -> Job:
     """Create a pending job, or return the group's existing active job of this kind.
 
     One active job per group+kind is enforced by a partial unique index, so two
     concurrent enqueues can't both create one — the loser's INSERT hits the
     constraint and we return the winner instead of racing two jobs.
+
+    Gated on the household's daily AI token budget (see ``_assert_ai_budget``):
+    every registered kind is LLM-driven, so the gate covers them all uniformly;
+    it lives here — not in the API layer — so internal enqueuers are covered
+    too. The gate is advisory (a pause, not a quota): no locking.
     """
     if kind not in _HANDLERS:
         raise JobError(f"unknown job kind '{kind}'")
+    _assert_ai_budget(gid)
     existing = _active_job(gid, kind)
     if existing:
         return existing
@@ -103,7 +151,12 @@ def run_job(job: Job) -> None:
             job = db.session.get(Job, job.id)  # reattach after rollback
             if job:
                 job.status = "error"
-                job.error = str(exc)[:500]
+                # job.error is served by /jobs and shown in the UI: only a typed
+                # JobError carries a curated message. Anything else (a DB/driver
+                # error can echo the DSN) gets a fixed one; the real exception is
+                # in the log above.
+                job.error = (str(exc)[:500] if isinstance(exc, JobError)
+                             else _GENERIC_JOB_ERROR)
         db.session.commit()
 
 
@@ -166,10 +219,15 @@ def _backfill_from_barcode(gid) -> tuple[int, int]:
                            Product.allergen_source == ""))
             .order_by(Product.created_at.asc()).limit(_NUTRITION_MAX).all())
     filled = screened = 0
-    for p in rows:
+    for pid, code in [(p.id, p.barcode) for p in rows]:
         try:
-            hit = lookup_barcode(p.barcode)
+            hit = lookup_barcode(code)
         except Exception:  # noqa: BLE001 — a transient lookup error: leave NULL, retry next run
+            continue
+        # It took seconds, and somebody may have saved a label meanwhile.
+        p = read_again(Product, pid)
+        if p is None or p.barcode != code:      # deleted, or another pack's by now
+            db.session.commit()
             continue
         nutrition = (hit or {}).get("nutrition")
         if isinstance(nutrition, dict) and nutrition:
@@ -200,7 +258,6 @@ def _enrich_job(job: Job) -> dict:
     Ollama web search, and top up missing nutrition from barcodes. Commits per item
     so progress + partial results survive."""
     from . import enrich
-    from .assistant import job_cfg
     from ..api.products import _apply_description, _describe_fields  # local: api↔services
     from ..models import Product
 
@@ -216,7 +273,7 @@ def _enrich_job(job: Job) -> dict:
                     "allergensScreened": allergens_screened}
         raise JobError("Web search isn't configured (set an Ollama search key).")
     # Per-run override > the stored "Enrichment" async preference > chat provider.
-    cfg = job_cfg(gid, "enrich", job.params or {})
+    cfg = guarded_job_cfg(gid, "enrich", job.params or {})
 
     def missing_q():
         return (db.session.query(Product)
@@ -227,7 +284,10 @@ def _enrich_job(job: Job) -> dict:
     bump(job, done=0, total=len(products))
     described = 0
     for i, p in enumerate(products, 1):
-        result = enrich.describe(_describe_fields(p), cfg=cfg)
+        try:
+            result = enrich.describe(_describe_fields(p), cfg=cfg)
+        except GuardRejected as exc:
+            raise JobError(exc.reason) from exc
         if result:
             _apply_description(p, result)
             described += 1

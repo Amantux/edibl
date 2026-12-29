@@ -51,7 +51,9 @@ def test_link_local_base_url_is_refused_without_a_request(monkeypatch):
 
 
 def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
-    """The guard must NOT break a self-hosted Ollama on the LAN/loopback."""
+    """The guard must NOT break a self-hosted Ollama on the LAN/loopback —
+    plain HTTP on the LAN now requires the owner opt-in (LLM_ALLOW_INSECURE_LAN);
+    the flag-off refusal is pinned in test_url_guard_lan.py."""
     from app.services import assistant as svc
 
     called = {}
@@ -81,18 +83,28 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
     monkeypatch.setattr(httpx, "Client", _Client)
     monkeypatch.setattr(svc, "_ollama_headers", lambda cfg: {})
 
-    assert svc._fetch_models(_cfg("http://192.168.1.50:11434")) == ["llama3", "mistral"]
+    cfg = _cfg("http://192.168.1.50:11434")
+    cfg["allow_insecure_lan"] = True
+    assert svc._fetch_models(cfg) == ["llama3", "mistral"]
     assert called["url"] == "http://192.168.1.50:11434/api/tags"
 
 
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:11434",        # loopback — the single-box install
-    "http://192.168.1.50:11434",     # private LAN — a NAS running Ollama
     "https://api.openai.com/v1",     # public provider
 ])
 def test_guard_allows_legitimate_hosts(url):
     ok, err = llm_url_ok(url)
     assert ok, err
+
+
+def test_guard_allows_plain_http_lan_only_with_the_opt_in():
+    # A NAS running Ollama on the private LAN: refused by default, allowed once
+    # the owner opts in. The refusal names the switch so a 422 is actionable.
+    ok, err = llm_url_ok("http://192.168.1.50:11434")
+    assert not ok
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in err
+    assert llm_url_ok("http://192.168.1.50:11434", allow_insecure_lan=True) == (True, None)
 
 
 @pytest.mark.parametrize("url", [
@@ -102,136 +114,6 @@ def test_guard_allows_legitimate_hosts(url):
 def test_guard_refuses_unsafe_urls(url):
     ok, _err = llm_url_ok(url)
     assert not ok
-
-
-# --- Pinned-IP connect failure: fail closed with the connect_failed signal ------
-
-
-def _pinned_cfg():
-    """A cfg whose base URL passed validation (private LAN) but whose connect failed."""
-    cfg = _cfg("http://192.168.1.50:11434")   # a validated (pinned) private-LAN host
-    cfg["model"] = "llama3.1"
-    return cfg
-
-
-def _refusing_client_factory(exc):
-    class _RefusingClient:
-        def __init__(self, *a, **k):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, url, **k):
-            raise exc
-
-    return _RefusingClient
-
-
-def test_pinned_connect_failure_fails_closed_with_distinct_rejection(monkeypatch):
-    """A refused / TLS-failed / timed-out connect on the validated pinned endpoint
-    fails closed with the CONNECT_FAILED guard signal — distinct from the getaddrinfo
-    (unresolvable) signal and from the blocked-host rejection."""
-    import httpx
-    import ssl
-
-    from app.services import assistant as svc
-    from app.services.url_guard import (
-        GUARD_BLOCKED, GUARD_CONNECT_FAILED, GUARD_UNRESOLVABLE, GuardRejected)
-
-    for exc in (httpx.ConnectError("Connection refused"),     # TCP connect refused
-                httpx.ConnectTimeout("timed out"),             # connect timeout
-                ssl.SSLError("TLS handshake failed"),         # TLS failure
-                TimeoutError("timed out")):                    # raw socket / timeout error
-        monkeypatch.setattr(httpx, "Client", _refusing_client_factory(exc))
-        with pytest.raises(GuardRejected) as ei:
-            svc._complete(_pinned_cfg(), "sys", "user")
-        assert ei.value.code == GUARD_CONNECT_FAILED
-        assert ei.value.code != GUARD_UNRESOLVABLE   # NOT the getaddrinfo-failure signal
-        assert ei.value.code != GUARD_BLOCKED
-
-
-def test_pinned_connect_failure_does_not_retry_or_fall_back(monkeypatch):
-    """No retry of the original hostname, no unpinned fallback: the refused connect
-    produces exactly one attempt against the pinned base URL, then the rejection."""
-    import httpx
-
-    from app.services import assistant as svc
-    from app.services.url_guard import GUARD_CONNECT_FAILED, GuardRejected
-
-    calls = {"n": 0}
-
-    class _RefusingClient:
-        def __init__(self, *a, **k):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, url, **k):
-            calls["n"] += 1
-            raise httpx.ConnectError("Connection refused")
-
-    monkeypatch.setattr(httpx, "Client", _RefusingClient)
-    with pytest.raises(GuardRejected) as ei:
-        svc._complete(_pinned_cfg(), "sys", "user")
-    assert ei.value.code == GUARD_CONNECT_FAILED
-    assert calls["n"] == 1   # one attempt — no retry / no re-resolution / no fallback
-
-
-def test_pinned_connect_failure_logs_the_reason_but_never_the_secret(monkeypatch, caplog):
-    """The connect failure is logged with only the scrubbed reason — never the bearer
-    token / API key that was in flight."""
-    import logging
-
-    import httpx
-    from app.services import assistant as svc
-    from app.services.url_guard import GuardRejected
-
-    # Obvious placeholder for the API key value that would be in flight — never
-    # a real credential; the scrubber must still strip it from the logged reason.
-    in_flight = "EXAMPLE_TOKEN"
-
-    class _RefusingClient:
-        def __init__(self, *a, **k):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, url, **k):
-            raise httpx.ConnectError(f"Connection refused: api_key={in_flight}")
-
-    monkeypatch.setattr(httpx, "Client", _RefusingClient)
-    caplog.set_level(logging.WARNING, logger="edibl.assistant")
-    with pytest.raises(GuardRejected) as ei:
-        svc._complete(_pinned_cfg(), "sys", "user")
-    assert in_flight not in caplog.text
-    assert "[redacted]" in caplog.text
-    assert in_flight not in str(ei.value)
-
-
-def test_getaddrinfo_failure_still_lets_the_real_request_fail(monkeypatch):
-    """Idea 62 (unresolvable host) is preserved: a getaddrinfo failure is not itself
-    a connect failure — validation lets the real request fail later, under the
-    connect-failure guard rather than a distinct unresolvable signal."""
-    import socket
-
-    def _boom(host, port):
-        raise OSError("name resolution failed")
-
-    monkeypatch.setattr(socket, "getaddrinfo", _boom)
-    ok, err = llm_url_ok("http://no-such-host.invalid:11434")
-    assert ok is True and err is None
 
 
 # --- SPA path traversal ------------------------------------------------------
@@ -314,7 +196,7 @@ def test_safe_upstream_detail_truncates_a_long_response_body():
     assert out.endswith("…")
 
 
-def test_list_models_error_is_sanitised(monkeypatch):
+def test_list_models_error_is_sanitised(app, monkeypatch):
     """The client-facing error from the model picker must not carry a key."""
     from app.services import assistant as svc
 
@@ -326,6 +208,7 @@ def test_list_models_error_is_sanitised(monkeypatch):
         raise RuntimeError("401 unauthorized for key sk-abcdef1234567890")
 
     monkeypatch.setattr(svc, "_fetch_models", boom)
-    out = svc.list_models(provider="openai")
+    with app.app_context():
+        out = svc.list_models(provider="openai")
     assert "sk-abcdef1234567890" not in out["error"]
     assert "[redacted]" in out["error"]

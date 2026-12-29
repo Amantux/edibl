@@ -5,9 +5,13 @@ import { api } from '../api'
 import { askEdibl } from '../chat'
 import { ui } from '../ui'
 import { useLiveRefresh } from '../live'
+import { useToss } from '../composables/useToss'
 import AddStockModal from '../components/AddStockModal.vue'
 import AllergenPanel from '../components/AllergenPanel.vue'
+import ProductFood from '../components/ProductFood.vue'
+import { downscale } from '../utils/photo'
 
+const { tossing, canToss, tossLot } = useToss()
 const addInitialName = ref('')
 const groups = ref([])            // grouped view (all stock)
 const flatItems = ref([])         // freezer / wine views
@@ -119,6 +123,11 @@ const smart = computed(() => ({
 async function loadReorder() {
   try { reorder.value = (await api.get('/shopping/reorder')).suggestions || [] } catch (e) { reorder.value = [] }
 }
+// Products nobody has said what food they are. The card is gone at zero.
+const toMatch = ref(0)
+async function loadToMatch() {
+  try { toMatch.value = (await api.get('/products/food-queue?limit=0')).total || 0 } catch (e) { toMatch.value = 0 }
+}
 // AI/vision detections staged for review (ADR-0004).
 const detections = ref([])
 async function loadDetections() {
@@ -213,7 +222,7 @@ async function load(silent = false) {
 // Live sync: refresh silently when the chat changes stock, the tab regains focus,
 // or on a light poll (catches MCP / Home Assistant / other-device changes).
 async function liveReload() {
-  try { await Promise.all([load(true), loadReorder(), loadDetections()]) } catch (e) { /* silent */ }
+  try { await Promise.all([load(true), loadReorder(), loadDetections(), loadToMatch()]) } catch (e) { /* silent */ }
 }
 useLiveRefresh(liveReload)
 function openAdd(name = '') {
@@ -245,7 +254,7 @@ onMounted(async () => {
     ])
     locations.value = locs
     assistantCfg.value = cfg
-    await Promise.all([loadSuggest(), load(), loadReorder(), loadDetections()])
+    await Promise.all([loadSuggest(), load(), loadReorder(), loadDetections(), loadToMatch()])
   } catch (e) { ui.error(e.message || 'Could not load stock.') }
   if (route.query.reconcile) openReconcile(String(route.query.reconcile))  // from Locations
 })
@@ -266,24 +275,10 @@ async function extractReceipt() {
   try { applyExtracted(await api.post('/stock/extract', { text: receiptText.value }), 'from text') }
   catch (e) { flash('Extract failed: ' + (e.message || 'error')) } finally { extracting.value = false }
 }
-function downscale(file, max, quality) {
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    img.onload = () => {
-      const scale = Math.min(1, max / Math.max(img.width, img.height))
-      const w = Math.round(img.width * scale), h = Math.round(img.height * scale)
-      const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h)
-      resolve(canvas.toDataURL('image/jpeg', quality).split(',')[1])
-    }
-    img.onerror = reject
-    img.src = URL.createObjectURL(file)
-  })
-}
 async function extractPhoto(e) {
   const file = e.target.files?.[0]; e.target.value = ''
   if (!file) return
-  if (!assistantCfg.value.enabled) { flash('Set a provider with a vision model (gpt-4o / claude / llava) to read photos.'); return }
+  if (!assistantCfg.value.enabled) { flash('Set a provider with a vision model (gpt-6-luna / claude / llava) to read photos.'); return }
   extracting.value = true
   try {
     const b64 = await downscale(file, 1600, 0.8)
@@ -357,6 +352,26 @@ async function doConsume(outcome) {
   if (res.eventId) ui.toast(`Used ${name}`, { action: { label: 'Undo', run: () => reverseEvent(res.eventId) } })
   await refresh()
 }
+// One-tap "Toss it" on an expiring smart-list row — the quick whole-lot path
+// beside the consume sheet above (which stays the way to consume partly or
+// pick an outcome). allLots is a computed, so the row is dropped from the
+// group's lots array it came from and put back at the same index if the toss
+// fails (the composable already toasted the error); on success a silent load
+// keeps the group counts and expiry badges honest — /stock/grouped only
+// returns active lots, so the tossed row stays gone. The reload handed to
+// tossLot is what brings the row back after an Undo.
+async function tossIt(s) {
+  for (const g of groups.value) {
+    const list = g.lots || []
+    const idx = list.findIndex((x) => x.id === s.id)
+    if (idx === -1) continue
+    list.splice(idx, 1)
+    const res = await tossLot(s, () => load(true))
+    if (res.status === 'tossed') await load(true)
+    else list.splice(idx, 0, s)
+    return
+  }
+}
 // Open a package (orthogonal to using it) — turns a sealed carton into an open one.
 async function openPkg(s) { await api.post(`/stock/${s.id}/open`); await refresh() }
 // Freeze / thaw — a preservation change that recomputes the effective shelf life.
@@ -365,7 +380,7 @@ async function thawLot(s) { await api.post(`/stock/${s.id}/thaw`); flash('Thawed
 
 // ── Styled action sheet (replaces prompt/confirm for Correct/Split/Move) ─────
 const sheetFor = ref(null)              // the lot whose actions are open
-const sheetMode = ref('')               // '' menu | 'correct' | 'split' | 'move'
+const sheetMode = ref('')               // '' menu | 'correct' | 'split' | 'move' | 'food'
 const sheetVal = ref('')                // number input for correct/split
 const sheetLoc = ref('')                // location select for move
 // The product's label-allergen block, fetched when a sheet opens rather than
@@ -495,14 +510,14 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
   <div class="page-head"><h1>{{ title }}</h1><span class="badge">{{ count }}</span>
     <div class="grow"></div>
     <button class="secondary" @click="showBulk = true">⧉ Bulk add</button>
-    <button @click="openAdd">＋ Add stock</button></div>
+    <button @click="openAdd()">＋ Add stock</button></div>
 
   <!-- Omnibox: search · add · ask -->
   <form class="omnibox" @submit.prevent="omniSubmit">
     <span aria-hidden="true">🔎</span>
     <input class="oi" v-model="omniQuery" placeholder="Search stock, or type a question / “add 2 L milk”…" />
     <button v-if="omniQuery" type="button" class="ghost sm" @click="omniQuery=''" aria-label="Clear">✕</button>
-    <button type="button" class="secondary sm" @click="openAdd">＋ Add</button>
+    <button type="button" class="secondary sm" @click="openAdd()">＋ Add</button>
     <button type="submit" class="secondary sm">Ask</button>
   </form>
 
@@ -538,6 +553,11 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
       <div class="st-title">To review</div>
       <div class="st-peek">{{ detections.slice(0,3).map(d=>d.name).join(' · ') }}</div>
     </button>
+    <router-link v-if="toMatch" to="/match-foods" class="smart" style="font-weight:600">
+      <div class="st-top"><span class="st-n">{{ toMatch }}</span><span aria-hidden="true">🏷️</span></div>
+      <div class="st-title">Match foods</div>
+      <div class="st-peek">Say what each product is, for better recipe matches.</div>
+    </router-link>
   </div>
 
   <div class="toolbar">
@@ -629,6 +649,8 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
           <td style="text-align:right;white-space:nowrap">
             <button v-if="s.packageState === 'sealed'" class="ghost sm" @click="openPkg(s)">Open</button>
             <button class="secondary sm" @click="openConsume(s)">Use</button>
+            <button v-if="focus === 'expiring' && canToss(s)" class="tonal sm"
+              :disabled="tossing[s.id]" @click="tossIt(s)">Toss it</button>
             <button class="ghost sm" @click="openSheet(s)" title="More">⋯</button></td>
         </tr>
       </tbody>
@@ -719,7 +741,7 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
   </div>
 
   <div v-else class="empty"><div class="ico">🥫</div><p>No stock here yet.</p>
-    <button style="margin-top:10px" @click="openAdd">Add your first item</button></div>
+    <button style="margin-top:10px" @click="openAdd()">Add your first item</button></div>
 
   <!-- Action sheet: styled replacement for the old prompt() dialogs -->
   <div v-if="sheetFor" class="modal-backdrop" @click.self="closeSheet">
@@ -735,6 +757,9 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
            split / move forms stay single-purpose. -->
       <AllergenPanel v-if="!sheetMode && sheetAllergens !== undefined"
                      :block="sheetAllergens" />
+      <ProductFood v-if="sheetFor.product && (!sheetMode || sheetMode==='food')"
+                   :product="sheetFor.product" :unit="sheetFor.unit" :picking="sheetMode==='food'"
+                   @update:picking="sheetMode = $event ? 'food' : ''" />
 
       <template v-if="!sheetMode">
         <button class="opt" @click="sheetStart('correct')"><span class="em">📏</span> Correct amount</button>
@@ -759,7 +784,7 @@ const count = computed(() => filter.value.view === 'all' ? groups.value.length :
           <button @click="sheetCommit">Move</button></div>
       </template>
 
-      <template v-else>
+      <template v-else-if="sheetMode!=='food'">
         <label class="field"><span>{{ sheetMode==='correct' ? 'Measured amount' : 'Amount to split off' }} ({{ sheetFor.unit }})</span>
           <input type="number" step="any" min="0" v-model="sheetVal" /></label>
         <div class="row"><button class="secondary" @click="sheetMode=''">Back</button>

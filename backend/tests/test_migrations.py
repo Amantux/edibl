@@ -147,30 +147,30 @@ def test_migration_0015_upgrade_is_idempotent(app):
         assert "ai_usage_daily" in inspect(db.engine).get_table_names()
 
 
-# ---- migration 0016 (ai_suggestions.previous) slot + idempotency ------------- #
-def _load_mig_0016(app):
+# ---- migration 0021 (ai_suggestions.previous) slot + idempotency ------------- #
+def _load_mig_0021(app):
     path = os.path.join(os.path.dirname(app.root_path),
-                        "migrations", "versions", "0016_add_ai_suggestion_previous.py")
-    spec = importlib.util.spec_from_file_location("mig0016", path)
+                        "migrations", "versions", "0021_add_ai_suggestion_previous.py")
+    spec = importlib.util.spec_from_file_location("mig0021", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-def test_migration_0016_takes_its_assigned_slot(app):
+def test_migration_0021_takes_its_assigned_slot(app):
     with app.app_context():
-        mod = _load_mig_0016(app)
-        assert mod.revision == "0016_add_ai_suggestion_previous"
-        assert mod.down_revision == "0015_ai_usage_daily"
+        mod = _load_mig_0021(app)
+        assert mod.revision == "0021_add_ai_suggestion_previous"
+        assert mod.down_revision == "0020_same_food_answers"
 
 
-def test_migration_0016_upgrade_is_idempotent(app):
+def test_migration_0021_upgrade_is_idempotent(app):
     # The column already exists (the model includes it, and create_all builds
     # it on fresh DBs), so upgrade() must detect it and no-op rather than
     # raise — the guard the migration relies on when re-run. Downgrade is not
     # exercised here: it would drop the column the rest of the session needs.
     with app.app_context():
-        mod = _load_mig_0016(app)
+        mod = _load_mig_0021(app)
         ctx = MigrationContext.configure(db.session.connection())
         with Operations.context(ctx):
             mod.upgrade()  # column present → no-op, no raise

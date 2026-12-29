@@ -20,15 +20,15 @@ ai_suggestions -> products/groups), so no batch_alter_table / FK-pragma dance
 is needed — same convention 0015's docstring states for its unreferenced
 table.
 
-Revision ID: 0016_add_ai_suggestion_previous
-Revises: 0015_ai_usage_daily
+Revision ID: 0021_add_ai_suggestion_previous
+Revises: 0020_same_food_answers
 Create Date: 2026-12-22
 """
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0016_add_ai_suggestion_previous"
-down_revision = "0015_ai_usage_daily"
+revision = "0021_add_ai_suggestion_previous"
+down_revision = "0020_same_food_answers"
 branch_labels = None
 depends_on = None
 

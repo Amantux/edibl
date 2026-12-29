@@ -5,7 +5,6 @@ not configured or unreachable, callers get a clear {configured/reachable:false}
 rather than an exception. Edibl is the source of truth for inventory; these are
 for pulling recipes/plans (myMeal) or cross-querying non-food items (HomeHoard).
 """
-from .sanitize import safe_upstream_detail
 import logging
 import os
 
@@ -22,27 +21,40 @@ def _client(base_url, token):
     return httpx.Client(base_url=base_url.rstrip("/"), headers=headers, timeout=_TIMEOUT)
 
 
-def _url_blocked(base_url):
-    """SSRF guard at the point of USE for the sibling URL.
+def _url_refusal(base_url, operator_set=False):
+    """SSRF guard at the point of USE for a sibling URL: the curated refusal
+    reason, or None when the URL may be reached.
 
-    Same policy Edibl already applies to the owner-supplied LLM base URL
-    (url_guard.llm_url_ok): block link-local (169.254.169.254) while allowing
-    loopback/private LAN, where a sibling add-on legitimately runs. The myMeal
-    URL is set by the same owner at the same trust level and also arrives via
-    env / add-on options that bypass any save-time check, so it must be
-    validated here — right before the bearer token is attached.
+    Policy: url_guard.sibling_url_ok (the LLM opt-in does not apply). The URL is
+    set by a household owner (UI override) or the operator (env), and the env
+    path bypasses any save-time check, so it is validated here — right before the
+    bearer token is attached. *operator_set* says which one is in effect.
     """
-    from .url_guard import llm_url_ok
-    ok, _err = llm_url_ok(base_url or "")
-    return not ok
+    from .url_guard import sibling_url_ok
+    ok, err = sibling_url_ok(base_url or "", operator_set=operator_set)
+    return None if ok else (err or "connected-app URL is not allowed")
 
 
-def _get(base_url, token, path, params=None):
+def _curated_error(exc, denied_hint=None):
+    """What a sibling failure may tell the caller: the status class at most —
+    never the upstream body, the exception text or the target URL (that turns
+    the integration into a port/status oracle for whoever set the URL).
+    *denied_hint* replaces it when the app refused us for want of a credential
+    we deliberately did not send (_mymeal_conn)."""
+    import httpx
+    if isinstance(exc, httpx.HTTPStatusError):
+        if denied_hint and exc.response.status_code in (401, 403):
+            return denied_hint
+        return f"connected app answered with an HTTP {exc.response.status_code // 100}xx error"
+    return "connected app is unreachable"
+
+
+def _get(base_url, token, path, params=None, operator_set=False, denied_hint=None):
     if not base_url:
         return {"configured": False, "reachable": False}
-    if _url_blocked(base_url):
-        return {"configured": True, "reachable": False,
-                "error": "connected-app URL is not allowed"}
+    refusal = _url_refusal(base_url, operator_set)
+    if refusal:
+        return {"configured": True, "reachable": False, "error": refusal}
     try:
         with _client(base_url, token) as c:
             r = c.get(path, params=params or {})
@@ -51,17 +63,18 @@ def _get(base_url, token, path, params=None):
     except Exception as e:  # noqa: BLE001 - bounded, best-effort
         _LOGGER.warning("integration GET %s%s failed: %s", base_url, path, e)
         return {"configured": True, "reachable": False,
-                "error": safe_upstream_detail(e)}
+                "error": _curated_error(e, denied_hint)}
 
 
-def _write(method, base_url, token, path, payload=None):
+def _write(method, base_url, token, path, payload=None, operator_set=False,
+           denied_hint=None):
     """POST/PUT/DELETE to a sibling. Same {configured, reachable, data} envelope
     as `_get`; DELETE (204, no body) yields data=None."""
     if not base_url:
         return {"configured": False, "reachable": False}
-    if _url_blocked(base_url):
-        return {"configured": True, "reachable": False,
-                "error": "connected-app URL is not allowed"}
+    refusal = _url_refusal(base_url, operator_set)
+    if refusal:
+        return {"configured": True, "reachable": False, "error": refusal}
     try:
         with _client(base_url, token) as c:
             r = c.request(method, path, json=payload)
@@ -71,7 +84,7 @@ def _write(method, base_url, token, path, payload=None):
     except Exception as e:  # noqa: BLE001 - bounded, best-effort
         _LOGGER.warning("integration %s %s%s failed: %s", method, base_url, path, e)
         return {"configured": True, "reachable": False,
-                "error": safe_upstream_detail(e)}
+                "error": _curated_error(e, denied_hint)}
 
 
 def _mymeal_overrides():
@@ -83,32 +96,60 @@ def _mymeal_overrides():
         return {}
 
 
-def mymeal_cfg():
-    """Effective myMeal connection: UI-set (persisted) > add-on/env."""
+_MYMEAL_TOKEN_WITHHELD = (
+    "myMeal refused the request: the token in the server's configuration is only "
+    "sent to the myMeal URL configured with it. Enter a token for this URL next "
+    "to it in Settings.")
+
+
+def is_operator_mymeal_url(url):
+    """True when *url* is the one the operator configured (EDIBL_MYMEAL_URL)."""
+    from .url_guard import same_base_url
+    return same_base_url(url, current_app.config["MYMEAL_URL"])
+
+
+def _mymeal_conn():
+    """(url, token, call_kwargs): the effective myMeal connection.
+
+    The operator's token (EDIBL_MYMEAL_TOKEN) goes only to the operator's URL. A
+    household owner may point the UI override anywhere — with open registration
+    that is anyone who signs up — so an overridden URL gets only the token saved
+    with it. An override naming the operator's own URL counts as the operator's.
+    """
     cfg = current_app.config
     ov = _mymeal_overrides()
-    return (ov.get("mymeal_url") or cfg["MYMEAL_URL"],
-            ov.get("mymeal_token") or cfg["MYMEAL_TOKEN"])
+    ui_url, env_token = ov.get("mymeal_url"), cfg["MYMEAL_TOKEN"]
+    operator_set = not ui_url or is_operator_mymeal_url(ui_url)
+    token = ov.get("mymeal_token") or (env_token if operator_set else "")
+    return (cfg["MYMEAL_URL"] if operator_set else ui_url, token,
+            {"operator_set": operator_set,
+             "denied_hint": _MYMEAL_TOKEN_WITHHELD if env_token and not token else None})
+
+
+def mymeal_cfg():
+    """Effective myMeal connection: UI-set (persisted) > add-on/env."""
+    url, token, _kw = _mymeal_conn()
+    return url, token
 
 
 def mymeal_get(path, params=None):
-    url, token = mymeal_cfg()
-    return _get(url, token, path, params)
+    url, token, kw = _mymeal_conn()
+    return _get(url, token, path, params, **kw)
 
 
 def mymeal_post(path, payload=None):
-    url, token = mymeal_cfg()
-    return _write("POST", url, token, path, payload)
+    url, token, kw = _mymeal_conn()
+    return _write("POST", url, token, path, payload, **kw)
 
 
 def mymeal_put(path, payload=None):
-    url, token = mymeal_cfg()
-    return _write("PUT", url, token, path, payload)
+    url, token, kw = _mymeal_conn()
+    return _write("PUT", url, token, path, payload, **kw)
 
 
 def mymeal_delete(path):
-    url, token = mymeal_cfg()
-    return _write("DELETE", url, token, path)
+    url, token, kw = _mymeal_conn()
+    return _write("DELETE", url, token, path, **kw)
 
 
 def mymeal_suggest():
@@ -136,7 +177,9 @@ def mymeal_recipe(recipe_id):
 
 def homehoard_get(path, params=None):
     cfg = current_app.config
-    return _get(cfg["HOMEHOARD_URL"], cfg["HOMEHOARD_TOKEN"], path, params)
+    # Env / add-on options only — operator-set.
+    return _get(cfg["HOMEHOARD_URL"], cfg["HOMEHOARD_TOKEN"], path, params,
+                operator_set=True)
 
 
 def mymeal_public():
@@ -188,8 +231,13 @@ def _probe_mymeal(host, port):
     """Probe a candidate. Returns {reachable, status, error}. `reachable` is True
     on any status < 500 (a 401/403 still means 'something is there')."""
     import httpx
+    url = f"http://{host}:{port}{MYMEAL_HEALTH_PATH}"
+    # Candidates come from the Supervisor add-on list and fixed names, never
+    # from a household, and the probe carries no token: operator-level trust.
+    if _url_refusal(url, operator_set=True):
+        return {"reachable": False, "status": None, "error": "not allowed"}
     try:
-        r = httpx.get(f"http://{host}:{port}{MYMEAL_HEALTH_PATH}", timeout=_PROBE_TIMEOUT)
+        r = httpx.get(url, timeout=_PROBE_TIMEOUT)
         return {"reachable": r.status_code < 500, "status": r.status_code, "error": None}
     except Exception as e:  # noqa: BLE001 — absence is the normal case, not an error
         return {"reachable": False, "status": None, "error": type(e).__name__}

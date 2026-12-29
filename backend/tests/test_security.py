@@ -80,5 +80,5 @@ def test_assistant_base_url_blocks_link_local_ssrf(app, auth_client):
 
     # A local Ollama URL is still allowed.
     good = auth_client.put("/api/v1/assistant/settings",
-                           json={"baseUrl": "http://127.0.0.1:11434"})
+                           json={"provider": "ollama", "baseUrl": "http://127.0.0.1:11434"})
     assert good.status_code == 200

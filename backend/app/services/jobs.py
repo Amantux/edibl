@@ -315,3 +315,121 @@ def _reprocess_job(job: Job) -> dict:
     stuck 'other' items, assign families, recompute estimated expiries)."""
     from .reprocess import run_reprocess
     return run_reprocess(job)
+
+
+@register("chore")
+def _chore_job(job: Job) -> dict:
+    """The nightly unattended chore: categorize, then enrich.
+
+    An enrich failure — most often "web search isn't configured" — is recorded
+    as a skip inside the result, not an error: the optional half must not kill
+    the run (and its notification) over the half that worked. On success, push
+    the one-line summary under its own notification id so it never clobbers the
+    expiry/restock alert."""
+    from .ha import push_notification
+    from .tooling import run_categorize
+
+    categorize = run_categorize(job)
+    try:
+        enrich = _enrich_job(job)
+    except JobError as exc:
+        enrich = {"skipped": str(exc)}
+    push_notification(
+        job.group_id,
+        message=(f"Categorized {categorize.get('applied', 0)}, "
+                 f"queued {categorize.get('queued', 0)} for review, "
+                 f"described {enrich.get('described', 0)}."),
+        notification_id="edibl_chores")
+    return {"categorize": categorize, "enrich": enrich}
+
+
+# --- daily chore tick (the scheduler; there is no other timer in the app) ----
+CHORE_INTERVAL_S = 24 * 60 * 60
+
+
+def _chore_due(gid: str) -> bool:
+    """True when the household is due: never ran, or the last enqueue was 24h+
+    ago. An unparsable timestamp also counts as due — a hand-edited row must
+    not strand the household."""
+    from datetime import datetime, timedelta, timezone
+
+    from .settings import get_auto_chore_last
+
+    raw = get_auto_chore_last(gid)
+    if not raw:
+        return True
+    try:
+        last = datetime.fromisoformat(raw)
+    except ValueError:
+        return True
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return utcnow() - last >= timedelta(seconds=CHORE_INTERVAL_S)
+
+
+def _chore_has_work(gid: str) -> bool:
+    """True when any product needs a categorize or enrich pass — the same
+    predicates the handlers process (run_categorize's 'other'/blank category,
+    _enrich_job's missing search_text, its barcode nutrition backfill) — so an
+    idle household never gets a job enqueued."""
+    from ..models import Product
+
+    return (db.session.query(Product.id)
+            .filter(Product.group_id == gid,
+                    db.or_(Product.category.is_(None),
+                           Product.category == "",
+                           Product.category == "other",
+                           Product.search_text.is_(None),
+                           Product.search_text == "",
+                           db.and_(Product.barcode != "",
+                                   Product.nutrition.is_(None))))
+            .first()) is not None
+
+
+def _chore_tick_group(gid: str) -> None:
+    from .settings import set_auto_chore_last
+
+    if not _chore_due(gid) or not _chore_has_work(gid):
+        return
+    stamped = utcnow().isoformat()
+    try:
+        enqueue("chore", gid)
+    except JobError as exc:
+        if str(exc) != "daily AI budget reached":
+            raise
+        # The budget pauses chores like every other job. Stamp the 24h cooldown
+        # anyway — the tick runs every poll, and a skip must not retry-spam —
+        # and record it as a done job so the household's history shows why the
+        # chore didn't run. No notification on a skip.
+        _LOGGER.info("chore skipped for group %s: %s", gid, exc)
+        set_auto_chore_last(gid, stamped)
+        db.session.add(Job(kind="chore", group_id=gid, status="done",
+                           result={"skipped": "daily AI budget reached"}))
+        db.session.commit()
+        return
+    # Stamp at ENQUEUE, not completion: the once-per-day gate is then restart-
+    # safe, and a chore that errors mid-run cannot retry-loop every poll.
+    set_auto_chore_last(gid, stamped)
+
+
+def chore_tick() -> None:
+    """Enqueue at most one chore job per opted-in household per day. Called from
+    the worker poller on every pass (worker.py); the 24h gate in ``auto_chore_last``
+    makes repeat passes no-ops. Per-group failures are logged and skipped so one
+    bad household can never break the poller."""
+    from ..models import Setting
+    from .settings import AUTO_CHORE_KEY
+
+    try:
+        gids = [row[0] for row in
+                db.session.query(Setting.group_id)
+                .filter(Setting.key == AUTO_CHORE_KEY,
+                        Setting.value == "true").all()]
+    except Exception:  # noqa: BLE001 — the poller must never die on the tick
+        _LOGGER.exception("chore_tick: cannot list opted-in households")
+        return
+    for gid in gids:
+        try:
+            _chore_tick_group(gid)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("chore_tick: group %s failed", gid)

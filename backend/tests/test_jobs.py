@@ -10,6 +10,7 @@ import pytest
 from app.extensions import db
 from app.models import Group, Job, Product, utcnow
 from app.services import jobs
+from app.services import settings as settings_svc
 
 
 def test_enqueue_creates_pending_and_dedups(auth_client, app, gid):
@@ -126,7 +127,7 @@ def _set_budget_and_spend(app, gid, budget, spent):
         ai_usage.record(gid, "chat", "openai", "test-model", spent, 0)
 
 
-@pytest.mark.parametrize("kind", ["enrich", "categorize", "cluster", "reprocess"])
+@pytest.mark.parametrize("kind", ["enrich", "categorize", "cluster", "reprocess", "chore"])
 def test_budget_reached_refuses_every_kind(auth_client, app, gid, kind):
     _set_budget_and_spend(app, gid, 100, 120)
     r = auth_client.post(f"/api/v1/jobs/{kind}")
@@ -257,7 +258,7 @@ def test_list_jobs_summary_per_kind(auth_client, app, gid):
         quiet = _add_job(gid, "cleanup", status="error")  # empty error → "Failed"
         pending = _add_job(gid, "categorize", status="pending")
         running = _add_job(gid, "cluster", status="running")
-        unknown = _add_job(gid, "chore", result={"whatever": 1})  # unknown kind
+        unknown = _add_job(gid, "bogus", result={"whatever": 1})  # unknown kind
         nul = _add_job(gid, "enrich")  # done, but result forced to NULL below
         db.session.commit()
         db.session.execute(sa_update(Job).where(Job.id == nul.id)
@@ -296,3 +297,164 @@ def test_list_jobs_other_group_not_listed(auth_client, app, gid):
         mine_id = mine.id
     items = auth_client.get("/api/v1/jobs").get_json()["items"]
     assert [i["id"] for i in items] == [mine_id]
+
+
+# --- daily AI chores (auto_chore toggle + the once-per-day worker tick) -------
+
+def _stub_llm(monkeypatch, reply):
+    """The LLM stub test_tooling uses: a fixed _complete reply, no vendor call."""
+    monkeypatch.setattr("app.services.assistant._cfg", lambda gid=None: {
+        "provider": "ollama", "base_url": "", "api_key": "", "model": "m",
+        "timeout": 5, "max_steps": 6, "agent_id": ""})
+    monkeypatch.setattr("app.services.assistant._complete",
+                        lambda cfg, system, user, purpose=None: reply)
+
+
+def _chore_count(gid, status=None):
+    q = db.session.query(Job).filter(Job.kind == "chore", Job.group_id == gid)
+    if status is not None:
+        q = q.filter(Job.status == status)
+    return q.count()
+
+
+def test_chore_tick_enqueues_once_per_day(auth_client, app, gid):
+    with app.app_context():
+        db.session.add(Product(name="Mystery gorp", group_id=gid))
+        db.session.commit()
+        settings_svc.set_auto_chore(gid, True)
+
+        jobs.chore_tick()
+        assert _chore_count(gid, "pending") == 1
+        assert settings_svc.get_auto_chore_last(gid)   # stamped at enqueue
+
+        jobs.chore_tick()                              # same day: still exactly one
+        assert _chore_count(gid) == 1
+
+        settings_svc.set_auto_chore_last(              # 25h later: eligible again
+            gid, (utcnow() - timedelta(hours=25)).isoformat())
+        db.session.query(Job).filter_by(kind="chore").delete()
+        db.session.commit()
+        jobs.chore_tick()
+        assert _chore_count(gid, "pending") == 1
+
+
+def test_chore_tick_budget_skip_recorded_and_cooled_down(auth_client, app, gid):
+    _set_budget_and_spend(app, gid, 100, 150)
+    with app.app_context():
+        db.session.add(Product(name="Mystery gorp", group_id=gid))
+        db.session.commit()
+        settings_svc.set_auto_chore(gid, True)
+
+        jobs.chore_tick()
+        assert _chore_count(gid, "pending") == 0
+        assert _chore_count(gid, "running") == 0
+        skipped = db.session.query(Job).filter(Job.kind == "chore",
+                                               Job.group_id == gid,
+                                               Job.status == "done").all()
+        assert len(skipped) == 1
+        assert skipped[0].result["skipped"] == "daily AI budget reached"
+        assert settings_svc.get_auto_chore_last(gid)   # cooldown stamped anyway
+
+        jobs.chore_tick()                              # no retry spam
+        assert _chore_count(gid) == 1
+
+
+def test_chore_tick_skips_household_with_nothing_to_do(auth_client, app, gid):
+    with app.app_context():
+        db.session.add(Product(name="Butter", group_id=gid, category="dairy",
+                               search_text="butter made from milk"))
+        db.session.commit()
+        settings_svc.set_auto_chore(gid, True)
+
+        jobs.chore_tick()
+        assert _chore_count(gid) == 0
+        assert settings_svc.get_auto_chore_last(gid) == ""   # not stamped
+
+
+def test_chore_tick_restart_safe_with_reaped_job(auth_client, app, gid):
+    with app.app_context():
+        db.session.add(Product(name="Mystery gorp", group_id=gid))
+        db.session.commit()
+        settings_svc.set_auto_chore(gid, True)
+        jobs.chore_tick()
+        jobs.chore_tick()        # last stamped + job active: nothing new
+        assert _chore_count(gid) == 1
+
+        job = db.session.query(Job).filter_by(kind="chore").first()
+        job.status = "running"
+        job.started_at = utcnow() - timedelta(hours=1)   # past the stale window
+        db.session.commit()
+        assert jobs.reap_stale() == 1
+        assert db.session.get(Job, job.id).status == "pending"
+
+        settings_svc.set_auto_chore_last(                # due again, but the
+            gid, (utcnow() - timedelta(hours=25)).isoformat())
+        jobs.chore_tick()                                # reaped job is active:
+        assert _chore_count(gid) == 1                    # returned, not duplicated
+
+
+def test_chore_handler_categorizes_then_enriches_and_notifies(
+        auth_client, app, gid, monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.services.ha.push_notification",
+                        lambda g, **kw: sent.append((g, kw)) or {"sent": True})
+    with app.app_context():
+        db.session.add(Product(name="Whole milk", group_id=gid, category="other"))
+        db.session.commit()
+        _stub_llm(monkeypatch, '{"category": "dairy", "confidence": 0.95}')
+        monkeypatch.setattr("app.services.enrich.enabled", lambda: True)
+        monkeypatch.setattr("app.services.enrich.describe",
+                            lambda fields, cfg=None: {"description": "dairy",
+                                                      "keywords": ["food"]})
+
+        job = jobs.enqueue("chore", gid)
+        jobs.run_job(jobs.claim_one())
+
+        done = db.session.get(Job, job.id)
+        assert done.status == "done"
+        assert done.result["categorize"]["applied"] == 1
+        assert done.result["enrich"]["described"] == 1
+        g, kw = sent[0]
+        assert g == gid
+        assert kw["notification_id"] == "edibl_chores"
+        assert kw["message"] == "Categorized 1, queued 0 for review, described 1."
+
+
+def test_chore_handler_survives_unconfigured_search(auth_client, app, gid, monkeypatch):
+    # The optional half (web-search descriptions) must not error the nightly run:
+    # its JobError is recorded as a skip inside the result. Outside the Supervisor
+    # the notification no-ops and the job still succeeds.
+    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+    with app.app_context():
+        db.session.add(Product(name="Mystery", group_id=gid, category="other"))
+        db.session.commit()
+        _stub_llm(monkeypatch, '{"category": "dairy", "confidence": 0.95}')
+        monkeypatch.setattr("app.services.enrich.enabled", lambda: False)
+
+        job = jobs.enqueue("chore", gid)
+        jobs.run_job(jobs.claim_one())
+
+        done = db.session.get(Job, job.id)
+        assert done.status == "done"
+        assert done.result["categorize"]["applied"] == 1
+        assert done.result["enrich"]["skipped"] == (
+            "Web search isn't configured (set an Ollama search key).")
+
+
+def test_job_settings_auto_chore_roundtrip(auth_client, app, gid):
+    r = auth_client.put("/api/v1/assistant/job-settings",
+                        json={"autoChore": {"enabled": True}})
+    assert r.status_code == 200
+    assert r.get_json()["autoChore"] == {"enabled": True, "lastRun": None}
+
+    # persists across requests
+    got = auth_client.get("/api/v1/assistant/job-settings").get_json()["autoChore"]
+    assert got == {"enabled": True, "lastRun": None}
+
+    bad = auth_client.put("/api/v1/assistant/job-settings",
+                          json={"autoChore": {"enabled": "yes"}})
+    assert bad.status_code == 422
+
+    off = auth_client.put("/api/v1/assistant/job-settings",
+                          json={"autoChore": {"enabled": False}})
+    assert off.get_json()["autoChore"]["enabled"] is False

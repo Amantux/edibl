@@ -45,10 +45,27 @@ const JOB_AREAS = [
 ]
 const jobSaved = ref({})                  // the last answer, to tell what was edited
 const jobConn = (area) => jobSaved.value.connections?.[area]?.[jobAi.value[area].provider]
+// Daily AI chores (owner toggle, same job-settings PUT): the worker enqueues at
+// most one chore job per household per day — categorize + describe, unattended,
+// honoring the daily AI budget. lastRun is read-only (null = never).
+const autoChore = ref({ enabled: false, lastRun: null })
+const choreSaving = ref(false)
+function setAutoChore(v) {
+  autoChore.value = { enabled: !!v.autoChore?.enabled,
+                      lastRun: v.autoChore?.lastRun ?? null }
+}
+async function saveAutoChore(on) {
+  choreSaving.value = true
+  try {
+    setAutoChore(await api.put('/assistant/job-settings', { autoChore: { enabled: on } }))
+    ui.success(on ? 'Daily AI chores on' : 'Daily AI chores off')
+  } catch (e) { ui.error(e.message || 'Could not save') } finally { choreSaving.value = false }
+}
 function setJobAi(v) {
   jobSaved.value = v
   jobAi.value = Object.fromEntries(['enrich', 'organize'].map((a) =>
     [a, { ...blankJobArea(), ...v[a] }]))
+  setAutoChore(v)
 }
 async function loadJobAi() {
   try { setJobAi(await api.get('/assistant/job-settings')) } catch (e) { /* keep defaults */ }
@@ -506,7 +523,7 @@ const PURPOSE_LABELS = {
   cluster: 'Family grouping', disambiguate: 'Disambiguation',
   enrich: 'Product descriptions', placement: 'Item placement',
   'describe-area': 'Area descriptions', 'unit-reconcile': 'Unit sync',
-  reprocess: 'Reprocess data',
+  reprocess: 'Reprocess data', chore: 'Daily chores',
 }
 const usage = ref(null)            // GET /assistant/usage?days=30
 const usageErr = ref('')
@@ -960,6 +977,15 @@ async function eraseUsage() {
       </button>
       <router-link to="/review" class="muted" style="font-size:.9rem">Review suggestions →</router-link>
     </div>
+    <label class="row" style="gap:8px;align-items:center;margin-top:14px">
+      <input type="checkbox" style="width:auto" :checked="autoChore.enabled" :disabled="choreSaving"
+        @change="saveAutoChore($event.target.checked)" />
+      <span>Run AI chores automatically every day
+        <span class="muted" style="font-size:.8rem">— categorize and describe products without being
+          asked; one run per day, paused when the daily AI budget is reached</span></span>
+    </label>
+    <p class="muted" style="font-size:.85rem;margin:6px 0 0">Last chore:
+      {{ autoChore.lastRun ? ago(autoChore.lastRun) : 'never' }}</p>
   </div>
 
   <div class="card">

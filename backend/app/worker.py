@@ -35,12 +35,13 @@ def start_worker(app) -> None:
 
 
 def _loop(app) -> None:
-    from .services.jobs import claim_one, reap_stale, run_job
+    from .services.jobs import chore_tick, claim_one, reap_stale, run_job
     while True:
         worked = False
         try:
             with app.app_context():
                 reap_stale()
+                chore_tick()   # once-per-day gate inside; a no-op most passes
                 job = claim_one()
                 if job is not None:
                     run_job(job)

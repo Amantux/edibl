@@ -79,14 +79,19 @@ def notification_message(snap):
     return "\n".join(lines) or None
 
 
-def push_notification(gid, *, title="Edibl kitchen"):
+def push_notification(gid, *, title="Edibl kitchen", message=None,
+                      notification_id="edibl_kitchen"):
     """Create/update a persistent notification in Home Assistant via the Supervisor-
-    proxied core API (needs homeassistant_api). Returns {sent, reason}."""
+    proxied core API (needs homeassistant_api). Returns {sent, reason}.
+
+    ``message`` sends that text instead of the kitchen-snapshot summary (e.g. the
+    nightly chore's one-line result); ``notification_id`` keeps unrelated alerts
+    from overwriting each other. Both optional — the expiry/restock caller is
+    unchanged."""
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
         return {"sent": False, "reason": "not running under the Home Assistant Supervisor"}
-    snap = sensor_snapshot(gid)
-    msg = notification_message(snap)
+    msg = message if message is not None else notification_message(sensor_snapshot(gid))
     if not msg:
         return {"sent": False, "reason": "nothing to report"}
     import httpx
@@ -94,7 +99,8 @@ def push_notification(gid, *, title="Edibl kitchen"):
         with httpx.Client(base_url="http://supervisor", timeout=8.0,
                           headers={"Authorization": f"Bearer {token}"}) as c:
             r = c.post("/core/api/services/persistent_notification/create",
-                       json={"title": title, "message": msg, "notification_id": "edibl_kitchen"})
+                       json={"title": title, "message": msg,
+                             "notification_id": notification_id})
             r.raise_for_status()
         return {"sent": True, "message": msg}
     except Exception as e:  # noqa: BLE001 — best-effort

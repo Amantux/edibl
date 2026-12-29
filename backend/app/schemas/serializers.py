@@ -1,4 +1,5 @@
 """JSON serialization with computed freshness fields."""
+import math
 from datetime import datetime, date
 from decimal import Decimal, InvalidOperation
 
@@ -119,6 +120,46 @@ def _quantity_text(s):
     return Quantity(value=s.quantity, unit=s.unit, kind=kind).describe()
 
 
+def _base_quantity(s):
+    """The lot's amount in its dimension's BASE unit, or None when it has none.
+
+    `{"value": 2000.0, "unit": "g"}` for a 2 kg lot; the unit is always one of
+    g / ml / count. This is the half of "how much is there" another app can
+    actually do arithmetic on: it never has to learn Edibl's unit spellings
+    ("floz", "dozen", "pcs") or keep a second copy of the factors, and two lots
+    of one food in different units add up without anyone guessing.
+
+    None — never 0 — in the three cases where no honest number exists:
+      * a presence / unknown lot ("some", "unknown amount"), exactly where
+        `quantity` is already null;
+      * a unit with no base (a pack, a can, a serving, a level, anything
+        unregistered). Those compare unit-for-unit against the raw
+        `quantity` + `unit`, which are unchanged;
+      * an amount that is not a finite, non-negative number once converted. A
+        stored quantity near the top of a float's range is finite in kg and
+        infinite in grams, and `Infinity` is not JSON: one such lot would make
+        the whole response unparseable for every strict client.
+
+    Deliberately NOT food-aware: a litre of milk stays 1000 ml here and is not
+    turned into grams. Crossing mass<->volume needs a food, and that belongs to
+    whoever is asking about a specific one (`foodIdentity` says which).
+    """
+    # The SAME gate `quantity` uses, asked first: `Quantity` reads a kind it
+    # does not recognise as exact, and this must never be the field that puts a
+    # number where `quantity` is null.
+    if not _numeric_kind(s):
+        return None
+    from ..services.quantity import Quantity
+    q = Quantity(value=s.quantity, unit=s.unit)
+    base = q.to_base() if q.base_unit else None
+    if base is None:
+        return None
+    value = float(base)
+    if not math.isfinite(value) or value < 0:
+        return None
+    return {"value": value, "unit": q.base_unit}
+
+
 def event_out(ev):
     """An inventory-ledger entry, with its plain-language summary."""
     return {
@@ -145,10 +186,24 @@ def location_out(loc, with_counts=True):
     return data
 
 
+def _food_identity_out(p):
+    """A product's PERSISTED food identity exactly as stored, or None."""
+    if not getattr(p, "food_key", ""):
+        return None
+    out = {"foodKey": p.food_key,
+           "datasetVersion": p.food_key_dataset_version or ""}
+    from ..services import own_foods      # local: services import models
+    if own_foods.is_own(p.food_key) and p.own_food is not None:
+        # No other app can look this key up, so what it means travels with it.
+        out.update(own_foods.for_other_apps(p.own_food))
+    return out
+
+
 def product_out(p):
     from ..services.tracking import effective_tracking_mode
     # Local, like the import above: services import models, so a module-level
     # import here closes a cycle.
+    from ..services import item_weights
     from ..services.allergens import block_out as allergens_block_out
     return {
         "id": p.id, "name": p.name, "brand": p.brand, "category": p.category,
@@ -182,9 +237,9 @@ def product_out(p):
         # every product list expand a 10 MB snapshot to decorate rows would be a
         # real cost for a string most callers ignore. `GET /products/<id>/
         # food-identity` resolves it and reports whether it is still current.
-        "foodIdentity": ({"foodKey": p.food_key,
-                          "datasetVersion": p.food_key_dataset_version or ""}
-                         if getattr(p, "food_key", "") else None),
+        "foodIdentity": _food_identity_out(p),
+        "packWeight": item_weights.pack_out(p),
+        "unitWeights": item_weights.unit_weights_out(p),
         "createdAt": iso(p.created_at),
     }
 
@@ -208,12 +263,23 @@ def reservation_out(r):
 
 
 def stock_out(s):
+    from ..services import item_weights      # local: services import models
     return {
         "id": s.id,
         "product": {"id": s.product.id, "name": s.product.name,
                     "category": s.product.category, "brand": s.product.brand,
                     "family": s.product.family or "", "staple": bool(s.product.staple),
-                    "nutrition": s.product.nutrition or None}
+                    "nutrition": s.product.nutrition or None,
+                    # The product's persisted food identity, in the same shape
+                    # `product_out` uses. On the LOT because this is what a
+                    # recipe app reads to decide "is this stock the food my
+                    # ingredient names?" by key instead of by name, and it
+                    # reads stock, not the product catalogue. As stored — no
+                    # dataset is opened to serialise a stock list.
+                    "foodIdentity": _food_identity_out(s.product),
+                    # What one clove or tin weighs, so a recipe app can compare "2
+                    # cloves" or "240 g" with a counted lot. Empty when nobody said.
+                    "unitWeights": item_weights.unit_weights_out(s.product)}
         if s.product else None,
         # Convenience grouping key: the product's family, else its name.
         "groupKey": (s.product.family or s.product.name) if s.product else "",
@@ -226,6 +292,9 @@ def stock_out(s):
         # number; `quantityText` ("some" / "unknown amount") is the human form.
         "quantity": (s.quantity if _numeric_kind(s) else None),
         "unit": s.unit, "storageMethod": s.storage_method,
+        # `quantity` + `unit` normalised to g / ml / count, or null. Additive:
+        # the two fields above are unchanged. See `_base_quantity`.
+        "baseQuantity": _base_quantity(s),
         # Orthogonal package facet + how sure we are of the amount. `quantityText`
         # renders "some"/"unknown amount"/"about 2" so the UI never shows a false
         # number for a presence/unknown lot. Raw `quantity` kept for back-compat.

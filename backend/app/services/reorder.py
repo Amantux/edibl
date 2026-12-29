@@ -1,6 +1,8 @@
 """Policy-driven reorder suggestions — what to buy from per-product min/target/
 threshold policies, accounting for reserved stock and honest about unknown amounts.
 Shared by the shopping API and the Home Assistant sensor feed."""
+from sqlalchemy.orm import selectinload
+
 from ..extensions import db
 from ..models import Product, Reservation
 
@@ -46,7 +48,8 @@ def reorder_suggestions(gid):
     reorder level. Non-numeric (presence/unknown) stock is flagged, not counted."""
     reserved = _reserved_by_product(gid)
     out = []
-    for p in db.session.query(Product).filter_by(group_id=gid).all():
+    for p in (db.session.query(Product).options(selectinload(Product.stock))
+              .filter_by(group_id=gid).all()):
         if p.do_not_suggest:
             continue
         st = reorder_state(p, reserved.get(p.id, 0))

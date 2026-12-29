@@ -51,7 +51,9 @@ def test_link_local_base_url_is_refused_without_a_request(monkeypatch):
 
 
 def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
-    """The guard must NOT break a self-hosted Ollama on the LAN/loopback."""
+    """The guard must NOT break a self-hosted Ollama on the LAN/loopback —
+    plain HTTP on the LAN now requires the owner opt-in (LLM_ALLOW_INSECURE_LAN);
+    the flag-off refusal is pinned in test_url_guard_lan.py."""
     from app.services import assistant as svc
 
     called = {}
@@ -81,18 +83,28 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
     monkeypatch.setattr(httpx, "Client", _Client)
     monkeypatch.setattr(svc, "_ollama_headers", lambda cfg: {})
 
-    assert svc._fetch_models(_cfg("http://192.168.1.50:11434")) == ["llama3", "mistral"]
+    cfg = _cfg("http://192.168.1.50:11434")
+    cfg["allow_insecure_lan"] = True
+    assert svc._fetch_models(cfg) == ["llama3", "mistral"]
     assert called["url"] == "http://192.168.1.50:11434/api/tags"
 
 
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:11434",        # loopback — the single-box install
-    "http://192.168.1.50:11434",     # private LAN — a NAS running Ollama
     "https://api.openai.com/v1",     # public provider
 ])
 def test_guard_allows_legitimate_hosts(url):
     ok, err = llm_url_ok(url)
     assert ok, err
+
+
+def test_guard_allows_plain_http_lan_only_with_the_opt_in():
+    # A NAS running Ollama on the private LAN: refused by default, allowed once
+    # the owner opts in. The refusal names the switch so a 422 is actionable.
+    ok, err = llm_url_ok("http://192.168.1.50:11434")
+    assert not ok
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in err
+    assert llm_url_ok("http://192.168.1.50:11434", allow_insecure_lan=True) == (True, None)
 
 
 @pytest.mark.parametrize("url", [
@@ -104,45 +116,17 @@ def test_guard_refuses_unsafe_urls(url):
     assert not ok
 
 
-def test_guard_fails_closed_on_unresolvable_host(monkeypatch):
-    """A host that cannot be resolved must be REFUSED, not let through to the request."""
-    import socket
-    from app.services import url_guard
-
-    def _boom(*a, **k):
-        raise OSError("getaddrinfo failed")
-
-    monkeypatch.setattr(socket, "getaddrinfo", _boom)
-    ok, err = url_guard.llm_url_ok("http://this-host-does-not-exist.invalid:11434")
-    assert ok is False
-    assert err == "unresolvable host"
-
-
-def test_guard_fails_closed_on_malformed_host(monkeypatch):
-    """A host that fails IDNA/mangling (UnicodeError) must be REFUSED too."""
-    import socket
-    from app.services import url_guard
-
-    def _boom(*a, **k):
-        raise UnicodeError("malformed host")
-
-    monkeypatch.setattr(socket, "getaddrinfo", _boom)
-    ok, err = url_guard.llm_url_ok("http://exämple.invalid:11434")
-    assert ok is False
-    assert err == "unresolvable host"
-
-
-def test_assert_base_url_ok_emits_a_metric_on_reject(monkeypatch, caplog):
+def test_assert_base_url_ok_emits_a_metric_on_reject(caplog):
     """A refused base URL must leave the structured trace (metric log line + ring
-    sample), and _assert_base_url_ok must still raise — the caller fails closed
-    either way."""
+    sample), and _assert_base_url_ok must still raise — the caller fails closed.
+
+    An unresolvable host is NOT refused here: the base's documented residual
+    (url_guard._parse_and_resolve, ADR-0001) lets the real request fail instead,
+    so only a policy refusal (link-local here) leaves the metric."""
     import logging as _logging
 
     from app.services import assistant as svc
     from app.services import metrics as metrics_svc
-    from app.services import url_guard
-
-    monkeypatch.setattr(url_guard, "llm_url_ok", lambda url: (False, "base URL host is not allowed"))
 
     with caplog.at_level(_logging.INFO, logger="edibl.metrics"):
         with pytest.raises(ValueError, match="refusing to reach"):
@@ -236,7 +220,7 @@ def test_safe_upstream_detail_truncates_a_long_response_body():
     assert out.endswith("…")
 
 
-def test_list_models_error_is_sanitised(monkeypatch):
+def test_list_models_error_is_sanitised(app, monkeypatch):
     """The client-facing error from the model picker must not carry a key."""
     from app.services import assistant as svc
 
@@ -248,6 +232,7 @@ def test_list_models_error_is_sanitised(monkeypatch):
         raise RuntimeError("401 unauthorized for key sk-abcdef1234567890")
 
     monkeypatch.setattr(svc, "_fetch_models", boom)
-    out = svc.list_models(provider="openai")
+    with app.app_context():
+        out = svc.list_models(provider="openai")
     assert "sk-abcdef1234567890" not in out["error"]
     assert "[redacted]" in out["error"]

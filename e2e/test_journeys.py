@@ -80,7 +80,11 @@ def test_dashboard_toss_is_one_tap_with_undo(app_url, page):
     _seed_with_expiry(app_url, "E2E Toss Yogurt", 2)
     page.goto(f"{app_url}/#/")
     page.wait_for_timeout(700)
-    row = page.locator("tr", has_text="E2E Toss Yogurt").first
+    # Scope to the "Use it or lose it" card: once tossed, the lot is a loss event
+    # and legitimately appears in the "Lifecycle & waste" table further down, so
+    # a page-wide `tr` match races the silent reload that fills that table.
+    expiring = page.locator(".card", has=page.get_by_role("heading", name="Use it or lose it"))
+    row = expiring.locator("tr", has_text="E2E Toss Yogurt").first
     row.wait_for(timeout=5000)
     toss = row.get_by_role("button", name="Toss it")
     assert toss.count() == 1
@@ -98,7 +102,7 @@ def test_dashboard_toss_is_one_tap_with_undo(app_url, page):
     # fire — and the tossed lot is gone from the list (a consumed lot is
     # finished, and the dashboard only carries active lots).
     assert page.url.endswith("#/")
-    assert page.locator("tr", has_text="E2E Toss Yogurt").count() == 0
+    assert expiring.locator("tr", has_text="E2E Toss Yogurt").count() == 0
 
     # Undo restores the lot; the confirmation only fires once unconsume has
     # been accepted, so the reload below cannot cut it short. A full reload
@@ -107,7 +111,8 @@ def test_dashboard_toss_is_one_tap_with_undo(app_url, page):
     page.get_by_text("Undone.", exact=False).first.wait_for(timeout=5000)
     page.reload(wait_until="networkidle")
     page.wait_for_timeout(600)
-    row = page.locator("tr", has_text="E2E Toss Yogurt").first
+    expiring = page.locator(".card", has=page.get_by_role("heading", name="Use it or lose it"))
+    row = expiring.locator("tr", has_text="E2E Toss Yogurt").first
     row.wait_for(timeout=5000)
     assert row.get_by_role("button", name="Toss it").count() == 1
 

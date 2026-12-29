@@ -12,6 +12,8 @@ import sqlite3
 import subprocess
 import sys
 
+import pytest
+
 
 # ---- shared harness ----
 
@@ -163,3 +165,132 @@ def test_downgrade_0015_drops_only_ai_usage_daily(tmp_path):
               c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     c.close()
     assert "ai_usage_daily" in tables
+
+
+# ---- 0016: one nullable column, up and down on a populated database ---- #
+
+def test_0016_adds_and_removes_the_dismissal_and_keeps_the_products(tmp_path):
+    db = _seed_head(tmp_path)
+
+    def columns():
+        c = sqlite3.connect(db)
+        try:
+            return {r[1] for r in c.execute("PRAGMA table_info(products)")}
+        finally:
+            c.close()
+
+    assert "food_match_dismissed_at" in columns()
+    r = _alembic(db, "downgrade", "0015_ai_usage_daily")
+    assert r.returncode == 0, f"0016 downgrade failed:\n{r.stderr[-800:]}"
+    _assert_clean(db)
+    assert "food_match_dismissed_at" not in columns()
+    assert "food_key" in columns()
+
+    # A real 0015 install has no such column, so this is the upgrade path users take.
+    r = _alembic(db, "upgrade", "head")
+    assert r.returncode == 0, r.stderr[-800:]
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT name, food_match_dismissed_at FROM products"
+                     ).fetchall() == [("Milk", None)]
+    c.close()
+
+
+# ---- 0017: two tables, and the matches that point into them ---- #
+
+def _assert_one_measure_per_item(c, food):
+    """A clove and a bulb are two measures of one food; two cloves are not."""
+    def add(i, item):
+        _insert(c, "own_food_measures", {"id": i, "food_key": food, "kind": "item",
+                                         "item": item, "weight": 5})
+    add("clove", "clove")
+    add("bulb", "bulb")
+    with pytest.raises(sqlite3.IntegrityError):
+        add("again", "clove")
+
+
+def test_0017_downgrade_clears_own_matches_and_keeps_the_rest(tmp_path):
+    db = _seed_head(tmp_path)
+    c = sqlite3.connect(db)
+    gid = c.execute("SELECT id FROM groups").fetchone()[0]
+    _insert(c, "own_foods", {"food_key": "own:1", "name": "X", "name_key": "x",
+                             "group_id": gid})
+    _insert(c, "own_food_measures", {"id": "m", "food_key": "own:1", "weight": 250})
+    _assert_one_measure_per_item(c, "own:1")
+    c.execute("UPDATE products SET food_key='own:1'")
+    _insert(c, "products", {"id": "honey", "name": "Honey", "group_id": gid,
+                            "food_key": "usda:169640"})
+    c.commit()
+    c.close()
+
+    r = _alembic(db, "downgrade", "0016_food_match_dismissed")
+    assert r.returncode == 0, f"0017 downgrade failed:\n{r.stderr[-800:]}"
+    _assert_clean(db)
+    c = sqlite3.connect(db)
+    tables = {t for t, in c.execute("SELECT name FROM sqlite_master")}
+    assert not tables & {"own_foods", "own_food_measures"}
+    assert dict(c.execute("SELECT name, food_key FROM products")) == {
+        "Milk": "", "Honey": "usda:169640"}
+    c.close()
+
+    # The upgrade path users take: 0016 has neither table.
+    r = _alembic(db, "upgrade", "head")
+    assert r.returncode == 0, r.stderr[-800:]
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT count(*) FROM own_foods").fetchone() == (0,)
+    _assert_one_measure_per_item(c, "own:2")
+    c.close()
+
+
+# ---- 0020: what a person answered ---- #
+
+def test_0020_adds_and_drops_the_answers_and_keeps_the_products(tmp_path):
+    db = _seed_head(tmp_path)
+    c = sqlite3.connect(db)
+    gid, pid = c.execute("SELECT group_id, id FROM products").fetchone()
+    row = {"id": "a", "group_id": gid, "product_id": pid, "need": "milk", "need_key": "milk",
+           "counts": 1, "state": "s"}
+    _insert(c, "same_food_answers", row)
+    with pytest.raises(sqlite3.IntegrityError):         # one answer per product and need
+        _insert(c, "same_food_answers", {**row, "id": "b", "counts": 0})
+    c.commit()
+    before = c.execute("SELECT id, name FROM products").fetchall()
+    c.close()
+    r = _alembic(db, "downgrade", "0019_weight_sources")
+    assert r.returncode == 0, r.stderr[-800:]
+    _assert_clean(db)
+    c = sqlite3.connect(db)
+    assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='same_food_answers'").fetchone()
+    assert c.execute("SELECT id, name FROM products").fetchall() == before
+    c.close()
+    assert _alembic(db, "upgrade", "head").returncode == 0
+
+
+# ---- 0019: where a looked-up weight was read ---- #
+
+def test_0019_adds_and_drops_the_sources_and_keeps_the_weights(tmp_path):
+    db = _seed_head(tmp_path)
+    c = sqlite3.connect(db)
+    c.execute("UPDATE products SET pack_unit='tin', pack_net=400, pack_found='{}'")
+    c.commit()
+    c.close()
+
+    def columns():
+        c = sqlite3.connect(db)
+        try:
+            return [name in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+                    for table, name in (("own_food_measures", "found"),
+                                        ("food_item_weights", "found"),
+                                        ("products", "pack_found"))]
+        finally:
+            c.close()
+    assert columns() == [True] * 3
+    for step, there in ((("downgrade", "0018_item_weights"), False), (("upgrade", "head"), True),
+                        # Repeated after a crash between the columns and the stamp.
+                        (("stamp", "0018_item_weights"), True), (("upgrade", "head"), True)):
+        r = _alembic(db, *step)
+        assert r.returncode == 0, f"{step} failed:\n{r.stderr[-800:]}"
+        assert columns() == [there] * 3
+    _assert_clean(db)
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT pack_net, pack_found FROM products").fetchall() == [(400, None)]
+    c.close()

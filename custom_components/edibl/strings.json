@@ -33,5 +33,37 @@
         }
       }
     }
+  },
+  "services": {
+    "do_i_have": {
+      "name": "Do I have",
+      "description": "Check whether Edibl has an item on hand. Returns found, not_found, or needs_clarification with candidates.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "The food to look for."
+        }
+      }
+    },
+    "expiring_soon": {
+      "name": "Expiring soon",
+      "description": "List what is expiring within a number of days.",
+      "fields": {
+        "days": {
+          "name": "Days",
+          "description": "Look-ahead window in days."
+        }
+      }
+    },
+    "shopping_list": {
+      "name": "Shopping list",
+      "description": "Read the Edibl shopping list.",
+      "fields": {
+        "status": {
+          "name": "Status",
+          "description": "Which items to return."
+        }
+      }
+    }
   }
 }

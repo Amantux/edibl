@@ -12,14 +12,19 @@ someone's pantry if they slip:
 1. **A low-confidence match persists NOTHING.** An identity stored from a guess
    is inherited silently by every later conversion, which is worse than no
    identity at all.
-2. **The round-trip is gone.** ADR-0005 claimed foodcore's two directions
-   "invert exactly". That is true of honey and false in general — see
-   `test_foodcore_directions_do_not_always_invert`.
+2. **The round-trip is gone.** Up to foodcore 0.2.4 its two directions did not
+   always invert. 0.3.0 fixed that — see
+   `test_foodcore_directions_invert_for_a_food_with_two_portions` — and Edibl
+   still converts once, in one direction.
 """
+import hashlib
+import json
+from pathlib import Path
+
 import pytest
 
 from app.extensions import db
-from app.models import Product
+from app.models import Product, StockLot
 from app.services import food_reference as fr
 from app.services.inventory import selection
 from app.services.quantity import convert, convert_for_food_key
@@ -27,7 +32,7 @@ from app.services.quantity import convert, convert_for_food_key
 # Two real foods from the shipped USDA snapshot, picked for opposite reasons.
 HONEY = "usda:169640"      # one cup portion -> its directions DO invert
 ALFALFA = "usda:168384"    # publishes 1 cup = 33 g AND 1 tbsp = 3 g, which
-                           # disagree (16 tbsp/cup would be 48 g) -> they do NOT
+                           # disagree (16 tbsp/cup would be 48 g)
 
 
 @pytest.fixture(autouse=True)
@@ -52,32 +57,25 @@ class _Lot:
         self.finished, self.package_state, self.expiry_date = False, "", None
         self.created_at = created_at
         self.product = type("P", (), {
-            "food_key": food_key, "food_key_dataset_version": dataset_version})()
+            "food_key": food_key, "food_key_dataset_version": dataset_version,
+            "pack_unit": "", "item_weights": ()})()
 
 
 # --------------------------------------------------------------------------- #
-# The evidence: foodcore's two directions do not always invert
+# foodcore's two directions agree since 0.3.0
 # --------------------------------------------------------------------------- #
-def test_foodcore_directions_do_not_always_invert():
-    """The counter-example to ADR-0005's "both come off the same published
-    portion, so they invert".
+def test_foodcore_directions_invert_for_a_food_with_two_portions():
+    """Alfalfa sprouts publish a cup portion AND a tbsp portion that disagree.
 
-    They do for honey, which is the only food the original round-trip test
-    checked. Alfalfa sprouts publish a cup portion AND a tbsp portion that
-    disagree with each other, so foodcore answers tbsp->g from the tbsp row and
-    g->tbsp from the cup-derived density. Round-tripping compounds the gap: a
-    10 g lot reads as 4.85 tbsp, and converting THAT back asks for 14.5 g — 45%
-    more than the lot holds.
-
-    Pinned as a test so the "it inverts" claim cannot be re-generalised from
-    honey. Across the whole shipped dataset 4.7% of mass<->volume round-trips
-    fail this way, 0.5% by more than 5%, the worst (agave syrup, tsp) by 50%.
+    Up to foodcore 0.2.4 each direction read a different one, so 10 g came back
+    as 14.5 g. 0.3.0 answers both from the same row. Edibl still does not
+    round-trip (ADR-0006): this pins the engine, it does not license that.
     """
     as_tbsp = convert_for_food_key(10.0, "g", "tbsp", ALFALFA)
-    assert as_tbsp == pytest.approx(4.8484, abs=1e-3)
+    assert as_tbsp == pytest.approx(10 / 3, abs=1e-3)
 
     back = convert_for_food_key(as_tbsp, "tbsp", "g", ALFALFA)
-    assert back == pytest.approx(14.545, abs=1e-2)   # NOT 10.0
+    assert back == pytest.approx(10.0, abs=1e-6)
 
 
 # --------------------------------------------------------------------------- #
@@ -291,6 +289,66 @@ def test_spilling_across_lots_still_works_with_an_identity(version):
 # --------------------------------------------------------------------------- #
 # The API: explicit, confirmable, clearable
 # --------------------------------------------------------------------------- #
+CORNSTARCH = "usda:169698"
+
+
+def test_every_food_chosen_under_foodcore_0_3_0_keeps_its_name_and_weights(version):
+    """A product stores only a key, so an upgrade that moves what a key means changes
+    a pantry nobody touched. The file holds what 0.3.0 answered: a digest of every key
+    with its name, and grams per US cup and tablespoon for each food that has one.
+    """
+    then = json.loads((Path(__file__).parent / "food_weights_0_3_0.json").read_text())
+    rows = {row.key: row.name for vowel in "aeiouy"
+            for row in fr._dataset().search_foods(vowel, limit=100_000)}
+    listed = "\n".join(f"{k} {n}" for k, n in sorted(rows.items()))
+
+    assert version == "SR Legacy 2018-04"       # or every stored key turns stale
+    assert len(rows) == then["foods"] == 7793
+    assert hashlib.sha256(listed.encode()).hexdigest() == then["names_sha256"]
+    moved = {}
+    for key in rows:
+        now = [convert_for_food_key(1, unit, "g", key) for unit in ("cup", "tbsp")]
+        was = then["grams"].get(key, [None, None])
+        if any(n != (w and pytest.approx(w, rel=1e-5)) for n, w in zip(now, was)):
+            moved[key] = (was, now)
+    assert moved == {}
+
+
+def test_cornflour_already_matched_keeps_its_food_and_still_converts(
+        auth_client, add_stock, app, version):
+    """0.3.1 no longer reads the NAME as cornstarch. A choice made before stands."""
+    pid = add_stock("Cornflour", 500, unit="g")["product"]["id"]
+    with app.app_context():
+        p = db.session.get(Product, pid)
+        p.food_key, p.food_key_dataset_version = CORNSTARCH, version
+        db.session.commit()
+
+    body = auth_client.get(f"/api/v1/products/{pid}/food-identity").get_json()
+    assert (body["status"], body["food"]["name"]) == ("current", "Cornstarch")
+    with app.app_context():
+        lots = StockLot.query.filter_by(product_id=pid).all()
+        picks, short = selection.plan_consumption(lots, 2, demand_unit="cup")
+        assert ([p.take for p in picks], short) == ([pytest.approx(256)], 0)
+
+
+def test_cornflour_nobody_matched_waits_for_a_person_with_cornstarch_first(
+        auth_client, add_stock, app):
+    pid = add_stock("Cornflour", 500, unit="g")["product"]["id"]
+    url = f"/api/v1/products/{pid}/food-identity"
+
+    asked = auth_client.put(url, json={})
+    card = auth_client.get("/api/v1/products/food-queue").get_json()["items"][0]
+
+    assert asked.status_code == 409 and _stored(app, pid) == ("", "")
+    assert asked.get_json()["candidates"][0]["foodKey"] == CORNSTARCH
+    assert (card["product"]["id"], card["strong"]) == (pid, False)
+    assert card["suggestions"][0]["foodKey"] == CORNSTARCH
+    assert len(card["suggestions"]) > 1
+    with app.app_context():     # by the name alone it never converted, in any version
+        lots = StockLot.query.filter_by(product_id=pid).all()
+        assert selection.plan_consumption(lots, 2, demand_unit="cup") == ([], 2)
+
+
 @pytest.fixture()
 def product_id(auth_client, add_stock):
     return add_stock("Honey", 1000, unit="g")["product"]["id"]

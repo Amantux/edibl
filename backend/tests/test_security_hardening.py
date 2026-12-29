@@ -162,15 +162,19 @@ def test_resolve_and_validate_refuses_a_url_without_a_host():
     OSError("name resolution failed"),
     UnicodeError("malformed host"),
 ])
-def test_resolve_and_validate_fails_closed_when_getaddrinfo_raises(monkeypatch, exc):
-    # Fail closed: an unresolvable / malformed host is refused, not allowed through.
+def test_resolve_and_validate_passes_an_unresolvable_host_through(monkeypatch, exc):
+    # ADR-0001 residual 2, kept by the merge: a host that does not resolve is
+    # allowed through with nothing to pin (there is no address to judge or
+    # connect to), and the real request fails on its own rather than the guard
+    # turning a transient DNS failure into a 422. test_url_guard_lan pins the
+    # same behaviour at the llm_url_ok level.
     def boom(*a, **k):
         raise exc
     monkeypatch.setattr(socket, "getaddrinfo", boom)
     ok, pinned, err = resolve_and_validate("http://no-such-host.invalid")
-    assert ok is False
+    assert ok is True
     assert pinned is None
-    assert err == "base URL host could not be resolved"
+    assert err is None
 
 
 def test_resolve_and_validate_unwraps_an_ipv4_mapped_link_local(monkeypatch):
@@ -181,24 +185,6 @@ def test_resolve_and_validate_unwraps_an_ipv4_mapped_link_local(monkeypatch):
     assert ok is False
     assert pinned is None
     assert err == "base URL host is not allowed"
-
-
-def test_llm_url_ok_fails_closed_on_an_unresolvable_host(monkeypatch):
-    def boom(*a, **k):
-        raise OSError("name resolution failed")
-    monkeypatch.setattr(socket, "getaddrinfo", boom)
-    ok, err = llm_url_ok("http://no-such-host.invalid")
-    assert ok is False
-    assert err == "base URL host could not be resolved"
-
-
-def test_llm_url_ok_fails_closed_on_a_malformed_host(monkeypatch):
-    def boom(*a, **k):
-        raise UnicodeError("malformed host")
-    monkeypatch.setattr(socket, "getaddrinfo", boom)
-    ok, err = llm_url_ok("http://no-such-host.invalid")
-    assert ok is False
-    assert err == "base URL host could not be resolved"
 
 
 def test_llm_url_ok_allows_a_public_address(monkeypatch):
@@ -214,14 +200,15 @@ def test_llm_url_ok_refuses_plain_http_to_a_public_address(monkeypatch):
     """The base policy (http-to-private-only) holds through the merge: public
     providers must serve HTTPS — plain HTTP to a PUBLIC address is refused, and
     the LAN opt-in does not relax it (it admits the private LAN only). The PR's
-    resolve-once/pinning hardens the check; it does not widen the policy."""
+    resolve-once/pinning hardens the check; it does not widen the policy. The
+    refusal names https, and does not suggest the opt-in (which would not help)."""
     _fake_resolve(monkeypatch, ["8.8.8.8"])
     ok, err = llm_url_ok("http://api.openai.com/v1")
     assert ok is False
-    assert "loopback/private LAN" in err
+    assert "public host" in err and "use https://" in err
     ok, err = llm_url_ok("http://api.openai.com/v1", allow_insecure_lan=True)
     assert ok is False
-    assert "loopback/private LAN" in err
+    assert "public host" in err and "EDIBL_LLM_ALLOW_INSECURE_LAN" not in err
 
 
 def test_llm_url_ok_refuses_a_link_local_host(monkeypatch):
@@ -491,7 +478,7 @@ def test_safe_upstream_detail_truncates_a_long_response_body():
     assert out.endswith("…")
 
 
-def test_list_models_error_is_sanitised(monkeypatch):
+def test_list_models_error_is_sanitised(app, monkeypatch):
     """The client-facing error from the model picker must not carry a key."""
     from app.services import assistant as svc
 
@@ -503,6 +490,7 @@ def test_list_models_error_is_sanitised(monkeypatch):
         raise RuntimeError("401 unauthorized for key sk-abcdef1234567890")
 
     monkeypatch.setattr(svc, "_fetch_models", boom)
-    out = svc.list_models(provider="openai")
+    with app.app_context():
+        out = svc.list_models(provider="openai")
     assert "sk-abcdef1234567890" not in out["error"]
     assert "[redacted]" in out["error"]

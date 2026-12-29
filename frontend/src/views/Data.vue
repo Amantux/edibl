@@ -2,8 +2,12 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { api } from '../api'
 import { useJobRunner } from '../composables/useJobRunner'
+import { dataChanged, useLiveRefresh } from '../live'
 import { ui } from '../ui'
+import { importBodies, keyNote, olderUrl, probeBody, saveBody, showConnection } from '../utils/aiConnection'
 import { verdictMessage } from '../utils/testVerdict'
+import AiKeyNote from '../components/AiKeyNote.vue'
+import ModelNotice, { sameServer } from '../components/ModelNotice.vue'
 import InsecureLanNotice from '../components/InsecureLanNotice.vue'
 
 const s = ref(null)                       // /assistant/settings view
@@ -39,22 +43,34 @@ const JOB_AREAS = [
   { k: 'enrich', l: 'Enrichment (product descriptions)' },
   { k: 'organize', l: 'Background (auto-categorize + families)' },
 ]
-async function loadJobAi() {
-  try { jobAi.value = await api.get('/assistant/job-settings') } catch (e) { /* keep defaults */ }
+const jobSaved = ref({})                  // the last answer, to tell what was edited
+const jobConn = (area) => jobSaved.value.connections?.[area]?.[jobAi.value[area].provider]
+function setJobAi(v) {
+  jobSaved.value = v
+  jobAi.value = Object.fromEntries(['enrich', 'organize'].map((a) =>
+    [a, { ...blankJobArea(), ...v[a] }]))
 }
-async function saveJobAi() {
+async function loadJobAi() {
+  try { setJobAi(await api.get('/assistant/job-settings')) } catch (e) { /* keep defaults */ }
+}
+function jobProviderChanged(area) {
+  showConnection(jobAi.value[area], jobSaved.value.connections?.[area])
+  jobModels.value[area] = []
+}
+// Saves both areas, or with `confirmArea` accepts that area's older key.
+async function saveJobAi(confirmArea) {
   jobAiSaving.value = true
   try {
-    // Send the typed key only when one was typed: blank means "leave the stored
-    // key alone", so posting '' on every save would wipe it.
     const body = {}
-    for (const a of ['enrich', 'organize']) {
-      const v = jobAi.value[a]
-      body[a] = { provider: v.provider, model: v.model, baseUrl: v.baseUrl }
-      if (v.apiKey) body[a].apiKey = v.apiKey
-      if (v.clearApiKey) body[a].clearApiKey = true
+    for (const a of confirmArea ? [confirmArea] : ['enrich', 'organize']) {
+      body[a] = saveBody(jobAi.value[a], jobSaved.value[a], jobConn(a),
+        confirmArea ? { confirmKey: true } : {})
     }
-    jobAi.value = await api.put('/assistant/job-settings', body)
+    const v = await api.put('/assistant/job-settings', body)
+    const other = confirmArea === 'enrich' ? 'organize' : 'enrich'
+    const unsaved = jobAi.value[other]
+    setJobAi(v)
+    if (confirmArea) jobAi.value[other] = unsaved
     ui.success('Saved background-task AI')
   } catch (e) { ui.error(e.message || 'Could not save') } finally { jobAiSaving.value = false }
 }
@@ -141,16 +157,11 @@ async function applyAiSettings() {
   }
   syncApplying.value = true
   try {
-    // Carry the key only when the string included one (AICFG2); a blank/absent
-    // apiKey is omitted so the endpoint leaves the stored key unchanged.
-    const settings = { provider: cfg.provider || '', baseUrl: cfg.baseUrl || '', model: cfg.model || '' }
-    if (typeof cfg.apiKey === 'string' && cfg.apiKey) settings.apiKey = cfg.apiKey
-    await api.put('/assistant/settings', settings)
+    // The key goes along only when the string included one (AICFG2).
+    const { chat, jobs } = importBodies(cfg)
+    await api.put('/assistant/settings', chat)
     await api.put('/assistant/chat-settings', { stream: !!cfg.stream })
-    await api.put('/assistant/job-settings', {
-      enrich: cfg.jobEnrich || { provider: '', model: '' },
-      organize: cfg.jobOrganize || { provider: '', model: '' },
-    })
+    await api.put('/assistant/job-settings', jobs)
     await Promise.all([loadSettings(), loadChatDefault(), loadJobAi()])
     const hadKey = typeof cfg.apiKey === 'string' && !!cfg.apiKey
     syncPaste.value = ''  // don't leave the secret in the DOM
@@ -166,13 +177,13 @@ async function applyAiSettings() {
 
 // Model picker for the background-task preference: probe the chosen provider
 // (blank = the chat provider) for its models, so you can pick a small/local SLM
-// instead of typing it. Uses that provider's saved config.
+// instead of typing it. Asks the server and key shown for the area.
 const jobModels = ref({ enrich: [], organize: [] })
 const jobModelsLoading = ref({ enrich: false, organize: false })
 async function listJobModels(area) {
   jobModelsLoading.value[area] = true
   try {
-    const r = await api.post('/assistant/models', { provider: jobAi.value[area].provider })
+    const r = await api.post('/assistant/models', probeBody(jobAi.value[area], jobConn(area), area))
     jobModels.value[area] = r.models || []
     if (r.error) ui.error('Could not list models: ' + r.error)
     else if (!jobModels.value[area].length) ui.info('No models found — type the model name')
@@ -289,17 +300,23 @@ async function pollEnrich() {
     enrichJob.value = await api.get(`/jobs/${id}`)
     enrichPollFails = 0
     if (enrichJob.value.status === 'done') {
+      // Terminal state observed: bump dataVersion so live views (activity
+      // feed, Review badge) refetch without a manual reload.
+      dataChanged()
       const r = enrichJob.value.result || {}
       ui.success(`Described ${r.described ?? 0} product(s).` +
         (r.remaining ? ` ${r.remaining} still missing — run again to continue.` : ''))
       return
     }
     if (enrichJob.value.status === 'error') {
+      dataChanged()
       ui.error(enrichJob.value.error || 'Enrichment failed.')
       return
     }
   } catch (e) {
-    if (++enrichPollFails >= 5) { enrichJob.value = null; ui.error('Lost track of the job.'); return }
+    // Gave up after 5 consecutive failures — same rationale as useJobRunner:
+    // the job may still have finished server-side, so refetch the live views.
+    if (++enrichPollFails >= 5) { enrichJob.value = null; dataChanged(); ui.error('Lost track of the job.'); return }
   }
   enrichTimer = setTimeout(pollEnrich, 1500)
 }
@@ -350,6 +367,45 @@ const {
 onMounted(() => { resumeCategorize(); resumeCluster(); resumeReprocess() })
 onUnmounted(() => { stopCategorize(); stopCluster(); stopReprocess() })
 
+// ── Recent activity feed ─────────────────────────────────────────────────────
+// A read-only render of GET /jobs (newest first, backend-ordered): kind, status,
+// the backend's one-line summary, and a relative time. Pure render of existing
+// data — one list fetch, kept current by the live triggers (focus, visibility,
+// dataChanged when a job finishes, 30s poll). Reloads are SILENT per live.js's
+// contract: the list swaps in place, no spinner; a failed refetch keeps the
+// previous list and surfaces a thin error note instead.
+const activity = ref(null)            // null until the first load lands
+const activityErr = ref('')
+// Status words for the pill, and the summary's last-resort fallback.
+const ACTIVITY_STATUS = { pending: 'Pending', running: 'Running', done: 'Done', error: 'Failed' }
+async function loadActivity() {
+  try {
+    const r = await api.get('/jobs?limit=10')
+    activity.value = r.items || []
+    activityErr.value = ''
+  } catch (e) { activityErr.value = e.message || 'Could not load recent activity' }
+}
+// Relative time, local to this view (its single consumer): coarse buckets, then
+// a short locale date. A missing/invalid timestamp renders nothing.
+function ago(iso) {
+  if (!iso) return ''
+  // Job timestamps serialize as naive UTC wall-clock (SQLite's DateTime strips
+  // the offset), and JS parses marker-less date-times as LOCAL time — tag them
+  // UTC or every row is off by the browser's offset. A string that already
+  // carries Z/±hh:mm parses as-is.
+  const tagged = /(?:Z|[+-]\d{2}:?\d{2})$/.test(iso)
+  const t = new Date(tagged ? iso : iso + 'Z').getTime()
+  if (!Number.isFinite(t)) return ''
+  const s = Math.max(0, (Date.now() - t) / 1000)
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+  if (s < 604800) return `${Math.floor(s / 86400)}d ago`
+  return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+onMounted(loadActivity)
+useLiveRefresh(loadActivity)
+
 onMounted(() => { loadSettings(); loadMyMeal(); resumeEnrich() })
 async function loadSettings() {
   try {
@@ -366,6 +422,8 @@ function setForm(v) {
   form.value = { provider: v.provider, baseUrl: v.baseUrl, model: v.model, apiKey: '', agentId: v.agentId || '' }
 }
 const def = computed(() => (s.value?.defaults || {})[form.value.provider] || {})
+const conn = computed(() => s.value?.connections?.[form.value.provider])
+const chatKeyNote = computed(() => keyNote(form.value, conn.value, providerLabels[form.value.provider]))
 // Owner-level plain-HTTP LAN opt-in, read-only here (env/add-on option). False
 // when the field is absent (older backend, or a failed settings load).
 const allowInsecureLan = computed(() => !!s.value?.allowInsecureLan)
@@ -373,28 +431,29 @@ const needsKey = computed(() => (s.value?.needsKey || {})[form.value.provider])
 const showKey = computed(() => ['ollama', 'openai', 'anthropic'].includes(form.value.provider))
 const canList = computed(() => (s.value?.canListModels || {})[form.value.provider])
 
-watch(() => form.value.provider, () => { models.value = []; modelsMsg.value = ''; testMsg.value = ''; if (canList.value) loadModels() })
+watch(() => form.value.provider, () => {
+  models.value = []; modelsMsg.value = ''; testMsg.value = ''
+  // Before loadModels, which sends the saved key to the URL in the form.
+  showConnection(form.value, s.value?.connections)
+  if (canList.value) loadModels()
+})
 
 async function loadModels() {
   if (!canList.value) return
   loadingModels.value = true; modelsMsg.value = ''
   try {
-    const body = { provider: form.value.provider, baseUrl: form.value.baseUrl }
-    if (form.value.apiKey) body.apiKey = form.value.apiKey
-    const r = await api.post('/assistant/models', body)
+    const r = await api.post('/assistant/models', probeBody(form.value, conn.value))
     models.value = r.models || []
     if (r.error) modelsMsg.value = 'Could not list models: ' + r.error
     else if (!models.value.length) modelsMsg.value = 'No models found on this server.'
     else modelsMsg.value = `${models.value.length} models available`
-  } catch (e) { modelsMsg.value = 'Could not reach the server.' } finally { loadingModels.value = false }
+  } catch (e) { modelsMsg.value = e.message || 'Could not reach the server.' } finally { loadingModels.value = false }
 }
 
-async function save() {
+async function save(extra = {}) {
   saving.value = true; saved.value = ''
   try {
-    const body = { provider: form.value.provider, baseUrl: form.value.baseUrl,
-      model: form.value.model, agentId: form.value.agentId }
-    if (form.value.apiKey) body.apiKey = form.value.apiKey
+    const body = saveBody(form.value, s.value, conn.value, extra)
     s.value = await api.put('/assistant/settings', body)
     setForm(s.value)
     saved.value = '✓ Saved — the chat assistant will use this.'
@@ -412,9 +471,7 @@ const testOk = ref(false)
 async function testConnection() {
   testing.value = true; testOk.value = false; testMsg.value = 'Testing…'
   try {
-    const body = { provider: form.value.provider, baseUrl: form.value.baseUrl }
-    if (form.value.apiKey) body.apiKey = form.value.apiKey
-    const m = verdictMessage(await api.post('/assistant/test', body))
+    const m = verdictMessage(await api.post('/assistant/test', probeBody(form.value, conn.value)))
     testOk.value = m.ok
     testMsg.value = m.text
     if (m.ok) ui.success(m.text); else ui.error(m.text)
@@ -640,17 +697,22 @@ async function eraseUsage() {
 
       <template v-if="form.provider && form.provider !== 'homeassistant'">
         <label class="field"><span>Base URL</span>
-          <input v-model="form.baseUrl" :placeholder="def.baseUrl || ''" @change="canList && loadModels()" /></label>
+          <input v-model="form.baseUrl" :placeholder="conn?.defaultUrl || ''" @change="canList && loadModels()" /></label>
 
         <label v-if="showKey" class="field">
           <span>API key {{ needsKey ? '' : '(optional)' }} {{ s.hasKeys?.[form.provider] ? '— saved, leave blank to keep' : '' }}</span>
           <input v-model="form.apiKey" type="password" :placeholder="s.hasKeys?.[form.provider] ? '•••••••••• saved' : (needsKey ? 'sk-…' : 'only if your Ollama needs one')" /></label>
+        <AiKeyNote :note="chatKeyNote" :older-url="olderUrl(form, conn)" :busy="saving"
+          @confirm="save({ confirmKey: true })" @use-url="form.baseUrl = conn.olderUrl"
+          @skip-url="form.olderUrlDone = true" />
 
         <label class="field"><span>Model
             <button v-if="canList" class="ghost sm" type="button" style="float:right;padding:0 6px"
               :disabled="loadingModels" @click="loadModels">{{ loadingModels ? '…' : '↻ Load models' }}</button></span>
           <input v-model="form.model" list="assistant-models" :placeholder="def.model || 'model name'" />
           <datalist id="assistant-models"><option v-for="m in models" :key="m" :value="m" /></datalist></label>
+        <ModelNotice v-if="sameServer(form, s)" v-model="form.model" :notice="s.modelNotice"
+          :saved="s.model" />
         <p v-if="modelsMsg" class="muted" style="font-size:.8rem;margin-top:-6px">{{ modelsMsg }}</p>
       </template>
 
@@ -662,13 +724,13 @@ async function eraseUsage() {
           <input v-model="form.agentId" placeholder="e.g. conversation.ollama — blank = HA default" /></label>
       </template>
 
-      <div class="row" style="justify-content:flex-end;align-items:center;gap:10px;margin-top:6px">
+      <div class="row wrap" style="justify-content:flex-end;align-items:center;gap:10px;margin-top:6px">
         <span v-if="saved" class="muted" style="font-size:.85rem">{{ saved }}</span>
         <button v-if="form.provider && form.provider !== 'homeassistant'" class="secondary sm"
           :disabled="testing" @click="testConnection">{{ testing ? 'Testing…' : 'Test connection' }}</button>
         <button v-if="s.source==='ui'" class="ghost sm" :disabled="saving" @click="resetSettings"
           title="Discard the value set here and use the add-on / env config">↩ Reset to add-on default</button>
-        <button :disabled="saving" @click="save">{{ saving ? 'Saving…' : 'Save' }}</button>
+        <button :disabled="saving" @click="save()">{{ saving ? 'Saving…' : 'Save' }}</button>
       </div>
       <p v-if="testMsg" :class="testing ? 'muted' : (testOk ? 'verdict-ok' : 'verdict-err')"
         style="font-size:.85rem;margin:8px 0 0">{{ testMsg }}</p>
@@ -761,7 +823,8 @@ async function eraseUsage() {
     <div v-for="area in JOB_AREAS" :key="area.k" style="margin-bottom:14px">
       <div class="muted" style="font-size:.85rem;font-weight:600;margin-bottom:4px">{{ area.l }}</div>
       <div class="row" style="gap:8px">
-        <select v-model="jobAi[area.k].provider" style="flex:1">
+        <select v-model="jobAi[area.k].provider" style="flex:1"
+                @change="jobProviderChanged(area.k)">
           <option value="">Same as chat</option>
           <option v-for="p in ['ollama','openai','anthropic','homeassistant']" :key="p" :value="p">
             {{ providerLabels[p] || p }}
@@ -777,18 +840,27 @@ async function eraseUsage() {
         <button type="button" class="secondary sm" :disabled="jobModelsLoading[area.k]"
                 @click="listJobModels(area.k)">{{ jobModelsLoading[area.k] ? '…' : 'List' }}</button>
       </div>
+      <ModelNotice v-if="sameServer(jobAi[area.k], jobSaved[area.k])" v-model="jobAi[area.k].model"
+        :notice="jobSaved[area.k].modelNotice" :saved="jobSaved[area.k].model" />
       <!-- Its own server + key. Blank = the same one chat uses. -->
       <div v-if="jobAi[area.k].provider" class="row job-row" style="gap:8px;margin-top:6px">
         <input v-model="jobAi[area.k].baseUrl" style="flex:2"
-               placeholder="server, e.g. http://192.168.1.50:11434 (blank = same as chat)" />
+               :placeholder="jobAi[area.k].apiKey || jobConn(area.k)?.ownKey
+                 ? `server (blank = ${jobConn(area.k)?.defaultUrl})`
+                 : 'server, e.g. http://192.168.1.50:11434 (blank = same as chat)'" />
         <input v-model="jobAi[area.k].apiKey" type="password" style="flex:1"
                :placeholder="jobAi[area.k].apiKeySet
                  ? '•••• (saved — leave blank to keep)' : 'API key (optional)'" />
         <button v-if="jobAi[area.k].apiKeySet" type="button" class="secondary sm"
                 @click="clearJobKey(area.k)">Clear</button>
       </div>
+      <AiKeyNote :note="keyNote(jobAi[area.k], jobConn(area.k), providerLabels[jobAi[area.k].provider])"
+        :older-url="olderUrl(jobAi[area.k], jobConn(area.k))" :busy="jobAiSaving"
+        style="margin-top:6px" @confirm="saveJobAi(area.k)"
+        @use-url="jobAi[area.k].baseUrl = jobConn(area.k).olderUrl"
+        @skip-url="jobAi[area.k].olderUrlDone = true" />
     </div>
-    <button :disabled="jobAiSaving" @click="saveJobAi">{{ jobAiSaving ? 'Saving…' : 'Save' }}</button>
+    <button :disabled="jobAiSaving" @click="saveJobAi()">{{ jobAiSaving ? 'Saving…' : 'Save' }}</button>
   </div>
 
   <div class="card">
@@ -901,6 +973,25 @@ async function eraseUsage() {
     <progress v-if="reproActive" :value="reproJob.done" :max="reproJob.total || 1"
               style="width:100%;max-width:520px;margin-top:8px"></progress>
   </div>
+
+  <div class="card">
+    <h2>Recent activity</h2>
+    <p class="muted" style="margin-top:0">The latest background AI jobs — what ran and what it did.</p>
+    <p v-if="activityErr" class="muted">⚠️ {{ activityErr }}</p>
+    <template v-if="activity">
+      <p v-if="!activity.length" class="muted">No jobs yet.</p>
+      <ul v-else class="activity-list">
+        <li v-for="j in activity" :key="j.id">
+          <span class="activity-kind">{{ PURPOSE_LABELS[j.kind] || j.kind }}</span>
+          <span class="badge" :class="{ fresh: j.status === 'done', expired: j.status === 'error' }"
+            >{{ ACTIVITY_STATUS[j.status] || j.status }}</span>
+          <span class="activity-text">{{ j.summary || j.error || ACTIVITY_STATUS[j.status] || j.status }}</span>
+          <span class="muted activity-time">{{ ago(j.updatedAt || j.createdAt) }}</span>
+        </li>
+      </ul>
+    </template>
+    <div v-else-if="!activityErr" class="muted">Loading…</div>
+  </div>
 </template>
 
 <style scoped>
@@ -925,4 +1016,13 @@ async function eraseUsage() {
 /* Test-connection verdict: green once the provider answered, red with the fix. */
 .verdict-ok { color: var(--success); }
 .verdict-err { color: var(--danger); }
+/* Recent activity feed: one row per job — kind, status pill, summary, time.
+   Same list idiom as Insights' nudges (hairline separators, no bullets). */
+.activity-list { list-style:none; margin:6px 0 0; padding:0; }
+.activity-list li { display:flex; align-items:baseline; gap:8px; padding:7px 0;
+  border-top:1px solid var(--border); font-size:.9rem; }
+.activity-list li:first-child { border-top:none; }
+.activity-kind { font-weight:600; }
+.activity-text { flex:1; min-width:0; }
+.activity-time { font-size:.8rem; white-space:nowrap; }
 </style>

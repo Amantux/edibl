@@ -72,9 +72,10 @@ class Config:
     LLM_PROVIDER = os.environ.get("EDIBL_LLM_PROVIDER", "").strip().lower()
     LLM_BASE_URL = os.environ.get("EDIBL_LLM_BASE_URL", "").strip().rstrip("/")
     # Owner opt-in: allow a plain-HTTP LLM base URL on the private LAN (10/8,
-    # 172.16/12, 192.168/16). Off by default — the SSRF guard (services/
-    # url_guard.py) requires HTTPS for non-loopback hosts and always refuses
-    # link-local (cloud metadata), opt-in or not.
+    # 172.16/12, 192.168/16, fc00::/7) and the 100.64/10 CGNAT space Tailscale uses.
+    # Off by default — the SSRF guard (services/url_guard.py) requires HTTPS
+    # for public hosts and always refuses link-local (cloud metadata), opt-in
+    # or not.
     LLM_ALLOW_INSECURE_LAN = _bool("EDIBL_LLM_ALLOW_INSECURE_LAN", False)
     LLM_API_KEY = os.environ.get("EDIBL_LLM_API_KEY", "").strip()
     LLM_MODEL = os.environ.get("EDIBL_LLM_MODEL", "").strip()

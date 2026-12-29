@@ -16,6 +16,25 @@ from flask import current_app
 
 _LOGGER = logging.getLogger("edibl.barcode")
 
+def in_shop(code: str) -> bool:
+    """Whether a shop or a region gives this number out itself: another shop's scale can
+    print it on something else, so it says nothing elsewhere. GS1 General Specifications,
+    release 26 (January 2026), tables 1-4 to 1-6: GS1 prefixes 02, 04, 20-29 and 0000000, U.P.C.
+    prefixes 2 and 4, GS1-8 prefix 2. EAN-13 starting with 4 is not one.
+
+    GS1-8 prefix 0 is one too, but is not counted here: a U.P.C.-E, which is an ordinary
+    number, also has eight digits and starts with 0, and often both check digits fit."""
+    code = "".join(code.split())        # as printed: "2 001234 567893"
+    if not (code.isascii() and code.isdigit()):
+        return False
+    if len(code) == 8:
+        return code[0] == "2"
+    if len(code) not in (12, 13, 14):
+        return False                    # none of these, so nothing is known about it
+    code = code.removeprefix("0") if len(code) == 14 else code.rjust(13, "0")
+    return len(code) == 13 and code.startswith(("02", "04", "2", "0000000"))
+
+
 # Map Open Food Facts category tags → Edibl categories (best-effort, coarse).
 _OFF_CATEGORY_HINTS = {
     "dairy": "dairy", "milk": "dairy", "cheese": "dairy", "yogurt": "dairy",
@@ -123,15 +142,19 @@ def _allergens_from_off(p, code):
                                        p.get("traces_tags"), source_id=code)
 
 
-def _from_off(code):
-    """Open Food Facts — food-focused, no key. {name,brand,category,...} or None."""
+def _from_off(code, fetch=None):
+    """Open Food Facts — food-focused, no key. {name,brand,category,...} or None.
+    ``fetch(url)`` returns the parsed answer, for a caller with limits of its own."""
     import httpx
 
+    url = f"https://world.openfoodfacts.org/api/v2/product/{code}.json"
     try:
-        r = httpx.get(f"https://world.openfoodfacts.org/api/v2/product/{code}.json",
-                     timeout=6, headers={"User-Agent": "Edibl/1.0"})
-        r.raise_for_status()
-        data = r.json()
+        if fetch:
+            data = fetch(url)
+        else:
+            r = httpx.get(url, timeout=6, headers={"User-Agent": "Edibl/1.0"})
+            r.raise_for_status()
+            data = r.json()
     except Exception as exc:  # noqa: BLE001 — best-effort
         _LOGGER.info("OFF lookup failed for %s: %s", code, exc)
         return None
@@ -155,8 +178,13 @@ def _from_product_db(code):
     base = current_app.config.get("BARCODE_DB_URL")
     if not base:
         return None
-    from .url_guard import assert_url_ok
-    assert_url_ok(base, context="barcode DB URL")
+    from .url_guard import validate_url
+    # Validated at the point of use: the URL (and the key sent to it) come from
+    # env / add-on options, which no save-time check sees.
+    ok, err = validate_url(base, context="barcode", operator_set=True)
+    if not ok:
+        _LOGGER.warning("product-DB lookup skipped: %s", err)
+        return None
     key = current_app.config.get("BARCODE_DB_KEY")
     headers = {"user_key": key, "key_type": "3scale"} if key else {}
     try:
@@ -227,7 +255,8 @@ def lookup_barcode(code: str):
     ``None``. Chains Open Food Facts (food) → a general product DB → an Ollama
     web-search fallback. Guarded by config so offline installs never touch the
     network; each step is best-effort and degrades to the next / to None.
+    A number a shop made itself is never asked about: the answer is another item's.
     """
-    if not code or not current_app.config.get("BARCODE_LOOKUP"):
+    if not code or in_shop(code) or not current_app.config.get("BARCODE_LOOKUP"):
         return None
     return _from_off(code) or _from_product_db(code) or _from_web_search(code)

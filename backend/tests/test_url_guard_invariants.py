@@ -30,7 +30,15 @@ CALLABLE_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "r
                   "urlopen", "urlretrieve", "urlcleanup"}
 CLIENT_CONSTRUCTORS = {"Client", "AsyncClient", "Session"}
 INSTANCE_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "request"}
-CANONICAL_GUARDS = {"validate_url", "llm_url_ok", "assert_url_ok"}
+CANONICAL_GUARDS = {
+    "validate_url",     # the one policy function
+    "llm_url_ok",       # save-time / point-of-use wrapper for the LLM base URL
+    "llm_target_ok",    # one hop of an LLM request
+    "sibling_url_ok",   # connected-app (myMeal / HomeHoard) wrapper
+    "assert_url_ok",    # point-of-use wrapper for the operator-only contexts
+    "llm_hop_hook",     # the per-hop redirect policy: a client built with it
+                        # re-validates every hop, the initial one included
+}
 
 
 def _dotted_name(func: ast.AST) -> str:
@@ -62,11 +70,18 @@ def _name_of(node: ast.AST) -> str:
     return ""
 
 
-def _url_is_fixed(node: ast.AST, module_consts: dict) -> bool:
-    """True when the URL expression is a compile-time fixed string (no owner control)."""
-    const = module_consts.get(_name_of(node))
+def _url_is_fixed(node: ast.AST, consts: dict) -> bool:
+    """True when the URL expression is a compile-time fixed string (no owner control).
+
+    ``consts`` maps a name to either a literal string or the expression it was bound
+    to, so ``url = f"https://fixed.example/{code}"`` then ``httpx.get(url)`` is
+    recognised as a fixed host too.
+    """
+    const = consts.get(_name_of(node))
     if isinstance(const, str):
         return True
+    if isinstance(const, ast.AST):
+        return _url_is_fixed(const, {})
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return True
     if isinstance(node, ast.JoinedStr):
@@ -104,7 +119,8 @@ def _client_base_is_literal(ctor_call: ast.Call) -> bool:
 
 def _is_outbound_call(call: ast.Call, module_aliases: dict, clients: dict,
                       module_level_clients: dict | None = None,
-                      module_guarded: bool = False) -> bool:
+                      module_guarded: bool = False,
+                      guarded_clients: dict | None = None) -> bool:
     """True when the call performs an outbound HTTP request / client creation."""
     dotted = _dotted_name(call.func)
     if not dotted:
@@ -118,6 +134,11 @@ def _is_outbound_call(call: ast.Call, module_aliases: dict, clients: dict,
     if isinstance(call.func, ast.Attribute) and call.func.attr in INSTANCE_VERBS:
         recv = call.func.value
         if isinstance(recv, ast.Name) and recv.id in clients:
+            if guarded_clients and recv.id in guarded_clients:
+                # Built by a factory that applies the guard (e.g. the assistant's
+                # _llm_client, which installs the redirect policy hook): the
+                # client itself is the guarded boundary.
+                return False
             if module_level_clients and recv.id in module_level_clients and module_guarded:
                 # Module-level client built after a module-level url_guard check:
                 # creation already passed the policy, so the guarded boundary holds.
@@ -261,6 +282,39 @@ def _scan_file(path: Path, tree: ast.Module) -> list[str]:
 
     findings: list[str] = []
 
+    # A client built by a factory that applies the guard itself (`with _llm_client(…) as
+    # client`) is guarded at construction: the hook re-validates every hop.
+    guarded_clients = {
+        name for name, ctor in clients.items()
+        if _last_segment(_dotted_name(ctor.func)) in wrappers
+        or _last_segment(_dotted_name(ctor.func)) in CANONICAL_GUARDS
+    }
+
+    def _bound_consts(scope: ast.AST) -> dict:
+        """Module constants plus the fixed string URLs bound in *scope*'s own body —
+        a local ``url = f"https://fixed.example/{x}"`` keeps a fixed host."""
+        consts = dict(module_consts)
+        pending = [scope]
+        while pending:
+            node = pending.pop()
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue        # another scope's bindings are not ours
+                pending.append(child)
+                if isinstance(child, ast.Assign) and len(child.targets) == 1 \
+                        and isinstance(child.targets[0], ast.Name) \
+                        and _url_is_fixed(child.value, module_consts):
+                    consts[child.targets[0].id] = child.value
+        return consts
+
+    scope_consts: dict = {}
+
+    def consts_for(scope: ast.AST) -> dict:
+        key = id(scope)
+        if key not in scope_consts:
+            scope_consts[key] = _bound_consts(scope)
+        return scope_consts[key]
+
     def visit(node: ast.AST, scope: ast.AST) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -280,8 +334,10 @@ def _scan_file(path: Path, tree: ast.Module) -> list[str]:
                             f"(owner-controlled base URL, no guard in scope)"
                         )
             if isinstance(child, ast.Call) and _is_outbound_call(
-                    child, module_aliases, clients, module_level_clients, module_guarded) \
-                    and _owner_controlled(child, module_consts) and not calls_guard(scope):
+                    child, module_aliases, clients, module_level_clients, module_guarded,
+                    guarded_clients) \
+                    and _owner_controlled(child, consts_for(scope)) \
+                    and not calls_guard(scope):
                 findings.append(
                     f"{path}:{child.lineno}: outbound HTTP call bypasses url_guard "
                     f"(owner-controlled URL, no guard in scope)"
@@ -298,3 +354,39 @@ def test_no_outbound_url_call_site_bypasses_url_guard() -> None:
         "Outbound-URL call sites bypassing url_guard:\n"
         + "\n".join(f"  - {v}" for v in violations)
     )
+
+
+# --- the scanner keeps its teeth ---------------------------------------------
+
+
+def _scan_source(tmp_path, source: str) -> list[str]:
+    (tmp_path / "app").mkdir(exist_ok=True)
+    (tmp_path / "app" / "mod.py").write_text(source, encoding="utf-8")
+    return scan_backend(tmp_path)
+
+
+def test_an_unguarded_owner_controlled_url_is_still_a_violation(tmp_path):
+    findings = _scan_source(tmp_path, (
+        "import httpx\n"
+        "\n"
+        "def fetch(cfg):\n"
+        "    return httpx.get(cfg['url'])\n"
+    ))
+    assert findings and "bypasses url_guard" in findings[0]
+
+
+def test_a_guarded_call_and_a_fixed_host_are_not_violations(tmp_path):
+    findings = _scan_source(tmp_path, (
+        "import httpx\n"
+        "from app.services.url_guard import llm_url_ok\n"
+        "\n"
+        "def fetch(cfg):\n"
+        "    ok, _err = llm_url_ok(cfg['url'])\n"
+        "    return httpx.get(cfg['url'])\n"
+        "\n"
+        "def lookup(code):\n"
+        "    url = f'https://world.openfoodfacts.org/api/v2/product/{code}.json'\n"
+        "    return httpx.get(url)\n"
+    ))
+    assert findings == []
+

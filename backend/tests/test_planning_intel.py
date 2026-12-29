@@ -47,14 +47,15 @@ def test_match_item_type_filter_excludes_non_food(auth_client):
 
 def test_resolve_for_mutation_is_ambiguous_across_similar_products(app):
     from app.extensions import db
-    from app.models import Group, Product
+    from app.models import Group, Product, StockLot
     from app.services import matching
     with app.app_context():
         g = Group(name="H")
         db.session.add(g)
         db.session.flush()
-        db.session.add(Product(name="Almond milk", group_id=g.id))
-        db.session.add(Product(name="Oat milk", group_id=g.id))
+        for name in ("Almond milk", "Oat milk"):
+            p = Product(name=name, group_id=g.id)
+            db.session.add(StockLot(product=p, quantity=1, unit="count", group_id=g.id))
         db.session.commit()
         res = matching.resolve_for_mutation(g.id, "milk")
         assert res.ambiguous is True and res.product is None

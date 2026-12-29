@@ -61,6 +61,13 @@ h2 { font-size:1.05rem; margin:0 0 12px; } h3 { font-size:.95rem; margin:0; }
 .nav-link .ico { width:20px; text-align:center; opacity:.8; }
 .nav-link:hover { background:var(--surface-2); }
 .nav-link.router-link-active { background:var(--accent-soft); color:var(--accent); font-weight:600; }
+/* Pending-proposal count on the Review nav item. Opaque --surface fill + --warning
+   rule so the --warning-text number keeps its AA contrast over every nav-link
+   state (default / hover / active); margin-left:auto + flex-shrink:0 keeps it
+   inside the row on the 250px mobile drawer. */
+.nav-badge { margin-left:auto; flex-shrink:0; padding:0 7px; border-radius:999px;
+  border:1px solid var(--warning); background:var(--surface); color:var(--warning-text);
+  font-size:.72rem; font-weight:700; line-height:1.6; white-space:nowrap; }
 .sidebar .section-label { font-size:.7rem; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); padding:14px 12px 6px; font-weight:600; }
 .main { flex:1; min-width:0; }
 .content { padding:24px 28px; max-width:1160px; }

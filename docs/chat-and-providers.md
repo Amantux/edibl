@@ -104,32 +104,6 @@ true streaming path.
   blocks link-local / cloud-metadata (169.254.x, IPv4-mapped, fe80::); allows
   loopback + LAN. Enforced on save and on the model-probe.
 
-### Residual risks & accepted limitations (outbound URL guard)
-
-The authoritative, code-adjacent list of accepted residuals lives in the
-`url_guard` module docstring (`backend/app/services/url_guard.py`). The
-operator-facing summary:
-
-- **DNS rebinding** — every check resolves the host afresh via `socket.getaddrinfo`,
-  so a name re-pointed at a link-local / loopback address after a check is caught by
-  the next check. Accepted residual: a rebinding landing between one check and the
-  following request is not fully mitigated without resolver pinning.
-- **Unresolvable hosts** — a host that cannot be resolved passes validation (there is
-  nothing to refuse) and the real request simply fails, which callers already surface
-  as a friendly "provider unreachable" error.
-- **Redirect hops** — outbound clients are built with redirect-following disabled
-  (`guarded_client`) and every redirect target is re-validated with
-  `allow_private=False` before being followed (`guarded_exchange`); the configured
-  base URL may itself be loopback / LAN, but a later hop may not move into loopback,
-  private LAN or link-local territory.
-- **Userinfo** — a base URL carrying userinfo (`http://user@host/`) is refused outright.
-- **IPv6** — IPv4-mapped IPv6 addresses (`::ffff:127.0.0.1`,
-  `::ffff:169.254.169.254`) are unwrapped before the loopback / link-local / private
-  checks run, so mapped forms are refused too.
-
-These are the deliberate, enumerated exceptions to the guard's refusal policy; no
-further case is intentionally left unfixed.
-
 ### The one variation to know
 
 - **HomeHoard: instance-global** config (an `AppSetting` KV store), editable only
@@ -258,7 +232,83 @@ and live-append deltas; otherwise the existing `api.post('/chat', …)`.
 
 ---
 
-## 8. Reuse checklist (adding this to a new app)
+## 8. AI usage ledger, cost estimates, and the daily budget
+
+Every AI call — every chat turn and every background job — is metered into a
+per-household ledger (`services/ai_usage.py`, table `ai_usage_daily`): one row
+per **(household, day, purpose, provider, model)**, holding **per-day
+aggregates** (calls, prompt/completion tokens). There are no per-call logs,
+and `record()` never raises or breaks the call it measures (own session,
+atomic upsert, swallow-and-log) — metering is diagnostic, never load-bearing.
+Purposes cover every AI surface: `chat`, `chat-stream`, `enrich`, `categorize`,
+`cluster`, `reprocess`, `extract`, `vision-extract`, `classify`,
+`disambiguate`, `placement`, `describe-area`, `unit-reconcile`.
+
+### `GET /assistant/usage`
+
+`login_required`, scoped to `current_group()` — a household only ever sees its
+own numbers. Query: `?days=1..365` (default 30; clamped, non-numeric falls
+back to 30).
+
+```json
+{
+  "days": [
+    { "day": "2026-12-10", "calls": 3, "promptTokens": 230000,
+      "completionTokens": 120000, "tokens": 350000, "costUsd": 0.1065,
+      "byPurpose": {
+        "chat":   { "calls": 2, "tokens": 300000, "costUsd": 0.09 },
+        "enrich": { "calls": 1, "tokens": 50000,  "costUsd": 0.0165 } } }
+  ],
+  "budgetTokens": 500000,
+  "prices": { "openai": { "in": 0.15, "out": 0.6 } }
+}
+```
+
+Days are newest-first and zero-filled across the window, so the Data page's
+usage panel derives its today/7d/30d cards from the array alone. `costUsd` is
+`null` wherever nothing is priced — an unpriced setup sees tokens only, never
+a fabricated $0 — and the response echoes the household's `budgetTokens` and
+`prices` so the panel loads in one round trip.
+
+`?format=csv` instead exports the same window as a flat CSV attachment
+(`edibl-ai-usage.csv`, header `day,purpose,provider,model,tokens`): one row
+per ledger key with usage, in the order the JSON emits (days newest first,
+purposes sorted), no totals row. It is a reshape of the SAME read the JSON
+serves, so the two formats cannot drift. The gate is unchanged —
+`login_required`, your own household only.
+
+### `DELETE /assistant/usage`
+
+`instance_admin_required` — the whole-instance eraser, the same scope as the
+backup.db download: it deletes EVERY `ai_usage_daily` row, every household,
+and returns `{"ok": true, "deleted": <rows erased>}`. A later household's
+owner gets 403, and so does a read-only key even from the instance admin's
+own household. Irreversible; the only deletion besides the retention purge.
+
+### Budget and prices live in household settings
+
+Three fields ride the existing `PUT /assistant/settings` (owner) /
+`GET /assistant/settings` (any member) flow, stored as `ai_budget` /
+`ai_prices` / `ai_usage_keep_days` rows:
+
+| Field | Shape | What it does |
+|---|---|---|
+| `dailyBudgetTokens` | whole tokens ≥ 0; empty/null/0 clears | When today's metered tokens **reach** it, `enqueue()` refuses every job kind (all four are LLM-driven) with `JobError("daily AI budget reached")` → HTTP 400. A pause, not a quota: the gate reads without locking, jobs already queued run to completion, and **chat is never paused** — it never goes through the job queue. |
+| `tokenPrices` | `{provider: {"in": x, "out": y}}`, dollars per 1M prompt/completion tokens; empty/`{}` clears | Non-negative **numbers only** — a mistyped secret can't land in a table that's served back to the UI. A missing rate means *unknown*, never $0. |
+| `aiUsageKeepDays` | whole days ≥ 0; blank/0 keeps forever; default 365 | How much ledger history `record()` keeps. Every metered call also runs one scoped `DELETE` of the household's rows older than the window, inside the same transaction as the day's upsert — no scheduler, and the only other deletion is the explicit, instance-admin-gated `DELETE /assistant/usage` erase. A row exactly `keep` days old is kept. The `metrics.record` token lines are already scrubbed and length-capped and age out with the log files; the usage table is the durable store retention covers. |
+
+An omitted field leaves the stored value alone (the provider form saves often
+and must not clobber usage settings); a rejected `aiUsageKeepDays` is a 422 and
+saves nothing, provider fields in the same body included.
+`DELETE /assistant/settings` clears only provider overrides — budget, prices,
+and the retention setting survive the reset.
+
+**Costs are estimates, not billing data** — `(tokens / 1M) × rate` from the
+editable price table. Your provider's invoice is the source of truth.
+
+---
+
+## 9. Reuse checklist (adding this to a new app)
 
 1. **Provider layer** — copy `services/ai/{base,registry,provider_config,url_guard,
    ollama,openai,claude}.py`. Decide instance-global vs per-group config and wire

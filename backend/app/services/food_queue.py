@@ -1,0 +1,228 @@
+"""Which products still need a person to say what food they are.
+
+The queue only ever SUGGESTS. Nothing here writes, and there is no "accept all":
+one product, one decision, a person present (ADR-0006).
+
+Cost: one SQL query for the household and one for its own foods; one memoised primary-key read in the dataset
+per distinct food already chosen; and at most LOOKUPS_PER_PRODUCT dataset scans for
+each product on the requested page. The scans are the expensive part, and PAGE_MAX
+bounds them whatever the catalogue size.
+"""
+import re
+from datetime import timedelta
+
+from sqlalchemy import and_, func, or_
+
+from ..extensions import db
+from ..models import (ConsumptionEvent, FoodConcept, LOSS_OUTCOMES, Product, StockLot,
+                      utcnow)
+from . import food_claims, food_reference, own_foods
+from .food_identity import state_of
+
+RECENT_DAYS = 90
+PAGE_MAX = 10
+LOOKUPS_PER_PRODUCT = 6     # see _lookups
+
+# "350g", "2 L", "4 x 125 g", "12 pack". Not "2%": that is the food.
+_PACK_SIZE = re.compile(
+    r"(?<!\w)(?:\d{1,6}\s{0,9}x\s{0,9})?\d{1,6}(?:[.,]\d{1,6})?\s{0,9}"
+    r"(?:g|kg|ml|cl|l|lb|lbs|oz|pack|pk|pcs|ct)(?!\w)"
+    # "Eggs 12": how many, but only last and after a plural. "Omega 3" is a name.
+    r"|(?<=[a-z]s) [1-9]\d?\s{0,9}$", re.IGNORECASE)
+_NAME_MAX = 255
+
+
+def without_pack_size(name: str) -> str:
+    """A longer text is no product name. It is left whole, not cut: its last word may be
+    the one that says "vegan"."""
+    name = name or ""
+    return name if len(name) > _NAME_MAX else _PACK_SIZE.sub(" ", name)
+
+
+def without_brand(name: str, brand: str) -> str:
+    """`name` minus the product's OWN brand: "Lurpak Butter" -> "Butter".
+
+    The brand comes from the product, never from a list of brands, so this cannot
+    strip a word that happens to be a food. Whole words only: brand "Ham" must
+    leave "Hamburger" alone. Open Food Facts lists several brands with commas.
+    """
+    text = (name or "").replace("\u2019", "'")
+    for part in (brand or "").replace("\u2019", "'").split(","):
+        part = part.strip()
+        if part:
+            text = re.sub(rf"(?<!\w){re.escape(part)}(?!\w)", " ", text,
+                          flags=re.IGNORECASE)
+    return " ".join(text.split()).strip(" -,'&")
+
+
+def _lookups(name, brand, concept, family):
+    """(words to look up, are they the product's whole name?), best first.
+
+    The dataset has to contain EVERY word it is given, so one it does not use
+    ("Mature Cheddar", "Tinned Tomatoes") finds nothing. English puts the food last,
+    so the end of the name is tried too, and the name without its cut ("Salmon
+    Fillets"). food_claims decides whether what was left out
+    allows the food at all.
+    """
+    # The dataset's own spellings.
+    text = re.sub(r"\bsoya?[ -](?:milk|drink)\b", "soymilk", without_brand(name, brand),
+                  flags=re.IGNORECASE)
+    text = re.sub(r"\btinned\b", "canned", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bself[ -]raising\b", "self-rising", text, flags=re.IGNORECASE)
+    # foodcore offers a meatless food only to a name that says "meatless".
+    text = re.sub(r"\b(?:meat[ -]free|vegetarian)(?= (?:sausage|chicken))", "meatless",
+                  text, flags=re.IGNORECASE)
+    words = text.split()
+    yield " ".join(words), True
+    yield food_claims.without_shape(" ".join(words)), False
+    if len(words) > 2:
+        yield " ".join(words[-2:]), False
+    yield concept, True
+    yield family, True
+    if len(words) > 1:
+        yield words[-1], False
+
+
+NO_SUGGESTIONS = {"suggestions": [], "strong": False, "withheld": False, "matchedOn": ""}
+
+
+def asked_about(name, brand, concept, family) -> food_claims.Asked:
+    """What a product's names say it is, for judging a food by."""
+    name = without_pack_size(name)
+    return food_claims.Asked(name, without_brand(name, brand), brand, family, concept)
+
+
+def may_fit(p, food_name: str) -> bool:
+    """Whether a food may be offered for this product, or its names speak against it."""
+    asked = asked_about(p.name, p.brand, p.concept.canonical_name if p.concept else "",
+                        p.family)
+    try:
+        return food_claims.unmatched(asked, food_name, food_name) is not None
+    except food_reference.ReferenceUnavailable:
+        return False
+
+
+def suggestions_for(name, brand, concept, family, own=()) -> dict:
+    """Up to five foods for a product: the household's `own` that its names contain,
+    then the dataset's, from the first of its names that finds any.
+
+    None that contradicts the name (food_claims). `withheld`: there are none for that
+    reason. `matchedOn`: the words they were found by, when some of the rest of the name
+    is unknown, so that the screen can say so.
+    """
+    asked = asked_about(name, brand, concept, family)
+    name = without_pack_size(name)
+    listed = _from_dataset(name, brand, concept, family, asked)
+    # By name only: a description is prose ("Not vegan"), and nothing is inferred from it.
+    # Judging is slow, so only the few foods the product's names contain are judged.
+    judged = [(exact, f, food_claims.unmatched(asked, f.name, f.name)) for exact, f in
+              own_foods.named_in(own, (without_brand(name, brand), concept, family))]
+    judged = [hit for hit in judged if hit[2] is not None]
+    if not judged:
+        return listed
+    exact, unknown = judged[0][0], any(words for _, _, words in judged)
+    mine = [own_foods.brief(f) for _, f, _ in judged]
+    if exact and listed["matchedOn"]:
+        listed = NO_SUGGESTIONS         # beside the very food, a match on part of its name
+    return {"suggestions": (mine + listed["suggestions"])[:food_reference.SUGGESTIONS_MAX],
+            "strong": exact, "withheld": False,
+            "matchedOn": listed["matchedOn"] or (mine[0]["name"] if unknown else "")}
+
+
+def _from_dataset(name, brand, concept, family, asked) -> dict:
+    withheld = bool(asked.claims)
+    tried = []
+    for text, whole in _lookups(name, brand, concept, family):
+        text = (text or "").strip()
+        if (not text or text.lower() in tried
+                or food_claims.names_only_a_claim(asked, text)):
+            continue
+        tried.append(text.lower())
+        strong, found = food_reference.suggest(text)
+        judged = [(f, food_claims.unmatched(asked, text, f["name"])) for f in found]
+        foods = [(f, unknown) for f, unknown in judged if unknown is not None]
+        withheld = withheld or len(foods) < len(found)
+        if foods:
+            foods = foods[:food_reference.SUGGESTIONS_MAX]
+            unknown = set().union(*(words for _, words in foods))
+            return {"suggestions": [f for f, _ in foods],
+                    "strong": (strong and whole and not unknown
+                               and foods[0][0] == found[0]),
+                    "withheld": False,
+                    "matchedOn": food_claims.known_part(text, unknown) if unknown else ""}
+    return {**NO_SUGGESTIONS, "withheld": withheld}
+
+
+def _in_scope(gid):
+    """Food products in stock or recently used that nobody has answered "none" for."""
+    lots = (db.session.query(StockLot.product_id.label("pid"),
+                             func.count().label("n"))
+            .filter(StockLot.group_id == gid, StockLot.finished.is_(False))
+            .group_by(StockLot.product_id).subquery())
+    since = utcnow() - timedelta(days=RECENT_DAYS)
+    # Thrown away is not used: a product that only ever spoils should not lead.
+    uses = (db.session.query(ConsumptionEvent.product_id.label("pid"),
+                             func.count().label("n"))
+            .filter(ConsumptionEvent.group_id == gid, ConsumptionEvent.at >= since,
+                    ConsumptionEvent.outcome.notin_(LOSS_OUTCOMES))
+            .group_by(ConsumptionEvent.product_id).subquery())
+    return (db.session.query(
+                Product.id, Product.name, Product.brand, Product.barcode, Product.family,
+                Product.food_key, Product.food_key_dataset_version,
+                Product.food_match_dismissed_at,
+                FoodConcept.canonical_name.label("concept"),
+                func.coalesce(lots.c.n, 0).label("lots"),
+                func.coalesce(uses.c.n, 0).label("uses"))
+            .outerjoin(lots, lots.c.pid == Product.id)
+            .outerjoin(uses, uses.c.pid == Product.id)
+            .outerjoin(FoodConcept, and_(FoodConcept.id == Product.concept_id,
+                                         FoodConcept.group_id == gid))
+            .filter(Product.group_id == gid,
+                    Product.food_match_dismissed_at.is_(None),
+                    func.coalesce(Product.item_type, "food") != "consumable",
+                    func.coalesce(FoodConcept.item_type, "food") != "consumable",
+                    or_(lots.c.n > 0, uses.c.n > 0))
+            .all())
+
+
+def queue(gid, limit: int, offset: int) -> dict:
+    """One page, most used first; products whose old food needs a second look last."""
+    if food_reference.is_available():
+        try:
+            return _page(gid, limit, offset)
+        except food_reference.ReferenceUnavailable:
+            pass
+    return {"available": False, "total": 0, "items": []}
+
+
+def _page(gid, limit: int, offset: int) -> dict:
+    waiting = []
+    own = own_foods.all_for(gid)
+    own_keys = {f.food_key for f in own}
+    for row in _in_scope(gid):
+        if own_foods.is_own(row.food_key):
+            # Not in the dataset by nature, so never "no longer in the list".
+            status = "current" if row.food_key in own_keys else "unknown"
+        else:
+            status = food_reference.identity_status(row.food_key,
+                                                    row.food_key_dataset_version)
+        if status != "current":
+            waiting.append((row, status))
+    waiting.sort(key=lambda rs: (rs[1] != "none", -rs[0].uses, -rs[0].lots,
+                                 (rs[0].name or "").lower(), rs[0].id))
+    limit = max(0, min(limit, PAGE_MAX))
+    items = []
+    for row, status in waiting[offset:offset + limit]:
+        current = food_reference.food_name(row.food_key) if status == "stale" else None
+        items.append({
+            "product": {"id": row.id, "name": row.name, "brand": row.brand or "",
+                        "barcode": row.barcode or ""},
+            "status": status, "uses": row.uses, "inStock": row.lots > 0,
+            # What this card shows; sent back with the answer so it cannot land on
+            # a product somebody else has answered meanwhile.
+            "state": state_of(row.food_key, row.food_key_dataset_version,
+                              row.food_match_dismissed_at),
+            "current": {"foodKey": row.food_key, "name": current} if current else None,
+            **suggestions_for(row.name, row.brand, row.concept, row.family, own),
+        })
+    return {"available": True, "total": len(waiting), "items": items}

@@ -17,6 +17,23 @@ from .quantity import (COUNT, MASS, UNIT_DIMENSIONS, VOLUME, convert,
 _NUMERIC = ("exact", "estimated", "approximate")
 
 
+def what_there_is(gid, name) -> tuple[list, list]:
+    """(the lots that ARE what is asked for, the near matches to name beside them)."""
+    from sqlalchemy.orm import selectinload
+
+    from ..extensions import db
+    from ..models import Product, StockLot
+    from . import matching
+    from .stock_loading import stock_load_opts
+    lots = [s for s in db.session.query(StockLot)
+            .options(*stock_load_opts(),
+                     selectinload(StockLot.product).selectinload(Product.concept))
+            .filter_by(group_id=gid, finished=False) if s.product]
+    alike = matching.rank(gid, name, {s.product_id: s.product for s in lots}.values())
+    same = {c.product.id for c in alike if c.same}
+    return [s for s in lots if s.product_id in same], matching.near(alike)
+
+
 def _factor(unit: str) -> Decimal:
     return UNIT_DIMENSIONS.get((unit or "count").lower(), (COUNT, Decimal(1)))[1]
 

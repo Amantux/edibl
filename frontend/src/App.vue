@@ -2,6 +2,8 @@
 import { ref, watch, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { me, ensureMe } from './me'
+import { api } from './api'
+import { useLiveRefresh } from './live'
 import ChatAssistant from './components/ChatAssistant.vue'
 import Toaster from './components/Toaster.vue'
 import ReportBug from './components/ReportBug.vue'
@@ -9,7 +11,15 @@ import { bugReport } from './chat'
 const route = useRoute()
 const menuOpen = ref(false)
 const showReport = ref(false)
-onMounted(ensureMe)
+// Pending-proposal count for the Review nav badge. The fetch fails silently:
+// the shell renders before login state resolves and a 401 must not surface.
+const pendingCount = ref(0)
+async function loadPending() {
+  try { pendingCount.value = (await api.get('/suggestions/count')).count || 0 }
+  catch { /* leave the count at 0 — badge hidden */ }
+}
+onMounted(() => { ensureMe(); loadPending() })
+useLiveRefresh(loadPending)   // dataChanged bumps, focus/visibility, 30s poll
 const NAV = [
   { to: '/', icon: '📊', label: 'Dashboard' },
   { to: '/stock', icon: '🥫', label: 'Stock' },
@@ -56,6 +66,8 @@ watch(() => route.path, () => { menuOpen.value = false })
         <div v-if="utilNav.length" class="section-label">Utilities</div>
         <router-link v-for="n in utilNav" :key="n.to" :to="n.to" class="nav-link">
           <span class="ico" aria-hidden="true">{{ n.icon }}</span> {{ n.label }}
+          <span v-if="n.to === '/review' && pendingCount > 0" class="nav-badge"><span
+            class="sr-only">Pending suggestions: </span>{{ pendingCount > 99 ? '99+' : pendingCount }}</span>
         </router-link>
         <a class="nav-link" href="#" @click.prevent="showReport = true">
           <span class="ico" aria-hidden="true">🐛</span> Report a bug

@@ -1,5 +1,6 @@
 import { ref, computed } from 'vue'
 import { api } from '../api'
+import { dataChanged } from '../live'
 
 // Enqueue a background job of `kind` and poll its progress. `onDone(job)` fires
 // once the job reaches done/error (or polling gives up). Resume an already-running
@@ -28,9 +29,13 @@ export function useJobRunner(kind, { onDone } = {}) {
     try {
       job.value = await api.get(`/jobs/${id}`)
       fails = 0
-      if (['done', 'error'].includes(job.value.status)) { onDone?.(job.value); return }
+      // Terminal state observed: bump dataVersion so live views (the Settings
+      // activity feed, the Review badge) refetch without a manual reload.
+      if (['done', 'error'].includes(job.value.status)) { dataChanged(); onDone?.(job.value); return }
     } catch (e) {
-      if (++fails >= 5) { job.value = null; onDone?.({ status: 'error', error: 'Lost track of the job.' }); return }
+      // Gave up after 5 consecutive failures — the job may still have finished
+      // server-side, so the activity feed should refetch too.
+      if (++fails >= 5) { job.value = null; dataChanged(); onDone?.({ status: 'error', error: 'Lost track of the job.' }); return }
     }
     timer = setTimeout(poll, 1500)
   }

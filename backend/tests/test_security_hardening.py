@@ -85,9 +85,10 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
 
     cfg = _cfg("http://192.168.1.50:11434")
     cfg["allow_insecure_lan"] = True
-    # The request dials the PINNED base URL, so the path is relative to it.
     assert svc._fetch_models(cfg) == ["llama3", "mistral"]
-    assert called["url"] == "/api/tags"
+    # The URL is built from the configured base URL; the transport (not the
+    # caller) substitutes the pinned address, so the path prefix survives.
+    assert called["url"] == "http://192.168.1.50:11434/api/tags"
 
 
 @pytest.mark.parametrize("url", [
@@ -197,7 +198,7 @@ def test_safe_upstream_detail_truncates_a_long_response_body():
     assert out.endswith("…")
 
 
-def test_list_models_error_is_sanitised(monkeypatch):
+def test_list_models_error_is_sanitised(app, monkeypatch):
     """The client-facing error from the model picker must not carry a key."""
     from app.services import assistant as svc
 
@@ -209,6 +210,7 @@ def test_list_models_error_is_sanitised(monkeypatch):
         raise RuntimeError("401 unauthorized for key sk-abcdef1234567890")
 
     monkeypatch.setattr(svc, "_fetch_models", boom)
-    out = svc.list_models(provider="openai")
+    with app.app_context():
+        out = svc.list_models(provider="openai")
     assert "sk-abcdef1234567890" not in out["error"]
     assert "[redacted]" in out["error"]

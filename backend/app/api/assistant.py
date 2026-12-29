@@ -14,10 +14,13 @@ from ..services.ai_connections import AREAS, NotSaved, ServerNotNamed, default_m
 from ..services.settings import (
     get_ai_budget,
     get_ai_prices,
+    get_auto_chore,
+    get_auto_chore_last,
     get_chat_stream,
     get_job_settings,
     saving_provider,
     set_ai_usage_keep_days,
+    set_auto_chore,
     set_chat_stream,
     set_job_settings,
 )
@@ -78,7 +81,9 @@ def put_chat_settings():
 
 
 def _job_settings_view():
-    """What each area has saved, with a warning if the model it names is shut down."""
+    """What each area has saved, with a warning if the model it names is shut down.
+    Plus the household's daily-chore toggle (``autoChore``; ``lastRun`` is the
+    read-only timestamp of its last enqueue, null when never)."""
     gid = current_group().id
     view = get_job_settings(gid)
     for area in ("enrich", "organize"):
@@ -88,6 +93,8 @@ def _job_settings_view():
         except GuardRejected:       # its server is refused; the job itself says so
             notice = None
         view[area]["modelNotice"] = notice
+    view["autoChore"] = {"enabled": get_auto_chore(gid),
+                         "lastRun": get_auto_chore_last(gid) or None}
     return view
 
 
@@ -105,10 +112,15 @@ def get_job_settings_endpoint():
 def put_job_settings_endpoint():
     """Set the async-job AI preference (owner only). Body:
     {enrich:{provider,model,baseUrl,defaultUrl?,apiKey?,clearApiKey?,confirmKey?},
-    organize:{...}}. defaultUrl: see _default_url_error.
+    organize:{...}, autoChore:{enabled}}. defaultUrl: see _default_url_error.
     An omitted field is left alone; blank provider = same as chat. The key is never
-    returned, only `apiKeySet` and what `connections` says about it."""
+    returned, only `apiKeySet` and what `connections` says about it. `autoChore`
+    toggles the daily unattended chore run; its `lastRun` is read-only."""
     data = request.get_json(force=True) or {}
+    chore = data.get("autoChore")
+    if chore is not None and (not isinstance(chore, dict)
+                              or not isinstance(chore.get("enabled"), bool)):
+        return jsonify({"error": "autoChore.enabled must be a boolean"}), 422
     for area in ("enrich", "organize"):
         blk = data.get(area)
         if not isinstance(blk, dict):
@@ -125,6 +137,8 @@ def put_job_settings_endpoint():
     except NotSaved as exc:
         db.session.rollback()
         return jsonify({"error": exc.message}), 422
+    if chore is not None:
+        set_auto_chore(current_group().id, chore["enabled"])
     return jsonify(_job_settings_view())
 
 

@@ -105,6 +105,39 @@ def set_chat_stream(gid, on):
     _save(gid, {CHAT_STREAM_KEY: "true" if on else "false"})
 
 
+# --- Daily AI chores (unattended background run, once per day) ---------------
+# AUTO_CHORE: the household's opt-in for the worker's nightly chore (categorize
+# then enrich, see jobs.chore_tick). AUTO_CHORE_LAST: when the last chore was
+# enqueued (raw ISO UTC) — the once-per-day gate; stamped at ENQUEUE, not
+# completion, so a restart or a crashing run cannot restart the loop.
+AUTO_CHORE_KEY = "auto_chore"
+AUTO_CHORE_LAST_KEY = "auto_chore_last"
+
+
+def get_auto_chore(gid):
+    """Whether this household runs AI chores unattended every day (default False)."""
+    try:
+        return (_all(gid).get(AUTO_CHORE_KEY) or "").strip().lower() == "true"
+    except Exception:  # noqa: BLE001 — best-effort read, never break the worker
+        return False
+
+
+def set_auto_chore(gid, on):
+    _save(gid, {AUTO_CHORE_KEY: "true" if on else "false"})
+
+
+def get_auto_chore_last(gid):
+    """The raw ISO UTC timestamp of the last chore enqueue, or '' when never."""
+    try:
+        return (_all(gid).get(AUTO_CHORE_LAST_KEY) or "").strip()
+    except Exception:  # noqa: BLE001 — best-effort read, never break the worker
+        return ""
+
+
+def set_auto_chore_last(gid, iso):
+    _save(gid, {AUTO_CHORE_LAST_KEY: iso})
+
+
 # --- Async-job AI preference (background work, separate from chat) ----------
 # "enrich" = product-description jobs; "organize" = categorize + cluster. Blank
 # provider = same as the chat provider.

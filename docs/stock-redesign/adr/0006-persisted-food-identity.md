@@ -42,6 +42,10 @@ ADR-0005 named the prerequisite exactly: *"a food identity chosen once and persi
 - **The `estimated` / `inferred` refusal stays.** A persisted identity makes the *food*
   certain; it says nothing about whether foodcore applied a convention, and a bare float still
   cannot carry that. Widening it means returning the `Outcome`, not relaxing the check.
+  *Update, foodcore 0.3.0:* one narrow exception. A published weight read "as is" (powdered
+  sugar unsifted, cream unwhipped) is now labelled `inferred` with `?assumed=` in its source
+  id. 0.2.4 called the same rows `calculated`, so Edibl accepts that marker to keep weights it
+  already used. Every other `inferred` answer is still refused.
 
 ## The round-trip, and the claim this ADR corrects
 
@@ -63,6 +67,10 @@ another. Alfalfa sprouts carry *1 cup = 33 g* **and** *1 tbsp = 3 g*, though 16 
 implies 48 g. foodcore answers `tbsp→g` from the tbsp row and `g→tbsp` from the cup-derived
 density, so round-tripping compounds the gap. Errors concentrate in exactly the units recipes
 use — `tbsp` 15.9% of foods, `tsp` 6.6%, `cup` 2.0% — while `ml`/`l`/`fl oz`/`kg` are clean.
+
+*Update, foodcore 0.3.0:* both directions now read the same row, so 10 g of alfalfa is
+3.33 tbsp and converts back to 10 g. The figures above describe 0.2.4. The decision below
+stands: one conversion per lot is simpler, and does not depend on the engine inverting.
 
 **So the planner stopped using two directions at all.** It converted a lot into the demand
 unit to decide what the lot covered, and converted the demand into lot units to decide the
@@ -112,7 +120,43 @@ container never serves a request. A branch must be bootable on its own.
   products with no food identity at all.
 - **−** Two more columns, and a decision users must make per product before they see any
   benefit. Deliberate: the alternative is making it for them, invisibly.
-- **−** No UI yet. The identity is exposed on `product_out` and through three endpoints that
-  report `none`/`current`/`stale`/`unknown` and allow clearing; building the picker is its own
-  task. Per ADR-0005's precedent, a half-surfaced identity is worse than none — whatever UI
-  lands must show what the identity *is* and offer the clear.
+- **+** The picker this ADR left open now exists: the "Match foods" screen (`/match-foods`)
+  and a "Food" line in an item's details in Stock. Both show what the identity *is*, say in
+  words when it is `stale` or `unknown`, and can clear it. The rules above are unchanged:
+  the screen suggests, one product at a time, and saves only what a person taps. There is no
+  "accept all".
+- **"None of these" is an answer, and it is stored** in `Product.food_match_dismissed_at`
+  (migration `0016`; NULL = not answered). Without it, a food the dataset lacks would be asked
+  about forever. It is not an identity: `food_key` stays `""` and nothing that converts or
+  matches reads it. Choosing or clearing a food resets it. The alternative, a sentinel value
+  in `food_key`, needs no column but hands every reader of that key a food that is not one.
+- **An answer applies to what the person was looking at.** Two phones often work the same list,
+  so a write may carry `expected`, the state its card showed. If the product has changed since,
+  the write is refused (409, with `current`) and the first answer stays. `expected` is
+  optional, so existing API callers are unaffected.
+- **Undo restores the version too.** Each write returns a token holding what it replaced, so
+  undoing a confirmed stale food leaves it stale rather than quietly confirming it. Undo is
+  refused (409) once the product has changed again. One gap remains: if somebody clears a food
+  and then chooses the same one again, the values are identical and an older undo still applies.
+- **A suggestion never contradicts the product's name.** A look-up often uses only part of the
+  name, and it may leave out only words known to be harmless (`services/food_claims.py`): pack
+  words, numbers, the brand, quality and marketing words. The brand is still read for claims
+  ("Tesco Free From") and for foods made to replace others ("Quorn"). A word left out that is a food in the
+  dataset, or a claim ("dairy free", "sans gluten", "vegan"), withholds the food unless the
+  food's name says it too; foodcore's allergen screening is a second check on claims. Any other
+  word is unknown: the food is still suggested, never as a clear match, and the screen says which
+  words it was matched on. A gap in a word list therefore costs a suggestion or shows that note.
+  It is wrong only if a word is wrongly listed as harmless.
+  *Update, foodcore 0.3.1:* foodcore now reads "X free" itself, but only in the text it is
+  given. The queue also looks up parts of a name, so "Dairy Free Milk" still reaches it as
+  "Milk" and the rules here are still needed.
+- **An upgrade never moves a stored food.** A test holds every key's name and its grams per cup
+  and tablespoon to what foodcore 0.3.0 answered. Names may change meaning: since 0.3.1
+  "cornflour" is no longer one clear answer (cornstarch in Britain, a milled grain elsewhere),
+  so it is offered with cornstarch first. A product already matched keeps cornstarch. One that
+  nobody matched never converted between a cup and grams, and still does not.
+- **"Could not look" is never "no such food".** If the dataset is missing or cannot be read, the
+  screens say matching is unavailable instead of reporting good matches as gone.
+- **Cost of the queue** (`GET /products/food-queue`): one SQL query for the household, one
+  memoised key read per distinct food already chosen, and at most 5 dataset scans for each of
+  at most 10 products per page. The scans dominate and do not grow with the catalogue.

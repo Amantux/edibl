@@ -15,17 +15,25 @@ Inbound auth (who may call this MCP server):
   * the legacy static EDIBL_MCP_SERVER_TOKEN (if set).
   Auth is REQUIRED once a server token is set OR any `mcp`-scoped key exists;
   otherwise the endpoint stays open (zero-config), same as before.
+  A key is accepted only if it belongs to the household this server ACTS as
+  (the owner of the outbound token below, asked of the REST API via
+  GET /users/self): every tool runs as that one household, so another
+  household's key would otherwise read and write data that isn't theirs.
 Outbound auth (this server → REST API): set EDIBL_MCP_API_TOKEN when app auth is on
   (the add-on wires the minted integration key here in hardened mode).
 """
 import hmac
 import json as _json
+import logging
 import sys
+import time
+from urllib.parse import quote
 
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-from app.settings import load_settings
+from app.services.url_guard import assert_url_ok
+from app.settings import load_settings, published_beyond_host
 
 # Resolved through the one registry, not raw os.environ: this is a separate
 # process, and the entrypoint no longer translates options.json into the
@@ -36,6 +44,9 @@ _SETTINGS = load_settings()
 API = _SETTINGS.mcp_api
 TOKEN = _SETTINGS.MCP_API_TOKEN or None
 _HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
+# The API base is operator-configurable (EDIBL_MCP_API) and every tool call
+# carries the token to it: refuse a disallowed target loudly at start-up.
+assert_url_ok(API, context="mcp")
 _HTTP = httpx.Client(base_url=API, headers=_HEADERS, timeout=10)
 
 _fastmcp_kwargs = {}
@@ -49,8 +60,8 @@ except ImportError:
 mcp = FastMCP("Edibl", **_fastmcp_kwargs)
 
 
-def _get(path, params=None):
-    r = _HTTP.get(path, params=params or {})
+def _get(path, params=None, timeout=httpx.USE_CLIENT_DEFAULT):
+    r = _HTTP.get(path, params=params or {}, timeout=timeout)
     r.raise_for_status()
     return r.json()
 
@@ -78,10 +89,14 @@ def _delete(path):
 # --------------------------------------------------------------------------- #
 @mcp.tool()
 def do_i_have(ingredient: str) -> dict:
-    """Do I have an ingredient, how much, and where? Use for 'do we have milk?'."""
+    """Do I have an ingredient, how much, and where? Use for 'do we have milk?'.
+    `nearMatches` are NOT the ingredient ("Milk" when asked for soya milk): name them to the
+    user, and never count or use them without asking, because of allergies. One with a
+    `question` may be it: ask that, and save the answer with remember_same_food."""
     d = _get("/have", {"ingredient": ingredient})
     return {"ingredient": d["ingredient"], "have": d["have"], "onHand": d["onHand"],
-            "locations": d["locations"]}
+            "locations": d["locations"], "nearMatches": d.get("nearMatches", []),
+            "message": d.get("message", "")}
 
 
 @mcp.tool()
@@ -142,15 +157,54 @@ def wine_cellar() -> list:
 @mcp.tool()
 def check_recipe(ingredients: list) -> dict:
     """Given a recipe's ingredients (from myMeal) as [{name, quantity?, unit?}],
-    report what you have, what's short, and whether you can make it now."""
+    report what you have, what's short, and whether you can make it now.
+    An item's `status` is "have", "missing" or "check". "check" means something there MAY be
+    it: put its `message` to the user as a question, and do not treat it as had."""
     return _post("/plan/check", {"ingredients": ingredients})
 
 
 @mcp.tool()
 def plan_status() -> dict:
     """The current planned demand (from myMeal) reconciled against on-hand stock:
-    per-ingredient availability, the shortfall, and canMakeAll."""
+    per-ingredient availability, the shortfall, and canMakeAll. Items with status "check"
+    are neither had nor missing: put their `message` to the user as a question."""
     return _get("/plan")
+
+
+@mcp.tool()
+def remember_same_food(product_id: str, need: str, counts: bool, state: str,
+                       confirm: bool = False) -> str:
+    """Remember the USER'S answer to "Does Moo Whole Milk count as milk?" for the household.
+    `product_id`, `state` and the question come from `nearMatches` (do_i_have, plan_status,
+    check_recipe); `need` is the food that was asked for; `counts` is what they answered.
+
+    1. Call it WITHOUT `confirm`. Nothing is saved; you get the question.
+    2. Put it to the user and wait for their answer.
+    3. Only then call again with that answer and confirm=true. That saves the answer and
+       takes nothing from the stock.
+
+    Never answer on the user's behalf: a wrong yes can put an allergen in a meal. If what
+    they have differs in a claim or an allergen, only they can say yes to it, in Edibl."""
+    if not confirm:
+        return (f"Nothing has been saved. Ask the user whether this product counts as {need} "
+                "in their kitchen. When they have answered, call remember_same_food again with "
+                "their answer in `counts` and confirm=true.")
+    try:
+        _put(f"/products/{quote(product_id, safe='')}/counts-as",
+             {"need": need, "counts": counts, "state": state, "via": "mcp"})
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 404:
+            return "Nothing was saved: there is no such product."
+        if e.response.status_code != 409:
+            raise
+        said = e.response.json()
+        if said.get("code") == "differs":
+            return (f"Nothing was saved. {said['error']} You cannot answer this for the user: "
+                    "tell them, and that they can say yes to it in Edibl's meal plan.")
+        return f"Nothing was saved. {said['error']}"
+    return (f"Saved: it {'counts' if counts else 'does not count'} as {need} from now on. "
+            "Nothing was taken from the stock. The product's page in Edibl shows that this "
+            "came through MCP, and changes it in one tap. Tell the user.")
 
 
 @mcp.tool()
@@ -163,7 +217,8 @@ def ingest_meal_plan(items: list, meal: str = "", source_ref: str = "") -> dict:
 
 @mcp.tool()
 def order_shortfall() -> dict:
-    """Add everything the current plan is short on to the shopping list."""
+    """Add everything the current plan is short on to the shopping list. What `toCheck` names
+    was NOT added: the user may have it, so say so and ask."""
     return _post("/plan/order")
 
 
@@ -225,9 +280,16 @@ def _clarify(name, candidates):
     if not candidates:
         return f"No stock matching '{name}'."
     listed = "; ".join(_describe_candidate(c) for c in candidates)
+    # "Milk" by Oatly: repeating its name would only ask again, so give its lot's id.
+    ids = "".join(f" For {_describe_candidate(c)}, use name='{c['lotId']}'." for c in candidates
+                  if c.get("lotId") and c["name"].strip().lower() == name.strip().lower())
+    if len(candidates) == 1:
+        return (f"You have {listed}; you asked for '{name}', which may not be the same food. "
+                "Nothing was changed — ask the user whether to use it, and only if they "
+                f"agree call again with that product's exact name.{ids}")
     return (f"'{name}' matches several things: {listed}. Nothing was changed — "
             "show these to the user, ask which they mean, then call again with "
-            "that product's exact name.")
+            f"that product's exact name.{ids}")
 
 
 @mcp.tool()
@@ -286,16 +348,42 @@ def update_stock(name: str, quantity: float = None, unit: str = "",
 
 
 @mcp.tool()
-def delete_stock(name: str) -> str:
-    """Remove the soonest-to-expire lot matching `name` (discard, no history — use
-    record_consumption instead to log that it was eaten/spoiled).
-    If the name matches several different products this asks which you meant and changes NOTHING — show the options, then call again with the exact name.
+def delete_stock(name: str, confirm: bool = False) -> str:
+    """Permanently remove ONE stock lot — a discard with no history and no undo.
+    To log that food was eaten, spoiled or thrown out, use record_consumption
+    instead: that is recorded and reversible.
+
+    `name` is a food name (picks its soonest-to-expire lot) or a lot id.
+
+    This takes two calls, and that is not optional:
+
+    1. Call it WITHOUT `confirm`. Nothing is removed; you get a preview naming
+       the exact lot (product, quantity, location, expiry, lot id).
+    2. Show that preview to the user in your reply and wait for their answer.
+    3. Only if they agree, call again with the lot id from the preview as
+       `name` and confirm=true, so the lot removed is the lot they saw.
+
+    Never pass confirm=true on the first call, and never decide to confirm on
+    the user's behalf — a wrong delete cannot be recovered.
+
+    If the name matches several different products this asks which you meant
+    and removes NOTHING, even with confirm=true — show the options, then call
+    again with the exact name.
     """
     lot, candidates = _resolve_lot(name)
     if not lot:
         return _clarify(name, candidates)
+    what = f"{lot['quantity']} {lot['unit']} of {lot['product']['name']}"
+    if not confirm:
+        where = (lot.get("location") or {}).get("name") or "no location"
+        expiry = str(lot.get("expiryDate") or "")[:10] or "no expiry date"
+        return (f"About to permanently remove {what} (lot {lot['id']}, in {where}, "
+                f"expires {expiry}). There is no undo and nothing is recorded — use "
+                "record_consumption instead to log it as eaten or discarded. Nothing "
+                "has been removed yet. Show this to the user; if they agree, call "
+                f"delete_stock again with name='{lot['id']}' and confirm=true.")
     _delete(f"/stock/{lot['id']}")
-    return f"Removed {lot['quantity']} {lot['unit']} of {lot['product']['name']}."
+    return f"Removed {what}."
 
 
 @mcp.tool()
@@ -392,12 +480,15 @@ def split_stock(name: str, quantity: float, location: str = "") -> str:
 
 @mcp.tool()
 def use_stock(name: str, quantity: float, outcome: str = "eaten",
-              location: str = "") -> str:
+              location: str = "", unit: str = "") -> str:
     """Use an amount of a product, drawing across its lots by policy (prefer-open,
     then first-expiring-first-out) and spilling to the next lot as needed — the safe
     way to 'use the milk' without picking a specific lot.
     Pass `location` to use up only what's in that area ("use 2 milk from the garage");
     it includes areas nested inside it and NEVER draws from anywhere else.
+    Pass `unit` when the user names one ("2 cloves", "half a cup"); without it the
+    quantity is in the unit the stock is kept in. An answer that says "about" used an
+    estimated weight: say so too.
     If the name matches several different products this asks which you meant and changes NOTHING — show the options, then call again with the exact name.
     """
     # Resolve to ONE product first (so a partial name works and an ambiguous one
@@ -412,6 +503,8 @@ def use_stock(name: str, quantity: float, outcome: str = "eaten",
         if not loc_id:
             return f"No location named '{location}'. Add it first, or use an existing one."
         body["locationId"] = loc_id
+    if unit.strip():
+        body["unit"] = unit.strip()
     try:
         res = _post("/stock/consume", body)
     except httpx.HTTPStatusError as e:
@@ -420,16 +513,21 @@ def use_stock(name: str, quantity: float, outcome: str = "eaten",
         raise
     label = product.get("name") or name
     where = f" in {location}" if location else ""
+    if res.get("consumed", 0) == 0 and res.get("notKnown"):
+        return f"Nothing was used. {res['notKnown']}"
     if res.get("consumed", 0) == 0:
         # With a scope, "none matching" would be wrong — there IS stock, just not
         # there; say so, since that's the answer the user needs.
         return (f"No {label} in {location} to use." if location
                 else f"No stock matching '{name}'.")
-    msg = (f"Used {res['consumed']} of {label}{where} across "
+    used = f"{'about ' if res.get('estimated') else ''}{res['consumed']}"
+    used += f" {unit.strip()}" if unit.strip() else ""      # what was asked for, not the lots' own
+    msg = (f"Used {used} of {label}{where} across "
            f"{len(res.get('draws', []))} lot(s).")
     if res.get("shortfall"):
-        msg += (f" Short by {res['shortfall']}"
-                + (f" (nothing else in {location})." if location else "."))
+        msg += (f" Short by {res['shortfall']}{f' {unit.strip()}' if unit.strip() else ''}"
+                + (f" (nothing else in {location})." if location and not res.get("notKnown")
+                   else f". {res['notKnown']}" if res.get("notKnown") else "."))
     return msg
 
 
@@ -573,6 +671,60 @@ def _get_app():
     return _app
 
 
+# The household this sidecar acts as. Every outbound REST call carries ONE
+# credential (TOKEN — the integration key, or none in open mode), so every tool
+# reads and writes that one household. An inbound key from any OTHER household
+# must therefore be refused, or household B's key would authorise calls executed
+# against household A's data. Asked of the REST API (`GET /users/self`), not
+# re-derived here, so it is exactly the identity REST assigns to our calls.
+_LOG = logging.getLogger("edibl.mcp")
+_OUTBOUND_GROUP_ID = None
+# After a failed lookup, refuse without asking again until this monotonic time.
+# The lookup is a synchronous call made on the event loop, so a hung REST API
+# must cost one short stall per window, not one per request on every session.
+_OUTBOUND_RETRY_AT = 0.0
+_OUTBOUND_RETRY_SECONDS = 5.0
+_OUTBOUND_TIMEOUT_SECONDS = 2.0
+_now = time.monotonic
+
+
+def _outbound_group_id():
+    """Group id the sidecar's outbound REST identity belongs to, or None if it
+    can't be determined (REST down or slow, token rejected, or a response with no
+    group). Only a success is cached — the identity is fixed for the life of the
+    process. A failure is remembered for a few seconds and then retried, so a
+    REST API that isn't up yet costs refused requests, not a locked sidecar."""
+    global _OUTBOUND_GROUP_ID, _OUTBOUND_RETRY_AT
+    if _OUTBOUND_GROUP_ID is not None:
+        return _OUTBOUND_GROUP_ID
+    if _now() < _OUTBOUND_RETRY_AT:
+        return None
+    gid = None
+    try:
+        item = _get("/users/self", timeout=_OUTBOUND_TIMEOUT_SECONDS).get("item") or {}
+        gid = item.get("groupId") or None
+    except Exception as exc:  # noqa: BLE001 — unknown household ⇒ refuse every key
+        _LOG.warning("edibl-mcp: could not resolve the acting household: %s",
+                     type(exc).__name__)
+    if gid is None:
+        _OUTBOUND_RETRY_AT = _now() + _OUTBOUND_RETRY_SECONDS
+        return None
+    _OUTBOUND_GROUP_ID = gid
+    return gid
+
+
+def _same_household(rec) -> bool:
+    """True only if the key belongs to the household the sidecar acts as. Fails
+    closed when either side is unknown.
+
+    Compares the key's stored ``ApiToken.group_id`` with the group of the USER
+    the outbound token authenticates as (that is what REST scopes by). The two
+    are equal because a key is minted into its owner's group — they stay equal
+    only while no code moves a user to another household."""
+    acting = _outbound_group_id()
+    return acting is not None and rec.group_id is not None and rec.group_id == acting
+
+
 def _key_ok(raw: str) -> bool:
     """True if `raw` is a live ApiToken whose scope allows MCP (`mcp` or `full`)."""
     if not raw:
@@ -584,6 +736,11 @@ def _key_ok(raw: str) -> bool:
         with app.app_context():
             rec = db.session.query(ApiToken).filter_by(token_hash=hash_token(raw)).first()
             ok = rec is not None and (rec.scope or "full") in ("mcp", "full")
+            if ok and not _same_household(rec):
+                # Same 401 as an unknown key (no oracle), but say why here.
+                _LOG.warning("edibl-mcp: refused key %s~: it belongs to a different "
+                             "household than this MCP server acts as", rec.hint)
+                ok = False
             db.session.remove()
             return ok
     except Exception as exc:  # noqa: BLE001 — fail closed on any lookup error
@@ -635,12 +792,21 @@ def _expose_external() -> bool:
     return bool(load_settings().MCP_EXPOSE_EXTERNAL)
 
 
-def _should_refuse_to_serve() -> bool:
-    """When the port is exposed outside HA, refuse to bind unless a usable key
-    (scope `mcp` or `full`) exists to authenticate external clients — never open a
-    WAN-reachable MCP with no credential set. Fails CLOSED (any DB error → refuse).
-    A no-op when `mcp_expose_external` is off."""
-    if not _expose_external():
+def _published() -> bool:
+    """docker-compose publishes the port beyond this host (EDIBL_MCP_BIND). Then
+    auth is mandatory, as for `_expose_external`, but the server token counts."""
+    return published_beyond_host(load_settings().MCP_BIND)
+
+
+def _should_refuse_to_serve(server_token: str = "") -> bool:
+    """When the port is exposed outside HA, or published beyond this host with app
+    auth off, refuse to bind unless a usable key (scope `mcp` or `full`) exists to
+    authenticate external clients — never open a WAN-reachable MCP with no
+    credential set. For a published port the server token will do. Fails CLOSED
+    (any DB error → refuse). A no-op otherwise, e.g. on HA's internal network."""
+    published_open = (_published() and load_settings().DISABLE_AUTH
+                      and not server_token)
+    if not (_expose_external() or published_open):
         return False
     try:
         return not _usable_mcp_key_exists()
@@ -652,12 +818,13 @@ def _should_refuse_to_serve() -> bool:
 
 def _auth_required(server_token: str) -> bool:
     """Whether the MCP endpoint requires authentication. Required when: the port is
-    exposed outside HA (`mcp_expose_external`), a legacy server token is set, the app
+    exposed outside HA (`mcp_expose_external`) or published beyond this host
+    (`EDIBL_MCP_BIND`), a legacy server token is set, the app
     runs in hardened mode (`DISABLE_AUTH` off — so a hardened app means a hardened
     MCP), or an `mcp`-scoped key has been minted. Fails CLOSED — any error resolves
     to *required* (unlike the key check, here returning False would serve the request
     unauthenticated)."""
-    if _expose_external():
+    if _expose_external() or _published():
         return True
     if server_token:
         return True
@@ -696,6 +863,12 @@ def _key_scope(raw: str):
         from app.models import ApiToken, hash_token
         with app.app_context():
             rec = db.session.query(ApiToken).filter_by(token_hash=hash_token(raw)).first()
+            # No household check here, deliberately. This answers only "is it a
+            # debug key?": debug keys are minted by the instance admin alone and
+            # the debug tools read this instance's logs, not household data via
+            # the outbound token — a household check would only lock the admin
+            # out when their household is not the one the sidecar acts as. Every
+            # other key is household-checked in _key_ok/_key_access.
             scope = (rec.scope or "full") if rec is not None else None
             db.session.remove()
             return scope
@@ -727,7 +900,8 @@ def _key_access(raw: str) -> str:
         from app.models import ApiToken, hash_token
         with app.app_context():
             rec = db.session.query(ApiToken).filter_by(token_hash=hash_token(raw)).first()
-            if rec is None or (rec.scope or "full") not in ("mcp", "full"):
+            if (rec is None or (rec.scope or "full") not in ("mcp", "full")
+                    or not _same_household(rec)):
                 db.session.remove()
                 return ""
             acc = (rec.access or "write")
@@ -1010,17 +1184,27 @@ if __name__ == "__main__":
     # Always wrap: the guard itself decides per-request whether auth is required, so
     # minting an MCP key later gates the endpoint without a restart.
     # Fail closed: an externally-exposed endpoint must have a mintable client key.
-    if _should_refuse_to_serve():
-        print("edibl-mcp: mcp_expose_external is ON but no 'mcp'-scoped API key "
-              "exists — mint one in Settings → Access & keys, then restart. Refusing "
-              "to serve an externally-reachable MCP with no client credential.",
-              file=sys.stderr)
+    if _should_refuse_to_serve(server_token):
+        if _expose_external():
+            print("edibl-mcp: mcp_expose_external is ON but no 'mcp'-scoped API key "
+                  "exists — mint one in Settings → Access & keys, then restart. Refusing "
+                  "to serve an externally-reachable MCP with no client credential.",
+                  file=sys.stderr)
+        else:
+            print("edibl-mcp: not starting. EDIBL_MCP_BIND publishes the MCP port "
+                  "beyond this host and EDIBL_DISABLE_AUTH is on, but there is no "
+                  "credential to ask for. Set EDIBL_MCP_SERVER_TOKEN, or create a Full "
+                  "or MCP key in Home Assistant → Access & keys, then restart. Or set "
+                  "EDIBL_MCP_BIND=127.0.0.1.", file=sys.stderr)
         sys.exit(1)
     app = _guard(mcp.sse_app(), server_token)
     if _expose_external():
         print("edibl-mcp: mcp_expose_external ON — every request must carry a Bearer "
               "MCP/Full API key. Map port 7767 in the add-on Network tab to reach it.",
               file=sys.stderr)
+    elif not server_token and _published():
+        print("edibl-mcp: EDIBL_MCP_BIND publishes the MCP port beyond this host — "
+              "every request must carry a Bearer MCP/Full API key.", file=sys.stderr)
     elif not server_token:
         print("edibl-mcp: no EDIBL_MCP_SERVER_TOKEN — MCP is open until you mint an "
               "'mcp'-scoped key in Settings → Access & keys.", file=sys.stderr)

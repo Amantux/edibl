@@ -146,7 +146,8 @@ def test_unambiguous_name_still_acts(label, auth_client, app, gid):
 
 
 def test_reads_are_not_gated(auth_client, app, gid):
-    """A question about ambiguous stock should ANSWER, not refuse."""
+    """A question about ambiguous stock should ANSWER, not refuse. Neither is milk (#161), so
+    the answer is no, with both named."""
     from app.services.assistant import h_do_i_have, h_whats_in_stock
     _two_milks(auth_client)
 
@@ -154,5 +155,5 @@ def test_reads_are_not_gated(auth_client, app, gid):
         have = h_do_i_have(gid, "milk")
         listing = h_whats_in_stock(gid, "milk")
 
-    assert "Yes" in have, have
+    assert have.startswith("No") and "Almond Milk and Coconut Milk" in have, have
     assert "Almond Milk" in listing and "Coconut Milk" in listing

@@ -5,7 +5,9 @@ Confidence-gated: a high-confidence category within the known CATEGORIES is appl
 automatically; anything else (new/unknown category, low confidence, any cluster
 grouping) lands in the review queue (``AiSuggestion``, status ``pending``). Review
 decisions (accepted/rejected) feed back as few-shot in-context-learning examples to
-later runs.
+later runs. Rejections additionally stick as a hard exclusion: a product whose
+categorize suggestion was rejected is never re-asked, and a cluster shape the user
+rejected is never re-queued.
 """
 from __future__ import annotations
 
@@ -104,11 +106,22 @@ def run_categorize(job) -> dict:
     pending = (db.session.query(AiSuggestion.product_id)
                .filter(AiSuggestion.group_id == gid, AiSuggestion.kind == "categorize",
                        AiSuggestion.status == "pending", AiSuggestion.product_id.isnot(None)))
+    # Rejections stick per household: a product the user rejected never re-enters
+    # the batch, so it costs no LLM call, no _CATEGORIZE_MAX slot and no auto-apply
+    # attempt on re-runs (a human "no" outranks the confidence gate).
+    rejected = (db.session.query(AiSuggestion.product_id)
+                .filter(AiSuggestion.group_id == gid, AiSuggestion.kind == "categorize",
+                        AiSuggestion.status == "rejected", AiSuggestion.product_id.isnot(None)))
+    uncategorized = (db.or_(Product.category.is_(None), Product.category == "",
+                            Product.category == "other"))
+    suppressed = (db.session.query(Product.id)
+                  .filter(Product.group_id == gid, uncategorized,
+                          Product.id.in_(rejected))
+                  .count())
     products = (db.session.query(Product)
-                .filter(Product.group_id == gid,
-                        db.or_(Product.category.is_(None), Product.category == "",
-                               Product.category == "other"))
+                .filter(Product.group_id == gid, uncategorized)
                 .filter(~Product.id.in_(pending))
+                .filter(~Product.id.in_(rejected))
                 .order_by(Product.created_at.asc()).limit(_CATEGORIZE_MAX).all())
     bump(job, done=0, total=len(products))
     applied = queued = 0
@@ -139,11 +152,34 @@ def run_categorize(job) -> dict:
                 db.session.add(AiSuggestion(status="pending", **common))
                 queued += 1
         bump(job, done=i)
-    return {"applied": applied, "queued": queued, "scanned": len(products)}
+    return {"applied": applied, "queued": queued, "scanned": len(products),
+            "suppressed": suppressed}
 
 
 # --- cluster (product.family) ---------------------------------------------
 _CLUSTER_SYSTEM = "You group grocery products into families. Respond ONLY with JSON."
+
+
+def _cluster_key(label, ids) -> tuple:
+    """Identity of a cluster proposal: its name plus the exact set of member
+    product ids (order-insensitive, normalized to strings)."""
+    return (label or "", tuple(sorted(str(i) for i in (ids or []))))
+
+
+def _rejected_cluster_keys(gid) -> set:
+    """The (label, sorted member ids) of every cluster this household rejected —
+    shapes a later run must not queue again. Cluster is a single batch LLM call,
+    so the call itself can't be pre-filtered; the dedup happens at queue time."""
+    rows = (db.session.query(AiSuggestion)
+            .filter(AiSuggestion.group_id == gid, AiSuggestion.kind == "cluster",
+                    AiSuggestion.status == "rejected").all())
+    keys = set()
+    for r in rows:
+        payload = r.payload if isinstance(r.payload, dict) else {}
+        ids = payload.get("itemIds")
+        if isinstance(ids, list):
+            keys.add(_cluster_key(r.label, ids))
+    return keys
 
 
 def run_cluster(job) -> dict:
@@ -168,6 +204,7 @@ def run_cluster(job) -> dict:
               '"confidence": 0.0-1.0, "rationale": "<short>"}]}.')
     data = _complete_obj(cfg, _CLUSTER_SYSTEM, prompt, purpose="cluster")
     valid = {p.id for p in products}
+    rejected_keys = _rejected_cluster_keys(gid)
     proposed = 0
     for c in (data.get("clusters") or []):
         name = (c.get("name") or "").strip()[:255]
@@ -179,6 +216,8 @@ def run_cluster(job) -> dict:
         ids = [products[n].id for n in idxs if products[n].id in valid]
         if not name or len(ids) < 2:
             continue
+        if _cluster_key(name, ids) in rejected_keys:
+            continue  # this household already rejected this exact cluster — stay down
         db.session.add(AiSuggestion(
             kind="cluster", status="pending", label=name,
             confidence=_confidence(c.get("confidence")),

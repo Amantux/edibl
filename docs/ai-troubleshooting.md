@@ -240,5 +240,6 @@ Substitute `<PREFIX>` and locations per app.
 - New labels/tags are **never** auto-created; they always go to review.
 - One active background job per household + kind; re-enqueue resumes it.
 - Confidence threshold default is `0.8`; only existing labels/tags (and known Edibl categories) auto-apply.
+- Edibl: rejected AI suggestions are **remembered per household** — categorize never re-asks the LLM about a product whose suggestion was rejected, and cluster never re-proposes a cluster with the same label and the same item set (the cluster batch call still runs; the rejected shape is skipped when queueing).
 - Provider/model overrides are per-run on organize/enrich only, and never switch providers.
 - Edibl: plain-HTTP LLM base URLs are allowed on loopback by default; the private LAN (10/8, 172.16/12, 192.168/16, fc00::/7) and the 100.64/10 CGNAT space (Tailscale) only with the owner opt-in (`EDIBL_LLM_ALLOW_INSECURE_LAN` / add-on option `llm_allow_insecure_lan`, default off); a public host must use https. Link-local / cloud-metadata (`169.254.*`, `fe80::`) is refused **even with** the opt-in — that is by design, not a bug.

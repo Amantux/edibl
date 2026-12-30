@@ -11,7 +11,9 @@ def _add(page, url, name):
     field.dispatch_event("change")
     page.wait_for_timeout(700)
     page.get_by_role("button", name="Add", exact=True).click()
-    page.wait_for_timeout(700)
+    # The add round-trip closes the modal asynchronously — wait for it to
+    # detach instead of pinning a sleep to it (a slow box must not fail this).
+    page.wait_for_selector(".modal", state="detached", timeout=10000)
 
 
 def test_add_stock_classifies_and_lands_in_the_list(app_url, page):
@@ -34,8 +36,9 @@ def test_dashboard_adds_in_place_without_navigating(app_url, page):
     # The in-place add classifies the item during save (no pre-classify via a
     # change event here), so the modal close is asynchronous and can take well
     # over a second on slow boxes — wait for the state, not a fixed sleep.
+    # The modal closed and we're STILL on the dashboard (no route change to
+    # /stock).
     page.wait_for_selector(".modal", state="detached", timeout=15000)
-    # the modal closed and we're STILL on the dashboard (no route change to /stock)
     assert page.url.endswith("#/")
 
 
@@ -80,7 +83,11 @@ def test_dashboard_toss_is_one_tap_with_undo(app_url, page):
     _seed_with_expiry(app_url, "E2E Toss Yogurt", 2)
     page.goto(f"{app_url}/#/")
     page.wait_for_timeout(700)
-    row = page.locator("tr", has_text="E2E Toss Yogurt").first
+    # Scope to the "Use it or lose it" card: once tossed, the lot is a loss event
+    # and legitimately appears in the "Lifecycle & waste" table further down, so
+    # a page-wide `tr` match races the silent reload that fills that table.
+    expiring = page.locator(".card", has=page.get_by_role("heading", name="Use it or lose it"))
+    row = expiring.locator("tr", has_text="E2E Toss Yogurt").first
     row.wait_for(timeout=5000)
     toss = row.get_by_role("button", name="Toss it")
     assert toss.count() == 1
@@ -98,7 +105,7 @@ def test_dashboard_toss_is_one_tap_with_undo(app_url, page):
     # fire — and the tossed lot is gone from the list (a consumed lot is
     # finished, and the dashboard only carries active lots).
     assert page.url.endswith("#/")
-    assert page.locator("tr", has_text="E2E Toss Yogurt").count() == 0
+    assert expiring.locator("tr", has_text="E2E Toss Yogurt").count() == 0
 
     # Undo restores the lot; the confirmation only fires once unconsume has
     # been accepted, so the reload below cannot cut it short. A full reload
@@ -107,7 +114,8 @@ def test_dashboard_toss_is_one_tap_with_undo(app_url, page):
     page.get_by_text("Undone.", exact=False).first.wait_for(timeout=5000)
     page.reload(wait_until="networkidle")
     page.wait_for_timeout(600)
-    row = page.locator("tr", has_text="E2E Toss Yogurt").first
+    expiring = page.locator(".card", has=page.get_by_role("heading", name="Use it or lose it"))
+    row = expiring.locator("tr", has_text="E2E Toss Yogurt").first
     row.wait_for(timeout=5000)
     assert row.get_by_role("button", name="Toss it").count() == 1
 
@@ -192,3 +200,65 @@ def test_no_horizontal_overflow_on_key_pages(app_url, page):
         page.wait_for_timeout(400)
         over = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
         assert over <= 1, f"horizontal overflow on {path}: {over}px"
+
+
+def test_ai_usage_retention_csv_and_confirmed_erase(app_url, page):
+    """The Data page's AI-usage privacy controls. Retention round-trips through
+    PUT/GET /assistant/settings (the stored 0 for 'keep forever' must render as
+    the input's blank state, never as a '0' that would read as 'delete all'),
+    the CSV export downloads through the authenticated api helper (a plain
+    <a href> cannot carry the Authorization header), and the whole-instance
+    erase only fires after the native confirm is accepted — dismissing it must
+    leave the ledger untouched. The e2e ledger is empty (no AI calls happen
+    here), so the CSV is header-only and the erase reports 0 rows; the row
+    shapes themselves are covered by the backend tests."""
+    page.goto(f"{app_url}/#/settings", wait_until="networkidle")
+    keep = page.locator('input[placeholder="blank = keep forever"]')
+    keep.wait_for(timeout=10000)
+    # The erase control stays visible for everyone — /me carries no
+    # instance-admin flag, so the 403 for other households surfaces as a toast.
+    assert page.get_by_role("button", name="Erase AI usage history").count() == 1
+    # The help text is the only place the retention semantics are explained.
+    assert page.get_by_text("durable copy", exact=False).count() == 1
+
+    # Retention round-trip: 30 survives a save + full reload…
+    keep.fill("30")
+    page.get_by_role("button", name="Save retention").click()
+    page.get_by_text("✓ Saved", exact=False).first.wait_for(timeout=5000)
+    page.reload(wait_until="networkidle")
+    keep = page.locator('input[placeholder="blank = keep forever"]')
+    keep.wait_for(timeout=10000)
+    assert keep.input_value() == "30"
+
+    # …and blanking stores 0 (keep forever), which renders as an empty input.
+    keep.fill("")
+    page.get_by_role("button", name="Save retention").click()
+    page.get_by_text("✓ Saved", exact=False).first.wait_for(timeout=5000)
+    page.reload(wait_until="networkidle")
+    keep = page.locator('input[placeholder="blank = keep forever"]')
+    keep.wait_for(timeout=10000)
+    assert keep.input_value() == ""
+
+    # CSV export: the blob download carries the authenticated fetch's text and
+    # the server's attachment filename.
+    with page.expect_download() as dl:
+        page.get_by_role("button", name="Download CSV").click()
+    assert dl.value.suggested_filename == "edibl-ai-usage.csv"
+    with open(dl.value.path(), encoding="utf-8") as f:
+        assert f.read().startswith("day,purpose,provider,model,tokens")
+
+    # Erase is confirm-gated: dismissing the native confirm fires no DELETE…
+    # (Python playwright is event-based for dialogs — no expect_dialog here.)
+    erase = page.get_by_role("button", name="Erase AI usage history")
+    page.once("dialog", lambda d: d.dismiss())
+    erase.click()
+    page.wait_for_timeout(400)
+    assert page.locator(".toaster .toast-item").count() == 0
+
+    # …accepting runs it and reports the erased count (0 on this empty ledger).
+    page.once("dialog", lambda d: d.accept())
+    erase.click()
+    page.locator(".toaster .toast-item").first.wait_for(timeout=5000)
+    toast = page.query_selector(".toaster .toast-item")
+    assert toast is not None
+    assert "deleted" in (toast.text_content() or "")

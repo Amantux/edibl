@@ -1,5 +1,5 @@
 name: Edibl
-version: "1.6.43"
+version: "1.6.65"
 slug: edibl
 description: Your kitchen's real food inventory — freshness, waste-learning, and a pantry chat assistant (Ollama / OpenAI / Anthropic).
 url: https://github.com/Amantux/edibl/tree/master/addon
@@ -63,7 +63,7 @@ schema:
   llm_provider: "list(|ollama|openai|anthropic|homeassistant)"
   llm_base_url: str
   # Owner opt-in: accept a plain-HTTP LLM base URL on loopback, the private
-  # LAN (10/8, 172.16/12, 192.168/16) and the 100.64/10 CGNAT space
+  # LAN (10/8, 172.16/12, 192.168/16, fc00::/7) and the 100.64/10 CGNAT space
   # Tailscale uses — e.g. a local Ollama without a certificate. Prompts and
   # API keys then travel unencrypted. Off by default. Link-local addresses
   # (169.254.x.x, cloud metadata) stay blocked even when this is on.

@@ -99,7 +99,7 @@ def test_import_creates_and_is_additive(auth_client):
         "shopping": [{"name": "Rice", "quantity": 1, "status": "needed"}],
     }
     imp = auth_client.post("/api/v1/import", json=snap).get_json()["imported"]
-    assert imp == {"products": 1, "locations": 1, "stock": 1, "shopping": 1}
+    assert imp == {"products": 1, "locations": 1, "stock": 1, "shopping": 1, "ownFoods": 0}
     items = auth_client.get("/api/v1/stock").get_json()["items"]
     assert any(i["product"]["name"] == "Tofu" for i in items)
     # re-import: additive — products/locations/shopping deduped, only stock appends

@@ -99,20 +99,21 @@ def test_a_blank_apikey_on_resave_keeps_the_stored_one(app, auth_client, gid):
     """Sends apiKey="" explicitly, which is what a form does when the field is
     left empty — omitting it instead would never exercise the rule."""
     auth_client.put("/api/v1/assistant/job-settings",
-                    json={"enrich": {"apiKey": "sk-keep-me"}})
+                    json={"enrich": {"provider": "ollama", "apiKey": "sk-keep-me"}})
     auth_client.put("/api/v1/assistant/job-settings",
                     json={"enrich": {"model": "other", "apiKey": ""}})
 
     with app.app_context():
-        assert st.job_override(gid, "enrich")["api_key"] == "sk-keep-me"
+        assert assistant.job_cfg(gid, "enrich")["api_key"] == "sk-keep-me"
 
 
 def test_clearing_the_async_key_is_explicit(app, auth_client, gid):
-    auth_client.put("/api/v1/assistant/job-settings", json={"enrich": {"apiKey": "sk-gone"}})
+    auth_client.put("/api/v1/assistant/job-settings",
+                    json={"enrich": {"provider": "ollama", "apiKey": "sk-gone"}})
     auth_client.put("/api/v1/assistant/job-settings", json={"enrich": {"clearApiKey": True}})
 
     with app.app_context():
-        assert st.job_override(gid, "enrich")["api_key"] is None
+        assert assistant.job_cfg(gid, "enrich")["api_key"] == ""
 
 
 # --- the URL guard ----------------------------------------------------------
@@ -165,7 +166,9 @@ def test_the_opt_in_never_admits_a_public_host(app, auth_client):
                         json={"enrich": {"provider": "ollama",
                                          "baseUrl": "http://8.8.8.8/v1"}})
     assert r.status_code == 422
-    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in r.get_json()["error"]
+    # The opt-in would not change this verdict, so it is not suggested.
+    assert "use https://" in r.get_json()["error"]
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" not in r.get_json()["error"]
 
 
 def test_a_cgnat_tailscale_server_needs_the_opt_in_too(app, auth_client):

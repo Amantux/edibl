@@ -53,6 +53,7 @@ from ..services.inventory import (
 )
 from .ai_connections import VENDOR_URLS, VENDORS, default_url, resolve, server_name
 from .ai_connections import view as connection_view
+from .metrics import record
 from .sanitize import safe_upstream_detail
 from .url_guard import HA_CORE_URL, GuardRejected, same_base_url
 
@@ -1385,6 +1386,12 @@ def _assert_base_url_ok(cfg, base_url=None,
     ok, err = llm_url_ok(url,
                          allow_insecure_lan=cfg.get("allow_insecure_lan", False))
     if not ok:
+        # A refused endpoint is a security-relevant event, so it leaves the
+        # structured metric trail (log line + ring) before failing closed.
+        try:
+            record("url_guard", ok=False, reason=err)
+        except Exception:  # noqa: BLE001 - metrics must never mask the guard's refusal
+            pass
         raise GuardRejected(f"{refused}: {err}")
 
 

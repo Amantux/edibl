@@ -48,8 +48,9 @@ def test_use_shows_an_undo_toast(app_url, page):
     page.get_by_role("button", name="Use", exact=True).first.click()
     page.wait_for_timeout(300)
     page.get_by_role("button", name="Ate it", exact=False).click()
-    page.wait_for_timeout(500)
-    toast = page.query_selector(".toaster .toast-item")
+    # Wait for the toast to appear instead of a fixed sleep: when it shows is
+    # the behavior under test, and a 500ms timeout is a machine-speed guess.
+    toast = page.wait_for_selector(".toaster .toast-item", timeout=5000)
     assert toast is not None
     assert page.get_by_role("button", name="Undo").count() > 0
 
@@ -181,12 +182,19 @@ def test_stock_updates_on_focus_after_external_change(app_url, page):
         app_url + "/api/v1/stock",
         data=json.dumps({"name": "Liveupdatewidget", "quantity": 1}).encode(),
         headers={"Content-Type": "application/json"}, method="POST")
-    urllib.request.urlopen(req)
+    # Direct opener: the app under test is on 127.0.0.1; an ambient
+    # HTTP(S)_PROXY must not carry the test's own request away from it.
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    direct.open(req)
     # It's not in the open UI yet…
     assert page.get_by_text("Liveupdatewidget", exact=False).count() == 0
     # …until the tab regains focus, which triggers a silent refetch.
     page.evaluate("() => window.dispatchEvent(new Event('focus'))")
-    page.wait_for_timeout(900)
+    # Wait for the refetch to land in the DOM instead of a fixed sleep: the
+    # focus handler's refetch IS the behavior under test, and a 900ms timeout
+    # is a machine-speed guess that flakes on a loaded box.
+    page.get_by_text("Liveupdatewidget", exact=False).first.wait_for(
+        state="visible", timeout=5000)
     assert page.get_by_text("Liveupdatewidget", exact=False).count() > 0
 
 

@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import ssl
 from contextlib import contextmanager
 from datetime import datetime
 
@@ -52,6 +53,7 @@ from ..services.inventory import (
 )
 from .ai_connections import VENDOR_URLS, VENDORS, default_url, resolve, server_name
 from .ai_connections import view as connection_view
+from .metrics import record
 from .sanitize import safe_upstream_detail
 from .url_guard import HA_CORE_URL, GuardRejected, same_base_url
 
@@ -1384,6 +1386,12 @@ def _assert_base_url_ok(cfg, base_url=None,
     ok, err = llm_url_ok(url,
                          allow_insecure_lan=cfg.get("allow_insecure_lan", False))
     if not ok:
+        # A refused endpoint is a security-relevant event, so it leaves the
+        # structured metric trail (log line + ring) before failing closed.
+        try:
+            record("url_guard", ok=False, reason=err)
+        except Exception:  # noqa: BLE001 - metrics must never mask the guard's refusal
+            pass
         raise GuardRejected(f"{refused}: {err}")
 
 
@@ -1440,9 +1448,11 @@ def _llm_client(timeout, cfg):
 
     A connect failure (refused, TLS handshake, connect timeout) to the allowed
     endpoint becomes :class:`EndpointUnreachable` (code ``connect_failed``) with
-    a scrubbed reason (from #114): one attempt, no retry. httpx maps connect-phase socket
-    and TLS errors to ConnectError / ConnectTimeout; read-phase errors keep
-    their own type.
+    a scrubbed reason (from #114): one attempt, no retry. httpx maps connect-phase
+    socket and TLS errors to ConnectError / ConnectTimeout, but a raw
+    :class:`ssl.SSLError` or :class:`TimeoutError` escaping its mapping on that leg
+    is the same failure and is caught here too; read-phase errors keep their own
+    type (ReadTimeout is not a TimeoutError).
     """
     import httpx
 
@@ -1470,7 +1480,8 @@ def _llm_client(timeout, cfg):
     ) as client:
         try:
             yield client
-        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        except (httpx.ConnectError, httpx.ConnectTimeout, ssl.SSLError,
+                TimeoutError) as exc:
             reason = safe_upstream_detail(exc)
             _LOGGER.warning("LLM endpoint connect failed: %s", reason)
             raise EndpointUnreachable(

@@ -2,9 +2,13 @@
 integration key minted before the server starts, as the container does."""
 import subprocess
 
-from playwright.sync_api import expect
+import pytest
 
 from conftest import BACKEND, serve
+
+# Same provisioning contract as the conftest: a module-level skip (allowed in a
+# test module, unlike in conftest) instead of a collection error.
+expect = pytest.importorskip("playwright.sync_api").expect
 
 _MINT = ("from app import create_app; from app.integration_token import "
          "ensure_integration_token; assert ensure_integration_token(create_app())")

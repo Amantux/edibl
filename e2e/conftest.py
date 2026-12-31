@@ -21,7 +21,20 @@ import time
 import urllib.request
 
 import pytest
-from playwright.sync_api import sync_playwright
+
+# The docstring above promises a SKIP (not a collection error) where the suite is
+# unprovisioned. A plain import breaks that promise: pytest turns the ImportError
+# into a collection error that also poisons a bare `pytest` run at the repo root.
+# So the import is guarded here and the skip happens in `browser`, where pytest
+# can report it as a skip. CI (which installs Playwright) runs them for real.
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:  # pragma: no cover - provisioning gap, not a product path
+    sync_playwright = None
+
+_NEEDS_PLAYWRIGHT = ("playwright is not installed for e2e — run: "
+                     "pip install -r e2e/requirements.txt && "
+                     "python -m playwright install chromium")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKEND = os.path.join(ROOT, "backend")
@@ -130,6 +143,8 @@ def app_url():
 
 @pytest.fixture(scope="session")
 def browser():
+    if sync_playwright is None:
+        pytest.skip(_NEEDS_PLAYWRIGHT)
     with sync_playwright() as p:
         try:
             b = p.chromium.launch()

@@ -116,6 +116,30 @@ def test_guard_refuses_unsafe_urls(url):
     assert not ok
 
 
+def test_assert_base_url_ok_emits_a_metric_on_reject(caplog):
+    """A refused base URL must leave the structured trace (metric log line + ring
+    sample), and _assert_base_url_ok must still raise — the caller fails closed.
+
+    An unresolvable host is NOT refused here: the base's documented residual
+    (url_guard._parse_and_resolve, ADR-0001) lets the real request fail instead,
+    so only a policy refusal (link-local here) leaves the metric."""
+    import logging as _logging
+
+    from app.services import assistant as svc
+    from app.services import metrics as metrics_svc
+
+    with caplog.at_level(_logging.INFO, logger="edibl.metrics"):
+        with pytest.raises(ValueError, match="refusing to reach"):
+            svc._assert_base_url_ok({"base_url": "http://169.254.169.254"})
+
+    assert any("metric" in r.getMessage() and "url_guard" in r.getMessage()
+               and "ok=False" in r.getMessage() for r in caplog.records)
+    samples = metrics_svc.recent("url_guard")
+    assert samples, "a guard reject must be recorded in the metrics ring"
+    assert samples[-1]["kind"] == "url_guard"
+    assert samples[-1]["reason"] == "base URL host is not allowed"
+
+
 # --- SPA path traversal ------------------------------------------------------
 
 def test_spa_serves_a_nested_asset(app, tmp_path, monkeypatch):

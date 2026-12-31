@@ -25,6 +25,9 @@ from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKEND = os.path.join(ROOT, "backend")
+# The journeys drive the browser against the SPA, so a dist that was never
+# built 404s every route; that is a provisioning gap, not a product failure.
+SPA = os.path.join(ROOT, "frontend", "dist", "index.html")
 
 
 def _free_port():
@@ -78,6 +81,8 @@ def serve(before=None, **extra_env):
     if py is None:
         pytest.skip("no interpreter can import the edibl backend — install the "
                     "backend requirements (or set PYTHONPATH to them) to run e2e")
+    if not os.path.isfile(SPA):
+        pytest.skip("frontend/dist is not built — run: npm --prefix frontend run build")
     port = _free_port()
     tmpdir = tempfile.mkdtemp()
     db = os.path.join(tmpdir, "e2e.db")

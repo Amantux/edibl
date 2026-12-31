@@ -21,7 +21,9 @@ def test_add_stock_classifies_and_lands_in_the_list(app_url, page):
     # the classifier auto-filled the category on the way in
     # and the item now shows in the grouped stock list
     page.goto(f"{app_url}/#/stock", wait_until="networkidle")
-    page.wait_for_timeout(600)
+    # The list fills once the stock fetch lands; wait for the item itself
+    # rather than a fixed sleep, so a slow machine cannot race the assertion.
+    page.get_by_text("Greek yogurt", exact=False).first.wait_for(timeout=10000)
     assert page.get_by_text("Greek yogurt", exact=False).count() > 0
 
 
@@ -186,7 +188,7 @@ def test_stock_updates_on_focus_after_external_change(app_url, page):
     assert page.get_by_text("Liveupdatewidget", exact=False).count() == 0
     # …until the tab regains focus, which triggers a silent refetch.
     page.evaluate("() => window.dispatchEvent(new Event('focus'))")
-    page.wait_for_timeout(900)
+    page.get_by_text("Liveupdatewidget", exact=False).first.wait_for(timeout=10000)
     assert page.get_by_text("Liveupdatewidget", exact=False).count() > 0
 
 

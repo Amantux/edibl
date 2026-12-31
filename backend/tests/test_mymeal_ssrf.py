@@ -271,3 +271,32 @@ def test_discovery_probe_uses_the_sibling_policy(addon, monkeypatch):
     assert integrations._probe_mymeal("meta", 80) == {
         "reachable": False, "status": None, "error": "not allowed"}
     assert calls == ["http://local-mymeal:8000/api/v1/status"]
+
+
+def test_the_sibling_guard_routes_through_the_module(monkeypatch):
+    """The point-of-use sibling guard must be url_guard.sibling_url_ok — the same
+    policy module every outbound URL goes through — not a local re-implementation."""
+    from app.services import url_guard
+
+    calls = []
+    real = url_guard.sibling_url_ok
+
+    def spy(url, operator_set=False):
+        calls.append((url, operator_set))
+        return real(url, operator_set=operator_set)
+
+    monkeypatch.setattr(url_guard, "sibling_url_ok", spy)
+
+    # Link-local → refused, via the module's policy.
+    assert integrations._url_refusal("http://169.254.169.254") is not None
+    assert calls == [("http://169.254.169.254", False)]
+    # Private LAN → allowed when the operator set it in the environment.
+    assert integrations._url_refusal("http://192.168.1.9:8099", operator_set=True) is None
+    assert calls[-1] == ("http://192.168.1.9:8099", True)
+
+
+def test_a_blank_sibling_url_is_allowed_by_the_guard():
+    """Blank = nothing configured → nothing to reach; the policy allows it and the
+    graceful envelope reports the sibling as unconfigured."""
+    assert integrations._url_refusal("") is None
+

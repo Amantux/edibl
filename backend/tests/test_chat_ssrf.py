@@ -344,3 +344,36 @@ def test_multi_hop_same_then_cross_origin_drops_credentials_on_cross_hop(monkeyp
         assert key not in third_headers, f"{key} must not survive the cross-origin hop"
     assert not [k for k in third_headers if k.endswith("api-key")], (
         "X-Api-Key-style headers must not survive the cross-origin hop")
+
+
+def test_assert_base_url_ok_routes_through_the_module(monkeypatch):
+    """The point-of-use LLM guard must be url_guard.llm_url_ok — the same policy
+    the save path checks — not a local re-implementation."""
+    import pytest
+    from app.services import url_guard
+
+    calls = []
+    real = url_guard.llm_url_ok
+
+    def spy(url, allow_insecure_lan=False):
+        calls.append((url, allow_insecure_lan))
+        return real(url, allow_insecure_lan=allow_insecure_lan)
+
+    monkeypatch.setattr(url_guard, "llm_url_ok", spy)
+
+    assistant._assert_base_url_ok({"provider": "ollama",
+                                   "base_url": "http://127.0.0.1:11434"})
+    assert calls == [("http://127.0.0.1:11434", False)]
+
+    # A blocked URL propagates the module's error wording, not a local message.
+    with pytest.raises(ValueError, match="refusing to reach that base URL"):
+        assistant._assert_base_url_ok({"provider": "ollama",
+                                       "base_url": "http://169.254.169.254"})
+
+
+def test_assert_base_url_ok_allows_a_blank_url():
+    """Empty base_url (e.g. the homeassistant Supervisor provider) is allowed by the
+    policy — nothing configured, nothing to reach."""
+    assistant._assert_base_url_ok({"provider": "homeassistant", "base_url": ""})
+    assistant._assert_base_url_ok({"provider": "homeassistant"})
+

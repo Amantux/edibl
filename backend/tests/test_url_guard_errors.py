@@ -9,6 +9,8 @@ EndpointUnreachable with code "connect_failed" — one attempt, reason scrubbed,
 and never labelled as a guard refusal.
 """
 import logging
+import socket
+import ssl
 
 import httpx
 import pytest
@@ -16,7 +18,7 @@ import pytest
 from app.services import assistant
 from app.services.url_guard import (GUARD_BLOCKED, GUARD_CONNECT_FAILED,
                                     EndpointUnreachable, GuardRejected,
-                                    assert_url_ok)
+                                    assert_url_ok, llm_url_ok)
 
 
 def _cfg(url="http://127.0.0.1:11434"):
@@ -39,8 +41,21 @@ def test_a_refused_base_url_is_a_typed_blocked_rejection():
     assert ei.value.code == GUARD_BLOCKED
 
 
+def test_an_unresolvable_host_is_not_a_guard_failure(monkeypatch):
+    """A getaddrinfo failure is neither a refusal nor a connect failure: the
+    guard passes the URL and the real request reports it, so the guard never
+    invents a verdict for a host that does not resolve right now."""
+    def _boom(host, port):
+        raise OSError("name resolution failed")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _boom)
+    assert llm_url_ok("http://no-such-host.invalid:11434") == (True, None)
+
+
 @pytest.mark.parametrize("exc", [httpx.ConnectError("Connection refused"),
-                                 httpx.ConnectTimeout("timed out")])
+                                 httpx.ConnectTimeout("timed out"),
+                                 ssl.SSLError("TLS handshake failed"),
+                                 TimeoutError("timed out")])
 def test_connect_failure_is_a_typed_connect_failed_signal(app, monkeypatch, exc):
     calls = []
 

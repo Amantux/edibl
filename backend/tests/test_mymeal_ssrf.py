@@ -187,6 +187,26 @@ def test_link_local_and_unspecified_are_refused_everywhere(addon, url, operator_
     assert not _ok(url, operator_set=operator_set), url
 
 
+def test_guard_reject_emits_a_structured_metric(addon, caplog):
+    """A refused sibling URL must leave the same structured trace as the LLM
+    base-URL guard — one metric sample plus one `metric ...` log line — and the
+    guard's own verdict (refuse) is unchanged."""
+    import logging as _logging
+
+    from app.services import metrics as metrics_svc
+
+    with caplog.at_level(_logging.INFO, logger="edibl.metrics"):
+        refusal = integrations._url_refusal("http://meta:8000")
+
+    assert refusal == "connected-app URL host is not allowed"
+    assert any("metric" in r.getMessage() and "url_guard" in r.getMessage()
+               and "ok=False" in r.getMessage() for r in caplog.records)
+    samples = metrics_svc.recent("url_guard")
+    assert samples, "a guard reject must be recorded in the metrics ring"
+    assert samples[-1]["kind"] == "url_guard"
+    assert samples[-1]["reason"] == "connected-app URL host is not allowed"
+
+
 def test_the_llm_opt_in_does_not_leak_into_the_sibling_guard(app, addon):
     urls = ("http://local-mymeal:8000", "http://lan-mymeal", "http://public-mymeal",
             "http://meta", "https://public-mymeal")

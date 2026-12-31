@@ -20,7 +20,9 @@ async function request(method, path, body, signal) {
   const ct = res.headers.get('content-type') || ''
   const data = ct.includes('application/json') ? await res.json() : await res.text()
   if (!res.ok) {
-    // `status` lets a caller tell "the server said no" from "we never reached it".
+    // `status` lets a caller tell "the server said no" from "we never reached it";
+    // `data` carries the parsed body so callers can branch on machine-readable
+    // error codes (e.g. Review's 409 changed_since_accept).
     throw Object.assign(new Error((data && data.error) || res.statusText), { status: res.status, data })
   }
   return data

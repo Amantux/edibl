@@ -21,6 +21,8 @@ import socket
 import httpx
 import pytest
 
+from _http import mock_client
+
 from app.services import integrations
 from app.services.url_guard import sibling_url_ok
 
@@ -74,9 +76,7 @@ def _capture(monkeypatch, status=200, body=None):
         seen.append((str(request.url), request.headers.get("authorization")))
         return httpx.Response(status, json=body or {"items": []})
 
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+    mock_client(monkeypatch, handler)
     return seen
 
 
@@ -230,9 +230,7 @@ def test_connection_errors_are_curated(addon, monkeypatch):
     def handler(request):
         raise httpx.ConnectError("[Errno 111] Connection refused to 172.30.33.5:8080")
 
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+    mock_client(monkeypatch, handler)
     res = integrations._get("http://local-mymeal:8080", "t", "/have")
     assert res["error"] == "connected app is unreachable"
 
@@ -251,3 +249,76 @@ def test_discovery_probe_uses_the_sibling_policy(addon, monkeypatch):
     assert integrations._probe_mymeal("meta", 80) == {
         "reachable": False, "status": None, "error": "not allowed"}
     assert calls == ["http://local-mymeal:8000/api/v1/status"]
+
+
+# --- Pinning (PR #80): the connect lands on a validated address -------------
+
+
+def test_private_lan_mymeal_url_follows_the_shared_baseline(monkeypatch, dns):
+    """myMeal keeps the DEFAULT flag-off policy: the owner's plain-HTTP LAN
+    opt-in (LLM_ALLOW_INSECURE_LAN) is deliberately NOT threaded into the
+    sibling guard, so plain-HTTP LAN sibling URLs are refused by the shared
+    https-required baseline exactly like an LLM one would be — refused at the
+    check, before any token-bearing client is built."""
+    opened = {"n": 0}
+
+    def spy(*a, **k):
+        opened["n"] += 1
+        raise AssertionError("httpx client built for a blocked URL")
+
+    monkeypatch.setattr(httpx, "Client", spy)
+
+    for url in ("http://192.168.1.9:8099", "http://10.0.0.5:8099",
+                "http://172.16.0.9:8099"):
+        res = integrations._get(url, "t", "/have")
+        assert res["configured"] is True and res["reachable"] is False, url
+        res2 = integrations._write("POST", url, "t", "/x", {})
+        assert res2["configured"] is True and res2["reachable"] is False, url
+    assert opened["n"] == 0   # blocked before any token-bearing request
+
+
+def test_sibling_request_is_refused_when_the_resolver_rebinds_to_loopback(monkeypatch):
+    """DNS rebinding against the sibling URL: check-time resolves public over
+    HTTPS (allowed, pinned), connect time resolves loopback (internal) → the
+    request is refused and never sent. The base URL is https because the merged
+    policy keeps public addresses HTTPS-only; the pinning is what stops the
+    rebind here (the check passes, the connect is refused)."""
+    import ipaddress
+    from app.services.url_guard import PinnedHTTPTransport
+
+    def fake(host, port=None, *a, **k):
+        try:
+            ipaddress.ip_address(host)
+            ip = "127.0.0.1"
+        except ValueError:
+            ip = "8.8.8.8"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))]
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
+    sent = {"n": 0}
+
+    class _FakePool:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def handle_request(self, req):
+            sent["n"] += 1
+            raise RuntimeError("should not be sent")
+
+    real_client = httpx.Client
+
+    def _client(*a, **k):
+        transport = PinnedHTTPTransport(pinned_ip="8.8.8.8", pinned_port=8099,
+                                        validated=["8.8.8.8"])
+        transport._pool = _FakePool()
+        return real_client(transport=transport, timeout=8,
+                           base_url="https://api.mymeal.com:8099")
+
+    monkeypatch.setattr(httpx, "Client", _client)
+
+    res = integrations._get("https://api.mymeal.com:8099", "tok", "/api/v1/recipes")
+    assert res["reachable"] is False   # refused, not sent
+    assert sent["n"] == 0

@@ -19,6 +19,8 @@ from urllib.parse import urlsplit
 
 import httpx
 import pytest
+
+from _http import mock_client
 from sqlalchemy import event
 
 from app.extensions import db
@@ -51,9 +53,7 @@ def wire(monkeypatch):
             "content": [{"type": "text", "text": "ok"}],
             "response": {"speech": {"plain": {"speech": "ok"}}}})
 
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+    mock_client(monkeypatch, handler)
     monkeypatch.setenv("SUPERVISOR_TOKEN", SUPERVISOR)
     return seen
 

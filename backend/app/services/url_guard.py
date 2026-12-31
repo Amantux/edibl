@@ -7,6 +7,21 @@ job options, Supervisor discovery),
 so this module is the single implementation every save path and point of use
 calls: validate_url decides, per call-site context (the table above it), and
 llm_url_ok / llm_target_ok / sibling_url_ok / assert_url_ok are thin wrappers.
+
+Policy: https anywhere; plain HTTP on loopback only (the single-box install);
+a plain-HTTP RFC1918 private-LAN base URL — the common self-hosted-Ollama
+case — needs the owner opt-in (LLM_ALLOW_INSECURE_LAN / add-on option
+llm_allow_insecure_lan). Public addresses stay HTTPS-only. Link-local (notably
+the cloud metadata endpoint 169.254.169.254 / fe80::) is always refused, and
+the opt-in never relaxes it.
+
+The host is resolved ONCE, every resolved address is validated, and the
+outbound client is pinned to the validated addresses (:func:`pinned_client`) —
+the socket connects to a validated IP while keeping the original host for the
+TLS SNI and the Host header, so a resolver that changed between the check and
+the connect (DNS rebinding) is refused at connect time. A host that cannot be
+resolved is still allowed through to the request (ADR-0001's documented
+residual): there is nothing to validate and nothing to pin.
 """
 from __future__ import annotations
 
@@ -14,7 +29,10 @@ import ipaddress
 import logging
 import os
 import socket
+from typing import Iterable
 from urllib.parse import urlsplit, urlparse
+
+import httpx
 
 # The ranges the owner opt-in (LLM_ALLOW_INSECURE_LAN) admits for plain HTTP:
 # the RFC1918 private LAN set. Deliberately not ipaddress.is_private, which is
@@ -213,6 +231,43 @@ def _never_allowed(addr):
             or (addr.is_reserved and not addr.is_loopback))
 
 
+def _check_url(url, *, context, allow_insecure_lan=False, operator_set=False,
+               is_base=True):
+    """Resolve ONCE and apply *context*'s policy: ``(error, parsed, host, addrs)``.
+
+    ``error`` is the curated refusal (None when the URL may be reached);
+    ``addrs`` are the addresses that were judged — exactly the ones
+    :func:`resolve_and_validate` hands back to pin at connect time. None when
+    there is nothing to check (a blank URL, or a host that does not resolve:
+    ADR-0001's documented pass-through).
+    """
+    label, appends_path = _CONTEXTS[context]
+    if is_base and appends_path:
+        err = _query_or_fragment_error(url, label)
+        if err:
+            return err, None, None, None
+    err, parsed, host, addrs = _parse_and_resolve(url, label)
+    if err or addrs is None:
+        return err, parsed, host, None
+    for addr in addrs:
+        if _never_allowed(addr):
+            return f"{label} host is not allowed", parsed, host, None
+    if parsed.scheme == "https":
+        return None, parsed, host, addrs
+    if context == "llm":
+        ok, err = _plain_http_llm(url, host, addrs, allow_insecure_lan)
+    elif context == "sibling":
+        ok, err = _plain_http_sibling(label, addrs, operator_set)
+    else:
+        nets = _SERVICE_NETWORKS[context]
+        ok = all(addr.is_loopback or any(addr in net for net in nets)
+                 for addr in addrs)
+        err = None if ok else (
+            f"plain HTTP {label}s are only allowed on loopback or a "
+            "private network; use https:// for a public host")
+    return (None if ok else err), parsed, host, (addrs if ok else None)
+
+
 def validate_url(url, *, context, allow_insecure_lan=False, operator_set=False,
                  is_base=True):
     """Return ``(ok, error)`` for an outbound URL under *context*'s policy.
@@ -223,32 +278,42 @@ def validate_url(url, *, context, allow_insecure_lan=False, operator_set=False,
     household's UI override (``sibling`` only). *is_base* is False for a
     redirect hop, which may carry a query string.
 
-    Checks the addresses the host resolves to now; the connection then
-    resolves again (no pinned connect — DNS rebinding is the accepted residual
-    of ADR-0007).
+    Checks the addresses the host resolves to now; callers that build the
+    outbound client themselves use :func:`resolve_and_validate` instead, which
+    returns those same judged addresses for the connect-time pin.
     """
-    label, appends_path = _CONTEXTS[context]
-    if is_base and appends_path:
-        err = _query_or_fragment_error(url, label)
-        if err:
-            return False, err
-    err, parsed, host, addrs = _parse_and_resolve(url, label)
-    if err or addrs is None:
-        return err is None, err
+    err, _parsed, _host, _addrs = _check_url(
+        url, context=context, allow_insecure_lan=allow_insecure_lan,
+        operator_set=operator_set, is_base=is_base)
+    return err is None, err
+
+
+def resolve_and_validate(url, *, context="llm", allow_insecure_lan=False,
+                         operator_set=False, is_base=True):
+    """Return ``(ok, pinned, error)``: the verdict plus the addresses to pin.
+
+    ``pinned`` is the list of validated address strings the outbound client
+    connects to (``None`` when there is nothing to pin: a blank URL falls back
+    to the configured default, and a host that does not resolve is passed
+    through — ADR-0001's documented residual — with the real request failing
+    later). The addresses are the very ones :func:`validate_url` judged: the
+    host is resolved once, every address is checked, and the pin makes the
+    connect land on a checked address instead of a re-resolved one (DNS
+    rebinding).
+    """
+    err, _parsed, _host, addrs = _check_url(
+        url, context=context, allow_insecure_lan=allow_insecure_lan,
+        operator_set=operator_set, is_base=is_base)
+    if err:
+        return False, None, err
+    if not addrs:
+        return True, None, None
+    pinned = []
     for addr in addrs:
-        if _never_allowed(addr):
-            return False, f"{label} host is not allowed"
-    if parsed.scheme == "https":
-        return True, None
-    if context == "llm":
-        return _plain_http_llm(url, host, addrs, allow_insecure_lan)
-    if context == "sibling":
-        return _plain_http_sibling(label, addrs, operator_set)
-    nets = _SERVICE_NETWORKS[context]
-    if all(addr.is_loopback or any(addr in net for net in nets) for addr in addrs):
-        return True, None
-    return False, (f"plain HTTP {label}s are only allowed on loopback or a "
-                   "private network; use https:// for a public host")
+        ip = str(addr)
+        if ip not in pinned:
+            pinned.append(ip)
+    return True, pinned, None
 
 
 def assert_url_ok(url, *, context):
@@ -482,3 +547,117 @@ def llm_hop_hook(base_url: str, allow_insecure_lan: bool = False):
             strip_credentials(request)
 
     return _hook
+
+
+class PinnedHTTPTransport(httpx.HTTPTransport):
+    """httpx transport that connects the socket to a pre-validated IP while keeping
+    the original host for the TLS SNI and the Host header.
+
+    :func:`resolve_and_validate` already resolved the LLM base URL host ONCE and
+    validated every address it resolved to; this transport makes the *outbound* request
+    actually land on one of those validated addresses instead of re-resolving at connect
+    time (the DNS-rebinding / poisoned-recursive-resolver hole). The Host header and the
+    TLS SNI both stay the ORIGINAL hostname, so the request is still name-addressed to
+    the pinned IP.
+    """
+
+    def __init__(
+        self,
+        pinned_ip: str,
+        pinned_port: int,
+        *,
+        host: str | None = None,
+        validated: Iterable[str] = (),
+        **httpx_kwargs,
+    ) -> None:
+        super().__init__(**httpx_kwargs)
+        addresses = tuple(validated)
+        if not addresses or pinned_ip not in addresses:
+            # Fail closed: never send outbound traffic to an address that was not
+            # validated in the first place.
+            raise ValueError(
+                f"refusing to pin outbound traffic to {pinned_ip!r}: "
+                f"not in the validated set {list(addresses)}"
+            )
+        self._pinned_ip = pinned_ip
+        self._pinned_port = pinned_port
+        self._host = (host or "").lower() or None
+        self._validated_addresses = addresses
+
+    @property
+    def pinned_address(self) -> str:
+        """The address outbound requests will connect to (always a validated address)."""
+        return self._pinned_ip
+
+    def _connect_address(self) -> str:
+        """Resolve the pinned address NOW — at connect time — and return it.
+
+        The address a socket would actually reach is re-derived from the resolver at
+        the moment of the connect, so a resolver that changed between the check
+        (:func:`resolve_and_validate`) and now (DNS rebinding / poisoned resolver) is
+        seen here and refused by the caller when it is not the validated address.
+        """
+        infos = socket.getaddrinfo(self._pinned_ip, self._pinned_port, type=socket.SOCK_STREAM)
+        addr = ipaddress.ip_address(infos[0][4][0])
+        # An IPv4-mapped IPv6 address connects to the real IPv4 on a dual-stack host,
+        # so test the mapped v4, not the v6 wrapper.
+        if addr.version == 6 and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        return str(addr)
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        url = request.url
+        if self._host is not None and (url.host or "").lower() != self._host:
+            # A redirect hop to another origin: the per-hop policy already
+            # re-validated it, and this pin names the BASE host's address —
+            # applying it here would deliver the hop to the wrong server.
+            return super().handle_request(request)
+        # The Host header keeps the ORIGINAL host (name-based virtual hosting),
+        # without any userinfo the URL may carry.
+        host_header = url.netloc.decode("ascii").rpartition("@")[2] or url.host
+        pinned_request = httpx.Request(
+            method=request.method,
+            url=url.copy_with(host=self._pinned_ip,
+                              port=url.port or (443 if url.scheme == "https" else 80)),
+            headers=request.headers,
+            content=request.content,
+            extensions={**request.extensions, "sni_hostname": url.host},
+        )
+        pinned_request.headers["Host"] = host_header
+        # Connect to the pinned IP; TLS SNI + Host stay the original hostname. The
+        # address we are about to reach must STILL be one of the validated ones —
+        # fail closed if the connect-time resolution moved elsewhere.
+        if self._connect_address() not in self._validated_addresses:
+            raise ValueError(
+                f"refusing to pin outbound traffic to {self._pinned_ip!r}: "
+                f"not in the validated set {list(self._validated_addresses)}"
+            )
+        return super().handle_request(pinned_request)
+
+
+def pinned_client(url, pinned_addresses, **client_kwargs) -> httpx.Client:
+    """Return an :class:`httpx.Client` that connects to a validated pinned address.
+
+    Thin factory over :class:`PinnedHTTPTransport`: the outbound client is built on a
+    transport that connects the socket to the validated IP while keeping the original
+    host for the TLS SNI and the Host header — i.e. the request goes to the address that
+    was validated, never to a re-resolved one.
+
+    Refuses (raises ``ValueError``) when there is no validated address to pin to or when
+    the address to pin to is not one of the validated addresses.
+    """
+    addresses = tuple(pinned_addresses or ())
+    if not addresses:
+        raise ValueError(
+            "refusing to make an outbound LLM request: no validated address to pin to"
+        )
+    parsed = urlparse(url) if url else None
+    port = parsed.port if (parsed is not None and parsed.port) else (
+        443 if (parsed is not None and parsed.scheme == "https") else 80
+    )
+    transport = PinnedHTTPTransport(
+        pinned_ip=addresses[0], pinned_port=port,
+        host=parsed.hostname if parsed is not None else None,
+        validated=addresses,
+    )
+    return httpx.Client(transport=transport, **client_kwargs)

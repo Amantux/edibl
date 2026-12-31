@@ -10,6 +10,8 @@ query string.
 import httpx
 import pytest
 
+from _http import mock_client
+
 from app.services import assistant, integrations
 from app.services.url_guard import llm_target_ok, llm_url_ok
 
@@ -59,9 +61,7 @@ def test_a_followed_redirect_with_a_query_string_works(monkeypatch):
             return httpx.Response(302, headers={"Location": "/api/chat?retry=1"})
         return httpx.Response(200, json={"message": {"content": "ok"}})
 
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+    mock_client(monkeypatch, handler)
     cfg = {"provider": "ollama", "base_url": "http://127.0.0.1:11434", "api_key": "",
            "model": "m", "timeout": 5}
     assert assistant._complete(cfg, "s", "u", purpose="chat") == "ok"

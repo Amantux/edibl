@@ -10,7 +10,8 @@ owner decision. A public host must use https, with or without the opt-in.
 
 IP literals throughout — no DNS involved. The fail-open branch for
 unresolvable hosts (http://llm.test) is deliberately NOT touched here; the
-existing suites pin it.
+existing suites pin it (ADR-0001 residual 2), and the PR's pinning test below
+uses a monkeypatched resolver of its own.
 """
 import logging
 

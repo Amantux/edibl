@@ -15,6 +15,8 @@ import socket
 import httpx
 import pytest
 
+from _http import mock_client
+
 from app.services import assistant
 from app.services.url_guard import HA_CORE_URL, llm_url_ok
 
@@ -49,9 +51,7 @@ def _capture(monkeypatch):
         return httpx.Response(200, json={"response": {"speech": {"plain": {
             "speech": "ok"}}}})
 
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+    mock_client(monkeypatch, handler)
     return seen
 
 
@@ -188,9 +188,7 @@ def test_a_supervisor_request_follows_no_redirect(app, addon, monkeypatch, targe
         seen.append(str(request.url))
         return httpx.Response(307, headers={"Location": target})
 
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+    mock_client(monkeypatch, handler)
     app.config.update(LLM_PROVIDER="homeassistant", LLM_ALLOW_INSECURE_LAN=True)
     with app.app_context(), pytest.raises(httpx.HTTPStatusError):
         assistant._complete(assistant._cfg(), "s", "u", purpose="chat")

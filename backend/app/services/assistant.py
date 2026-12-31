@@ -1361,30 +1361,37 @@ def _llm_overrides(gid=None):
 
 
 def _assert_base_url_ok(cfg, base_url=None,
-                        refused="refusing to reach that base URL") -> None:
+                        refused="refusing to reach that base URL") -> list | None:
     """SSRF guard at the point of USE for the LLM base URL.
 
-    The decision itself lives in url_guard.llm_url_ok; this helper applies it and
-    raises when the host is refused. llm_url_ok runs at save-time, in list_models
-    and in job opts — but the chat and completion paths built cfg via _cfg()
-    (which reads LLM_BASE_URL / add-on options directly) and posted to it with
-    the API key attached, never checking. An env/options link-local value
+    The decision itself lives in url_guard.validate_url; this helper applies it
+    and raises when the host is refused. The guard runs at save-time, in
+    list_models and in job opts — but the chat and completion paths built cfg via
+    _cfg() (which reads LLM_BASE_URL / add-on options directly) and posted to it
+    with the API key attached, never checking. An env/options link-local value
     therefore bypassed every other guard. Runs on every outbound call. Empty
-    base_url (the homeassistant provider uses the Supervisor) is allowed by
-    llm_url_ok.
+    base_url (the homeassistant provider uses the Supervisor) falls back to the
+    provider default below.
+
+    Returns the validated address strings the outbound client pins to
+    (url_guard.resolve_and_validate), or None when there is nothing to pin — a
+    host that does not resolve (ADR-0001's pass-through; the request fails
+    later).
 
     ``base_url`` overrides ``cfg["base_url"]`` (the async per-run AI server opt);
     ``refused`` names the refused target in the error, for that context.
     """
-    from .url_guard import llm_url_ok
+    from .url_guard import resolve_and_validate
     url = base_url if base_url is not None else (cfg.get("base_url") or "")
     # A blank value falls back to the provider's default base URL, so check
     # that default rather than waving the blank through (from #107).
     url = url or _DEFAULTS.get(cfg.get("provider") or "", ("", ""))[0]
-    ok, err = llm_url_ok(url,
-                         allow_insecure_lan=cfg.get("allow_insecure_lan", False))
+    ok, pinned, err = resolve_and_validate(
+        url, context="llm",
+        allow_insecure_lan=cfg.get("allow_insecure_lan", False))
     if not ok:
         raise GuardRejected(f"{refused}: {err}")
+    return pinned
 
 
 def _usage_of(data, provider):
@@ -1438,6 +1445,13 @@ def _llm_client(timeout, cfg):
     The Home Assistant provider follows none: its request carries the Supervisor
     token, and /core has no reason to send it to another Supervisor path.
 
+    The client is built on the pinned transport (url_guard.pinned_client): the
+    socket connects to one of the addresses the guard just validated, while the
+    Host header and TLS SNI keep the original host, so a resolver that changed
+    between the check and the connect (DNS rebinding) is refused. With nothing
+    to pin (a host that does not resolve) the plain client is used and the
+    request fails on its own.
+
     A connect failure (refused, TLS handshake, connect timeout) to the allowed
     endpoint becomes :class:`EndpointUnreachable` (code ``connect_failed``) with
     a scrubbed reason (from #114): one attempt, no retry. httpx maps connect-phase socket
@@ -1446,7 +1460,7 @@ def _llm_client(timeout, cfg):
     """
     import httpx
 
-    from .url_guard import EndpointUnreachable, llm_hop_hook
+    from .url_guard import EndpointUnreachable, llm_hop_hook, pinned_client
 
     def _explain_withheld_key(response):
         if response.status_code in (401, 403) and _unused_key(cfg):
@@ -1457,7 +1471,8 @@ def _llm_client(timeout, cfg):
             raise ModelNotFound(_no_such_model(cfg))
 
     extra = cfg.get("event_hooks") or {}     # a caller's own (services/food_web_search)
-    with httpx.Client(
+    pinned = _assert_base_url_ok(cfg)
+    client_kwargs = dict(
         timeout=timeout,
         follow_redirects=cfg["provider"] != "homeassistant",
         max_redirects=_LLM_MAX_REDIRECTS,
@@ -1467,7 +1482,10 @@ def _llm_client(timeout, cfg):
                          *extra.get("request", ())],
                      "response": [_explain_withheld_key, *extra.get("response", ()),
                                   _explain_missing_model]},     # reads the body: last
-    ) as client:
+    )
+    build = (pinned_client(cfg["base_url"], pinned, **client_kwargs)
+             if pinned and cfg["base_url"] else httpx.Client(**client_kwargs))
+    with build as client:
         try:
             yield client
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
@@ -1776,14 +1794,18 @@ def test_connection(provider=None, base_url=None, api_key=None):
         verdict["hint"] = ("Choose an AI provider (ollama, openai, or anthropic) "
                            "in Settings -> AI.")
         return verdict
-    if not guard_ok:
-        verdict["hint"] = guard_reason
-        return verdict
     if provider == "homeassistant":
         # Same handling as list_models: models are managed in Home Assistant's
         # Ollama integration, so there is no model list to fetch and nothing to
         # ping — the verdict reports that instead of claiming a connection.
+        # This path pings nothing, so the guard verdict (computed above and
+        # reported honestly in guard_ok/guard_reason) never gates here — the
+        # same shape as list_models, which returns this message without
+        # consulting the guard at all.
         verdict["hint"] = "Models are managed in Home Assistant's Ollama integration."
+        return verdict
+    if not guard_ok:
+        verdict["hint"] = guard_reason
         return verdict
     try:
         models = _fetch_models(cfg)
@@ -1995,14 +2017,13 @@ def _stream_openai_style(gid, user_messages, cfg, actions):
 # Single-shot completion (no tools) — powers receipt extraction and the Home
 # Assistant conversation relay. Works across every provider.
 # --------------------------------------------------------------------------- #
-def _complete(cfg, system, user, purpose):
+def _complete(cfg, system, user, purpose="chat"):
     """Return the model's text for one system+user prompt (no tool calling).
 
     ``purpose`` names WHY the caller is calling (classify, extract, placement, …)
     and labels the call in the household's usage ledger: every completion is
     metered through ``cfg['gid']`` via ai_usage, including providers that report
     no usage (homeassistant → 0 tokens, never dropped)."""
-    _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
     provider = cfg["provider"]
     with _llm_client(cfg["timeout"], cfg) as client:
         if provider == "ollama":
@@ -2148,8 +2169,6 @@ def _complete_vision(cfg, system, user, image_b64, media_type, purpose):
 
     ``purpose`` labels the call in the household's usage ledger, exactly as in
     ``_complete`` — a vision call is one billed call like any other."""
-    _assert_base_url_ok(cfg)  # SSRF: validate the base URL at point of use
-
     provider = cfg["provider"]
     with _llm_client(cfg["timeout"], cfg) as client:
         if provider == "ollama":

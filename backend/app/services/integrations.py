@@ -15,10 +15,26 @@ _TIMEOUT = 8.0        # real data fetches (recipes / plans)
 _PROBE_TIMEOUT = 1.5  # bounded probes during add-on discovery (matches myMeal)
 
 
-def _client(base_url, token):
-    import httpx
+def _client(base_url, token, operator_set=False):
+    from .url_guard import GuardRejected, pinned_client, resolve_and_validate
+    ok, pinned, err = resolve_and_validate(base_url or "", context="sibling",
+                                           operator_set=operator_set)
+    if not ok:
+        raise GuardRejected(f"refusing to reach that connected-app URL: {err}")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return httpx.Client(base_url=base_url.rstrip("/"), headers=headers, timeout=_TIMEOUT)
+    if not pinned:
+        # Nothing to pin (the host does not resolve): the request fails on its
+        # own, as before. ADR-0001 keeps that pass-through, LLM and sibling alike.
+        import httpx
+        return httpx.Client(base_url=base_url.rstrip("/"), headers=headers,
+                            timeout=_TIMEOUT)
+    # Outbound sibling traffic goes through the pinned transport: the socket
+    # connects to the validated address while the original host is kept for the
+    # TLS SNI / Host header (a rebound resolver cannot steer it elsewhere).
+    # base_url keeps the sibling's relative request paths working (the callers
+    # pass bare paths like "/api/v1/recipes").
+    return pinned_client(base_url, pinned, headers=headers, timeout=_TIMEOUT,
+                         base_url=base_url.rstrip("/"))
 
 
 def _url_refusal(base_url, operator_set=False):
@@ -56,7 +72,7 @@ def _get(base_url, token, path, params=None, operator_set=False, denied_hint=Non
     if refusal:
         return {"configured": True, "reachable": False, "error": refusal}
     try:
-        with _client(base_url, token) as c:
+        with _client(base_url, token, operator_set) as c:
             r = c.get(path, params=params or {})
             r.raise_for_status()
             return {"configured": True, "reachable": True, "data": r.json()}
@@ -76,7 +92,7 @@ def _write(method, base_url, token, path, payload=None, operator_set=False,
     if refusal:
         return {"configured": True, "reachable": False, "error": refusal}
     try:
-        with _client(base_url, token) as c:
+        with _client(base_url, token, operator_set) as c:
             r = c.request(method, path, json=payload)
             r.raise_for_status()
             return {"configured": True, "reachable": True,

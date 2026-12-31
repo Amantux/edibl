@@ -13,6 +13,8 @@ import logging
 import httpx
 import pytest
 
+from _http import mock_client
+
 from app.services import assistant
 from app.services.url_guard import (GUARD_BLOCKED, GUARD_CONNECT_FAILED,
                                     EndpointUnreachable, GuardRejected,
@@ -25,9 +27,7 @@ def _cfg(url="http://127.0.0.1:11434"):
 
 
 def _inject(monkeypatch, handler):
-    real_client = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real_client(
-        transport=httpx.MockTransport(handler), **k))
+    mock_client(monkeypatch, handler)
 
 
 def test_a_refused_base_url_is_a_typed_blocked_rejection():

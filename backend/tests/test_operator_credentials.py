@@ -13,6 +13,8 @@ Each test asserts on what actually left the process, for every reader.
 import httpx
 import pytest
 
+from _http import mock_client
+
 from app.services import assistant, integrations
 from app.services.url_guard import same_base_url
 
@@ -40,9 +42,7 @@ def wire(monkeypatch):
             "choices": [{"message": {"content": "ok"}}],
             "message": {"content": "ok"}, "content": [{"type": "text", "text": "ok"}]})
 
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+    mock_client(monkeypatch, handler)
     return seen
 
 

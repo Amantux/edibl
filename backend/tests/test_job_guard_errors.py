@@ -11,6 +11,8 @@ behaviours is merged.
 import httpx
 import pytest
 
+from _http import mock_client
+
 from app.extensions import db
 from app.models import Job, Product
 from app.services import enrich, jobs, tooling
@@ -72,9 +74,7 @@ def one_product(app, gid, monkeypatch):
 
 
 def _answer(monkeypatch, status, **kw):
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(lambda r: httpx.Response(status, **kw)), **k))
+    mock_client(monkeypatch, lambda r: httpx.Response(status, **kw))
 
 
 @pytest.mark.parametrize("kind", JOBS)

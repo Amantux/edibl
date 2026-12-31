@@ -10,6 +10,8 @@ import socket
 import httpx
 import pytest
 
+from _http import mock_client
+
 from app.services import assistant, food_web_search, jobs, openai_models, tooling
 from app.models import Job, Product
 from app.extensions import db
@@ -46,9 +48,7 @@ def vendor(monkeypatch):
             "choices": [{"message": {"role": "assistant", "content": "hi"}}],
             "message": {"content": "hi"}, "content": [{"type": "text", "text": "hi"}]})
 
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+    mock_client(monkeypatch, handler)
     return sent
 
 

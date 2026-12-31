@@ -11,6 +11,7 @@ import socket
 import struct
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -106,10 +107,16 @@ class Wire:
 
     def __call__(self, request):
         body = request.read().decode()
-        self.requests.append((str(request.url), dict(request.headers), body))
-        host, path = request.url.host, request.url.path
+        # The outbound client pins the socket to a validated address
+        # (url_guard.pinned_client), so the connection is addressed to an IP while
+        # the Host header keeps the name the request was addressed to — the name a
+        # real server answers on. Judge and record the request by that name.
+        netloc = request.headers.get("host") or request.url.netloc.decode()
+        url = f"{request.url.scheme}://{netloc}{request.url.raw_path.decode()}"
+        self.requests.append((url, dict(request.headers), body))
+        host, path = urlsplit(f"//{netloc}").hostname or "", request.url.path
         for part, answer in self.answers.items():
-            if part in str(request.url):
+            if part in url:
                 if isinstance(answer, Exception):
                     raise answer
                 answer = answer() if callable(answer) else answer
@@ -141,7 +148,9 @@ def wire(monkeypatch):
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda self, r: w(r))
     monkeypatch.setattr(socket, "getaddrinfo", lambda h, *a, **k: [
         (socket.AF_INET, socket.SOCK_STREAM, 6, "",
-         ("127.0.0.1" if h == "localhost" else "93.184.216.34", 443))])
+         # A literal address resolves to itself: the pinned transport re-reads the
+         # address it is about to connect to (url_guard.PinnedHTTPTransport).
+         ("127.0.0.1" if h in ("localhost", "127.0.0.1") else "93.184.216.34", 443))])
     return w
 
 

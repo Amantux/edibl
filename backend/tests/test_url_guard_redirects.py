@@ -17,6 +17,8 @@ import socket
 import httpx
 import pytest
 
+from _http import mock_client
+
 from app.services import assistant
 from app.services.url_guard import GUARD_BLOCKED, GuardRejected, llm_url_ok
 
@@ -61,9 +63,7 @@ def _run(monkeypatch, base, redirects, opt_in=False):
             return httpx.Response(status, headers={"Location": loc})
         return httpx.Response(200, json={"message": {"content": "ok"}})
 
-    real_client = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real_client(
-        transport=httpx.MockTransport(handler), **k))
+    mock_client(monkeypatch, handler)
     cfg = {"provider": "ollama", "base_url": base, "api_key": "tok", "model": "m",
            "timeout": 5, "allow_insecure_lan": opt_in}
     monkeypatch.setattr(assistant, "_ollama_headers",

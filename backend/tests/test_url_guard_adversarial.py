@@ -18,6 +18,8 @@ literal, so no test needs real DNS.
 import httpx
 import pytest
 
+from _http import mock_client
+
 from app.services import assistant
 from app.services.url_guard import llm_url_ok
 
@@ -141,9 +143,7 @@ def test_a_redirect_to_link_local_aborts_the_completion(monkeypatch):
         return httpx.Response(302, headers={
             "Location": "http://169.254.169.254/latest/meta-data/"})
 
-    real_client = httpx.Client
-    monkeypatch.setattr(httpx, "Client",
-                        lambda *a, **k: real_client(*a, transport=httpx.MockTransport(handler), **k))
+    mock_client(monkeypatch, handler)
     cfg = {"provider": "openai", "base_url": "https://api.openai.com/v1",
            "api_key": "k", "model": "x", "timeout": 5}
 

@@ -104,6 +104,14 @@ def test_a_private_lan_base_url_is_still_allowed(monkeypatch):
     assert called["url"].startswith("http://192.168.1.5:11434")
 
 
+def test_a_blank_base_url_with_a_public_default_is_allowed():
+    """A blank base_url falls back to the provider's configured default — and
+    that fallback goes through the same guard (from #107): here a public https
+    default (the provider default when nothing is configured) is allowed."""
+    assistant._assert_base_url_ok({"provider": "openai", "base_url": "",
+                                  "api_key": "***", "model": "x", "timeout": 5})
+
+
 def test_run_chat_refuses_a_plain_http_public_base_url(monkeypatch):
     # The core invariant at the point of use: plain HTTP to a PUBLIC host
     # never leaves the box — not even with the owner opt-in on, which admits

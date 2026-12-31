@@ -1346,6 +1346,11 @@ def _finish_cfg(cfg):
     return cfg
 
 
+def _provider_default(provider):
+    """The provider-default base URL — the fallback a blank setting resolves to."""
+    return _DEFAULTS.get(provider or "", ("", ""))[0]
+
+
 def _llm_overrides(gid=None):
     """UI-set (persisted) overrides for a household. Pass ``gid`` explicitly from a
     background job — the worker has an app context but NO request, so there is no
@@ -1371,9 +1376,9 @@ def _assert_base_url_ok(cfg, base_url=None,
     and in job opts — but the chat and completion paths built cfg via _cfg()
     (which reads LLM_BASE_URL / add-on options directly) and posted to it with
     the API key attached, never checking. An env/options link-local value
-    therefore bypassed every other guard. Runs on every outbound call. Empty
-    base_url (the homeassistant provider uses the Supervisor) is allowed by
-    llm_url_ok.
+    therefore bypassed every other guard. Runs on every outbound call. A BLANK
+    base_url falls back to the provider's configured default base URL, which is
+    checked too (the homeassistant provider uses the Supervisor).
 
     ``base_url`` overrides ``cfg["base_url"]`` (the async per-run AI server opt);
     ``refused`` names the refused target in the error, for that context.
@@ -1701,27 +1706,30 @@ def reset_settings(gid):
 def _fetch_models(cfg):
     """Query the provider for its available models. Best-effort; raises on error."""
     p = cfg["provider"]
+    base_url = cfg.get("base_url") or _provider_default(p)
     # Validate at the point of USE, before any HTTP client exists: the /assistant
     # settings endpoint guards what it saves, but a base URL supplied through the
     # environment or the add-on options never passes through there. HTTPS stays
     # the secure default; loopback is the single-box install; a plain-HTTP
     # private-LAN server (the common self-hosted Ollama case) needs the owner
-    # opt-in; link-local — the cloud metadata endpoint — is always refused.
+    # opt-in; link-local — the cloud metadata endpoint — is always refused. A
+    # BLANK base_url resolves to the provider default — the same URL the request
+    # below dials — and is checked by the same guard.
     _assert_base_url_ok(cfg)
 
     with _llm_client(min(cfg["timeout"], 15), cfg) as client:
         if p == "ollama":
-            r = client.get(cfg["base_url"] + "/api/tags", headers=_ollama_headers(cfg))
+            r = client.get(base_url + "/api/tags", headers=_ollama_headers(cfg))
             r.raise_for_status()
             return sorted(m["name"] for m in r.json().get("models", []) if m.get("name"))
         if p == "openai":
             h = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
-            r = client.get(cfg["base_url"] + "/models", headers=h)
+            r = client.get(base_url + "/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
         if p == "anthropic":
             h = {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"}
-            r = client.get(cfg["base_url"] + "/v1/models", headers=h)
+            r = client.get(base_url + "/v1/models", headers=h)
             r.raise_for_status()
             return sorted(m["id"] for m in r.json().get("data", []) if m.get("id"))
     return []

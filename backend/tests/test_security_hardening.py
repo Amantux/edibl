@@ -6,6 +6,9 @@ BEHAVIOUR (a request is not made, a traversal is refused, a secret is redacted)
 rather than the shape of the code, so a refactor that keeps the guarantee keeps
 the tests green.
 """
+import logging
+import socket
+
 import pytest
 
 from app.services.sanitize import safe_upstream_detail
@@ -114,6 +117,72 @@ def test_guard_allows_plain_http_lan_only_with_the_opt_in():
 def test_guard_refuses_unsafe_urls(url):
     ok, _err = llm_url_ok(url)
     assert not ok
+
+
+# --- SSRF: failure matrix for the https-for-non-local-hosts refusal -----------
+
+
+def _resolve_to(monkeypatch, ip):
+    """Point the guard's DNS resolution at ``ip`` so the matrix runs against
+    mocked addresses (no real lookups)."""
+    def _fake_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        # Same tuple shape socket.getaddrinfo returns — the guard reads the
+        # address off the end of the tuple (index 4 is the sockaddr).
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, port or 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
+
+
+@pytest.mark.parametrize("url, ip, expected_ok, expected_err", [
+    # Public host over plain http -> refused: https is required for public hosts.
+    ("http://public-llm.example.com:11434", "93.184.216.34", False,
+     "plain HTTP base URLs are not allowed for a public host; use https://"),
+    # Public host over https -> allowed (https is the required scheme for public hosts).
+    ("https://public-llm.example.com:11434", "93.184.216.34", True, None),
+    # Loopback over plain http -> allowed (the single-box self-hosted Ollama).
+    ("http://127.0.0.1:11434", "127.0.0.1", True, None),
+    # Private LAN over plain http -> refused by default: the owner opt-in
+    # (EDIBL_LLM_ALLOW_INSECURE_LAN) is what admits it — allowed-with-opt-in
+    # and the default refusal are both pinned in
+    # test_guard_allows_plain_http_lan_only_with_the_opt_in.
+    ("http://192.168.1.50:11434", "192.168.1.50", False,
+     "plain HTTP base URLs are only allowed on loopback/private LAN networks; "
+     "enable the owner option EDIBL_LLM_ALLOW_INSECURE_LAN (add-on option "
+     "llm_allow_insecure_lan) to allow plain HTTP on your local network"),
+    # Link-local (cloud metadata) over plain http -> refused, existing message.
+    ("http://169.254.169.254/latest/meta-data/", "169.254.169.254", False,
+     "base URL host is not allowed"),
+])
+def test_llm_url_ok_failure_matrix(url, ip, expected_ok, expected_err, monkeypatch):
+    # Hermetic: the operator override below must not be inherited from the
+    # environment this test runs in.
+    monkeypatch.delenv("EDIBL_ALLOW_INSECURE_HTTP", raising=False)
+    _resolve_to(monkeypatch, ip)
+    ok, err = llm_url_ok(url)
+    assert ok is expected_ok
+    assert err == expected_err
+
+
+def test_llm_url_ok_allows_public_http_with_operator_override(monkeypatch, caplog):
+    """EDIBL_ALLOW_INSECURE_HTTP=1 re-opens plain http for a public host, and logs a warning."""
+    _resolve_to(monkeypatch, "93.184.216.34")
+    monkeypatch.setenv("EDIBL_ALLOW_INSECURE_HTTP", "1")
+    with caplog.at_level(logging.WARNING, logger="app.services.url_guard"):
+        ok, err = llm_url_ok("http://public-llm.example.com:11434")
+    assert ok is True
+    assert err is None
+    assert "EDIBL_ALLOW_INSECURE_HTTP=1" in caplog.text
+
+
+def test_operator_override_never_reopens_link_local(monkeypatch):
+    """The override relaxes the plain-HTTP policy, not the never-allowed floor:
+    the cloud-metadata endpoint stays refused with it on (as with the LAN
+    opt-in — see docs/url-guard-threat-model.md)."""
+    _resolve_to(monkeypatch, "169.254.169.254")
+    monkeypatch.setenv("EDIBL_ALLOW_INSECURE_HTTP", "1")
+    ok, err = llm_url_ok("http://169.254.169.254/latest/meta-data/")
+    assert ok is False
+    assert err == "base URL host is not allowed"
 
 
 # --- SPA path traversal ------------------------------------------------------

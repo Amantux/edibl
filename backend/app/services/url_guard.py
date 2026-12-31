@@ -16,6 +16,8 @@ import os
 import socket
 from urllib.parse import urlsplit, urlparse
 
+from ..settings import parse_bool
+
 # The ranges the owner opt-in (LLM_ALLOW_INSECURE_LAN) admits for plain HTTP:
 # the RFC1918 private LAN set. Deliberately not ipaddress.is_private, which is
 # too broad (it also covers 100.64/10 carrier-grade NAT and friends).
@@ -169,7 +171,8 @@ def _query_or_fragment_error(url, label):
 #
 #   llm          plain HTTP: loopback; as an add-on exactly http://supervisor/core;
 #                a private network or 100.64/10 only with the owner opt-in
-#                (LLM_ALLOW_INSECURE_LAN). Key + prompts.
+#                (LLM_ALLOW_INSECURE_LAN); any other host only with the operator
+#                override (EDIBL_ALLOW_INSECURE_HTTP). Key + prompts.
 #   sibling      plain HTTP: loopback; as an add-on the add-on container range;
 #                other private networks only when operator-set. Bearer token +
 #                read-back to the household.
@@ -259,15 +262,44 @@ def assert_url_ok(url, *, context):
         raise GuardRejected(f"refusing to reach that {_CONTEXTS[context][0]}: {err}")
 
 
+def _allow_insecure_http() -> bool:
+    """The EDIBL_ALLOW_INSECURE_HTTP operator override (from #87).
+
+    Read with the settings contract's boolean parser, so the documented value
+    set and the guard cannot drift. An unparseable value reads as unset:
+    startup validation refuses it before the app runs, and the guard fails
+    closed rather than raising on a bad environment value.
+    """
+    raw = os.environ.get("EDIBL_ALLOW_INSECURE_HTTP", "")
+    if not raw.strip():
+        return False
+    try:
+        return parse_bool(raw)
+    except ValueError:
+        return False
+
+
 def _plain_http_llm(url, host, addrs, allow_insecure_lan):
     """LLM plain HTTP: the API key and the prompts ride on this connection.
 
     Loopback (the single-box install); running as an add-on, exactly the Home
     Assistant provider's fixed endpoint (trusted by URL, not address range);
-    a private network or Tailscale's 100.64/10 only with the owner opt-in."""
+    a private network or Tailscale's 100.64/10 only with the owner opt-in;
+    any other host only under the operator override EDIBL_ALLOW_INSECURE_HTTP
+    (the addresses validate_url never allows stay refused whatever it says)."""
     if all(addr.is_loopback for addr in addrs):
         return True, None
     if os.environ.get("SUPERVISOR_TOKEN") and is_ha_core_url(url):
+        return True, None
+    if _allow_insecure_http():
+        # Operator override: an insecure http endpoint may be configured
+        # deliberately (e.g. plain HTTP Ollama behind a TLS-terminating
+        # proxy). Their call — but say so in the log. Host only, never the
+        # path, query or userinfo.
+        _LOGGER.warning(
+            "EDIBL_ALLOW_INSECURE_HTTP=1 set: accepting plain-HTTP LLM base URL %s",
+            host,
+        )
         return True, None
     local = all(addr.is_loopback
                 or any(addr in net for net in _LLM_LOCAL_NETWORKS) for addr in addrs)

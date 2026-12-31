@@ -335,6 +335,13 @@ FIELDS: tuple[Field, ...] = (
           "Tailscale uses. Off by default — HTTPS is required for public "
           "hosts, and link-local (cloud metadata) is always refused.",
           ha_option="llm_allow_insecure_lan"),
+    Field("ALLOW_INSECURE_HTTP", parse_bool, False,
+          "Operator override for the SSRF guard: accept a plain-HTTP LLM base "
+          "URL for any host, including a publicly reachable one (e.g. an "
+          "endpoint behind a TLS-terminating proxy). Off by default — with it "
+          "on, prompts and the API key travel unencrypted. Link-local (cloud "
+          "metadata) addresses stay refused; the narrower LAN opt-in "
+          "EDIBL_LLM_ALLOW_INSECURE_LAN is separate."),
     Field("LLM_API_KEY", as_str, "", "API key for the configured LLM provider. "
           "Only sent to EDIBL_LLM_BASE_URL, or that provider's default when "
           "blank; a base URL set in the UI needs its own key.",

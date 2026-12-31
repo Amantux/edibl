@@ -28,6 +28,7 @@ GROUPS = [
                   "MIN_PASSWORD_LENGTH", "WORKER_ENABLED", "SEED_DEFAULTS"]),
     ("Network & proxy", ["PORT", "CORS_ORIGINS", "PROXY_HOPS", "RATELIMIT_ENABLED"]),
     ("LLM assistant", ["LLM_PROVIDER", "LLM_BASE_URL", "LLM_ALLOW_INSECURE_LAN",
+                       "ALLOW_INSECURE_HTTP",
                        "LLM_API_KEY", "LLM_MODEL",
                        "LLM_AGENT_ID", "LLM_TIMEOUT", "LLM_MAX_STEPS",
                        "AI_CONFIDENCE_THRESHOLD", "OLLAMA_SEARCH_KEY"]),

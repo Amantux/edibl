@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, nextTick } from 'vue'
 import { api } from '../api'
 import { dataChanged } from '../live'
 import { ui } from '../ui'
@@ -23,18 +23,66 @@ async function load() {
 }
 const acting = ref([])
 const isActing = (id) => acting.value.includes(id)
-function drop(s, list) { list.value = list.value.filter(x => x.id !== s.id) }
-async function accept(s, list) {
+
+// Per-card DOM anchors: the list element and the heading (both cards' headings
+// are programmatically focusable so focus always lands somewhere real).
+const catUl = ref(null)
+const catHead = ref(null)
+const cluUl = ref(null)
+const cluHead = ref(null)
+const pageHead = ref(null)
+
+// Accessible name for a row's action buttons: begins with the visible label text
+// (WCAG 2.5.3 label-in-name) and names the row's subject. A categorize suggestion
+// with no product (the API can return one) omits the product part — never 'undefined'.
+function actionName(s, verb) {
+  if (s.kind === 'cluster') return `${verb} suggestion for family "${s.label}" (${(s.members || []).length} items)`
+  return s.product ? `${verb} suggestion for ${s.product.name}: ${s.label}` : `${verb} suggestion: ${s.label}`
+}
+
+function cardOf(kind) {
+  return kind === 'cluster'
+    ? { list: clusters, ul: cluUl, head: cluHead, otherList: categorize, otherUl: catUl }
+    : { list: categorize, ul: catUl, head: catHead, otherList: clusters, otherUl: cluUl }
+}
+
+// Remove the row, then move focus to the next actionable row — the next row, or
+// the previous one when the removed row was last. When this card just emptied
+// (its heading unmounts with it), focus crosses to the other card's first row,
+// or the page heading when the queue is now empty. Focus must never fall to
+// <body>: the clicked button's DOM node is gone with the row.
+async function drop(s) {
+  const card = cardOf(s.kind)
+  const ids = card.list.value.map(x => x.id)
+  const i = ids.indexOf(s.id)
+  const targetId = i < 0 ? null : (ids[i + 1] ?? ids[i - 1] ?? null)
+  card.list.value = card.list.value.filter(x => x.id !== s.id)
+  await nextTick()
+  let el = null
+  if (targetId != null && card.ul.value) {
+    const li = Array.from(card.ul.value.children).find(n => n.dataset.id === String(targetId))
+    el = li && li.querySelector('.rr-btns button')
+  }
+  if (!el && card.head.value) el = card.head.value
+  if (!el && card.otherList.value.length && card.otherUl.value) {
+    const li = card.otherUl.value.firstElementChild
+    el = li && li.querySelector('.rr-btns button')
+  }
+  if (!el && pageHead.value) el = pageHead.value
+  if (el) el.focus()
+}
+
+async function accept(s) {
   if (isActing(s.id)) return
   acting.value = [...acting.value, s.id]
-  try { const r = await api.post(`/suggestions/${s.id}/accept`); dataChanged(); drop(s, list); ui.success(`Applied “${r.label}”.`) }
+  try { const r = await api.post(`/suggestions/${s.id}/accept`); dataChanged(); await drop(s); ui.success(`Applied “${r.label}”.`) }
   catch (e) { ui.error(e.message || 'Could not apply.') }
   finally { acting.value = acting.value.filter(x => x !== s.id) }
 }
-async function reject(s, list) {
+async function reject(s) {
   if (isActing(s.id)) return
   acting.value = [...acting.value, s.id]
-  try { await api.post(`/suggestions/${s.id}/reject`); dataChanged(); drop(s, list) }
+  try { await api.post(`/suggestions/${s.id}/reject`); dataChanged(); await drop(s) }
   catch (e) { ui.error(e.message || 'Could not reject.') }
   finally { acting.value = acting.value.filter(x => x !== s.id) }
 }
@@ -44,7 +92,7 @@ onMounted(load)
 
 <template>
   <div class="page">
-    <h1>Review suggestions</h1>
+    <h1 ref="pageHead" tabindex="-1">Review suggestions</h1>
     <MatchFoodsPrompt />
 
     <div v-if="loading" class="card"><p class="muted">Loading…</p></div>
@@ -52,46 +100,52 @@ onMounted(load)
       <p class="muted">Couldn’t load suggestions. <a href="#" @click.prevent="load">Try again</a>.</p>
     </div>
     <div v-else-if="!categorize.length && !clusters.length" class="card empty">
-      <div class="empty-ico">🗂️</div>
+      <div class="empty-ico" aria-hidden="true">🗂️</div>
       <p>No category or family suggestions right now. Run <router-link to="/settings">Auto-categorize products</router-link> or
         <router-link to="/settings">Propose families</router-link> in Settings — confident categories
         apply automatically, and anything less certain shows up here.</p>
     </div>
     <template v-else>
       <div v-if="categorize.length" class="card">
-        <h2 style="margin-top:0">Product categories ({{ categorize.length }})</h2>
-        <div v-for="s in categorize" :key="s.id" class="review-row">
-          <div class="rr-main">
-            <strong>{{ s.product?.name || '—' }}</strong>
-            <span class="muted" v-if="s.product"> ({{ s.product.category }})</span>
-            <span style="opacity:.6"> → </span><span class="pill">{{ s.label }}</span>
-            <span class="muted rr-meta"> · {{ pct(s.confidence) }}%<span v-if="s.rationale"> · {{ s.rationale }}</span></span>
-          </div>
-          <div class="rr-btns">
-            <button class="secondary" :disabled="isActing(s.id)" @click="accept(s, categorize)">Accept</button>
-            <button class="ghost" :disabled="isActing(s.id)" @click="reject(s, categorize)">Reject</button>
-          </div>
-        </div>
+        <h2 ref="catHead" tabindex="-1" style="margin-top:0">Product categories ({{ categorize.length }})</h2>
+        <ul ref="catUl" class="review-list" role="list">
+          <li v-for="s in categorize" :key="s.id" class="review-row" :data-id="s.id">
+            <div class="rr-main">
+              <strong>{{ s.product?.name || '—' }}</strong>
+              <span class="muted" v-if="s.product"> ({{ s.product.category }})</span>
+              <span style="opacity:.6" aria-hidden="true"> → </span><span class="pill">{{ s.label }}</span>
+              <span class="muted rr-meta"> · {{ pct(s.confidence) }}%<span v-if="s.rationale"> · {{ s.rationale }}</span></span>
+            </div>
+            <div class="rr-btns">
+              <button class="secondary" :disabled="isActing(s.id)" :aria-label="actionName(s, 'Accept')" @click="accept(s)">Accept</button>
+              <button class="ghost" :disabled="isActing(s.id)" :aria-label="actionName(s, 'Reject')" @click="reject(s)">Reject</button>
+            </div>
+          </li>
+        </ul>
       </div>
 
       <div v-if="clusters.length" class="card">
-        <h2 style="margin-top:0">Families ({{ clusters.length }})</h2>
-        <div v-for="s in clusters" :key="s.id" class="review-row cluster">
-          <div class="rr-head">
-            <strong class="rr-main">{{ s.label }} <span class="muted" style="font-weight:400;font-size:.85rem">· {{ (s.members || []).length }} products</span></strong>
-            <div class="rr-btns">
-              <button class="secondary" :disabled="isActing(s.id)" @click="accept(s, clusters)">Accept &amp; group</button>
-              <button class="ghost" :disabled="isActing(s.id)" @click="reject(s, clusters)">Reject</button>
+        <h2 ref="cluHead" tabindex="-1" style="margin-top:0">Families ({{ clusters.length }})</h2>
+        <ul ref="cluUl" class="review-list" role="list">
+          <li v-for="s in clusters" :key="s.id" class="review-row cluster" :data-id="s.id">
+            <div class="rr-head">
+              <strong class="rr-main">{{ s.label }} <span class="muted" style="font-weight:400;font-size:.85rem">· {{ (s.members || []).length }} products</span></strong>
+              <div class="rr-btns">
+                <button class="secondary" :disabled="isActing(s.id)" :aria-label="actionName(s, 'Accept & group')" @click="accept(s)">Accept &amp; group</button>
+                <button class="ghost" :disabled="isActing(s.id)" :aria-label="actionName(s, 'Reject')" @click="reject(s)">Reject</button>
+              </div>
             </div>
-          </div>
-          <div class="muted rr-members">{{ (s.members || []).map(m => m.name).join(', ') }}</div>
-        </div>
+            <div class="muted rr-members">{{ (s.members || []).map(m => m.name).join(', ') }}</div>
+          </li>
+        </ul>
       </div>
     </template>
   </div>
 </template>
 
 <style scoped>
+.review-list { list-style:none; margin:0; padding:0; }
+h1:focus, h2:focus { outline:none; }
 .review-row {
   display:flex; justify-content:space-between; align-items:center; gap:12px;
   padding:10px 0; border-bottom:1px solid var(--border, #e5e7eb);

@@ -1,0 +1,867 @@
+{
+  "version": 1,
+  "format": "edibl/trust-boundaries/v1",
+  "human_doc": "docs/trust-boundaries.md",
+  "data_stores": [
+    {
+      "id": "jwt_signing_secret",
+      "label": "JWT signing secret (stateless tokens)"
+    },
+    {
+      "id": "api_tokens",
+      "label": "Long-lived API keys (machine clients)"
+    },
+    {
+      "id": "integration_token",
+      "label": "HA companion integration token"
+    },
+    {
+      "id": "chat_content",
+      "label": "Chat / session content (stateless per request)"
+    },
+    {
+      "id": "stock_product_records",
+      "label": "Stock / product records"
+    }
+  ],
+  "boundaries": [
+    {
+      "id": "browser_to_api",
+      "label": "Browser -> API (JWT bearer)",
+      "auth": "JWT bearer from localStorage['edibl_token']; Home Assistant ingress peer 172.30.32.2 via X-Remote-User-* headers; EDIBL_DISABLE_AUTH single-tenant fallback"
+    },
+    {
+      "id": "mcp_client_to_mcp_server",
+      "label": "MCP client -> MCP server (SSE + bearer)",
+      "auth": "Bearer EDIBL_MCP_SERVER_TOKEN or API key with scope mcp/full; read-only refused; fail-closed via EDIBL_MCP_EXPOSE_EXTERNAL"
+    },
+    {
+      "id": "service_to_db",
+      "label": "Service -> DB",
+      "auth": "EDIBL_DATABASE_URL or SQLite inside DATA_DIR; WAL + FK; shared Postgres via EDIBL_USE_SHARED_POSTGRES"
+    },
+    {
+      "id": "addon_to_backend",
+      "label": "Addon -> backend",
+      "auth": "Ingress Supervisor peer 172.30.32.2 via X-Remote-User-* plus integration API key (scope full)"
+    }
+  ],
+  "data_destinations": [
+    {
+      "id": "jwt_signing_secret",
+      "db_columns": [],
+      "env_vars": [
+        "EDIBL_SECRET_KEY",
+        "EDIBL_SECRET_KEY_FILE",
+        "EDIBL_JWT_HOURS"
+      ],
+      "logs": [
+        "redacted (backend/app/logsafe.py redaction backstop + backend/app/settings.py redacted())"
+      ],
+      "mcp_responses": []
+    },
+    {
+      "id": "api_tokens",
+      "db_columns": [
+        "api_tokens.token_hash",
+        "api_tokens.hint",
+        "api_tokens.scope",
+        "api_tokens.access",
+        "api_tokens.last_used_at",
+        "api_tokens.user_id",
+        "api_tokens.group_id"
+      ],
+      "env_vars": [
+        "EDIBL_MCP_SERVER_TOKEN",
+        "EDIBL_MCP_API_TOKEN",
+        "EDIBL_MCP_EXPOSE_EXTERNAL",
+        "EDIBL_MCP_DEBUG_TOOLS"
+      ],
+      "logs": [
+        "raw token never logged; token_hash in DB; audit lines to instance log (backend/app/edibl_mcp.py _audit)"
+      ],
+      "mcp_responses": []
+    },
+    {
+      "id": "integration_token",
+      "db_columns": [
+        "api_tokens.token_hash",
+        "api_tokens.hint",
+        "api_tokens.scope"
+      ],
+      "env_vars": [],
+      "logs": [
+        "never logged"
+      ],
+      "mcp_responses": []
+    },
+    {
+      "id": "chat_content",
+      "db_columns": [],
+      "env_vars": [
+        "EDIBL_LLM_PROVIDER",
+        "EDIBL_LLM_BASE_URL",
+        "EDIBL_LLM_API_KEY",
+        "EDIBL_LLM_MODEL",
+        "EDIBL_LLM_AGENT_ID",
+        "EDIBL_LLM_TIMEOUT",
+        "EDIBL_LLM_MAX_STEPS",
+        "EDIBL_AI_CONFIDENCE_THRESHOLD",
+        "EDIBL_OLLAMA_SEARCH_KEY"
+      ],
+      "logs": [
+        "scrubbed (backend/app/logsafe.py)"
+      ],
+      "mcp_responses": []
+    },
+    {
+      "id": "stock_product_records",
+      "db_columns": [
+        "stock_lots.product_id",
+        "stock_lots.location_id",
+        "stock_lots.quantity",
+        "stock_lots.unit",
+        "stock_lots.storage_method",
+        "stock_lots.package_state",
+        "stock_lots.state",
+        "stock_lots.quantity_kind",
+        "stock_lots.provenance",
+        "stock_lots.confidence",
+        "stock_lots.purchase_date",
+        "stock_lots.opened_date",
+        "stock_lots.expiry_date",
+        "stock_lots.expiry_estimated",
+        "stock_lots.best_by",
+        "stock_lots.use_by",
+        "stock_lots.expiry_basis",
+        "stock_lots.expiry_confidence",
+        "stock_lots.cost",
+        "stock_lots.currency",
+        "stock_lots.source",
+        "stock_lots.lot_code",
+        "stock_lots.finished",
+        "stock_lots.notes",
+        "stock_lots.attrs",
+        "stock_lots.created_by",
+        "stock_lots.group_id",
+        "inventory_events.type",
+        "inventory_events.at",
+        "inventory_events.actor_user_id",
+        "inventory_events.source_app",
+        "inventory_events.idempotency_key",
+        "inventory_events.reason",
+        "inventory_events.src_position_id",
+        "inventory_events.dst_position_id",
+        "inventory_events.delta_value",
+        "inventory_events.delta_unit",
+        "inventory_events.state_changes",
+        "inventory_events.confidence",
+        "inventory_events.provenance",
+        "inventory_events.reversal_of",
+        "inventory_events.summary",
+        "inventory_events.group_id"
+      ],
+      "env_vars": [],
+      "logs": [],
+      "mcp_responses": [
+        "MCP tool results over SSE (backend/edibl_mcp.py)"
+      ]
+    }
+  ],
+  "untrusted_egress": [
+    {
+      "id": "llm_assistant",
+      "label": "User chat content -> external AI provider",
+      "note": "Out of operator-review scope; destructive tool actions stay behind human-in-the-loop guards.",
+      "destinations": {
+        "env_vars": [
+          "EDIBL_LLM_PROVIDER",
+          "EDIBL_LLM_BASE_URL",
+          "EDIBL_LLM_API_KEY",
+          "EDIBL_LLM_MODEL",
+          "EDIBL_LLM_AGENT_ID",
+          "EDIBL_LLM_TIMEOUT",
+          "EDIBL_LLM_MAX_STEPS"
+        ],
+        "logs": [
+          "scrubbed (backend/app/logsafe.py)"
+        ],
+        "mcp_responses": []
+      }
+    },
+    {
+      "id": "llm_web_search",
+      "label": "Product enrichment -> hosted Ollama web search",
+      "destinations": {
+        "env_vars": [
+          "EDIBL_OLLAMA_SEARCH_KEY",
+          "EDIBL_LLM_BASE_URL",
+          "EDIBL_LLM_MODEL"
+        ],
+        "logs": [],
+        "mcp_responses": []
+      }
+    },
+    {
+      "id": "barcode_lookup",
+      "label": "Barcode -> Open Food Facts / UPCitemdb",
+      "destinations": {
+        "env_vars": [
+          "EDIBL_BARCODE_LOOKUP",
+          "EDIBL_BARCODE_DB_URL",
+          "EDIBL_BARCODE_DB_KEY"
+        ],
+        "logs": [],
+        "mcp_responses": []
+      }
+    },
+    {
+      "id": "companion_apps",
+      "label": "Edibl -> companion apps (myMeal / HomeHoard)",
+      "destinations": {
+        "env_vars": [
+          "EDIBL_MYMEAL_URL",
+          "EDIBL_MYMEAL_TOKEN",
+          "EDIBL_HOMEHOARD_URL",
+          "EDIBL_HOMEHOARD_TOKEN"
+        ],
+        "logs": [],
+        "mcp_responses": []
+      }
+    }
+  ],
+  "routes": [
+    {
+      "method": "DELETE",
+      "path": "/api/v1/assistant/settings"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/locations/<location_id>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/plan/<item_id>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/products/<product_id>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/products/<product_id>/food-identity"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/reservations/<res_id>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/shopping/<item_id>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/stock/<lot_id>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/tokens/<token_id>"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/units/<unit_id>"
+    },
+    {
+      "method": "GET",
+      "path": "/"
+    },
+    {
+      "method": "GET",
+      "path": "/<path:path>"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/assistant/config"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/assistant/job-settings"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/assistant/metrics"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/assistant/settings"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/concepts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/cook/suggestions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/dashboard"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/dashboard/expiring"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/dashboard/freezer"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/dashboard/lifecycle"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/dashboard/runout"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/dashboard/wine"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/db-target"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/diagnostics"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/export"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/export/backup.db"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/export/stock.csv"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ha/sensors"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/have"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/integrations/mymeal"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/integrations/mymeal/discover/debug"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/integrations/status"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/inventory/events"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/jobs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/jobs/<job_id>"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/locations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/locations/<location_id>"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/locations/<location_id>/path"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/me"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/meta"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/plan"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/products"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/products/<product_id>"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/products/<product_id>/food-identity"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/products/<product_id>/insights"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/products/autocomplete"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/products/barcode/<code>"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/products/suggestions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ready"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/reservations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/shopping"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/shopping/export"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/shopping/reorder"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/status"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/stock"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/stock/<lot_id>"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/stock/<lot_id>/insights"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/stock/detections"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/stock/grouped"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/stock/insights"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/stock/match"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/stock/resolve"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/suggestions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tokens"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/units"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/users/self"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/assistant/chat"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/assistant/chat/stream"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/assistant/models"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/assistant/undo"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/concepts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/cook/recipe/<recipe_id>"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/cook/recipe/<recipe_id>/shop"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ha/notify"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/import"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/integrations/mymeal/discover"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/integrations/mymeal/plan"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/integrations/mymeal/pull"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/integrations/mymeal/sync-units"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/integrations/mymeal/test"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/inventory/events/<event_id>/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/inventory/reconciliations/<batch_id>/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/inventory/transformations/<batch_id>/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/jobs/<kind>"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/locations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/locations/<location_id>/describe"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/locations/<location_id>/reconcile"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/migrate/postgres"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/plan/check"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/plan/clear"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/plan/cook"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/plan/order"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/products"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/products/<product_id>/describe"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/products/backfill-families"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/reservations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/shopping"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/shopping/suggest"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/<lot_id>/adjust"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/<lot_id>/consume"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/<lot_id>/freeze"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/<lot_id>/move"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/<lot_id>/open"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/<lot_id>/split"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/<lot_id>/thaw"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/<lot_id>/unconsume"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/bulk"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/butcher"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/classify"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/consume"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/detect"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/detections/<det_id>/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/detections/<det_id>/dismiss"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/detections/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/extract"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/merge"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/stock/transform"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/suggestions/<sugg_id>/accept"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/suggestions/<sugg_id>/reject"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tokens"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/units"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/units/seed-defaults"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/users/login"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/users/register"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/assistant/chat-settings"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/assistant/job-settings"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/assistant/settings"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/concepts/<concept_id>"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/integrations/mymeal"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/locations/<location_id>"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/products/<product_id>"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/products/<product_id>/food-identity"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/shopping/<item_id>"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/stock/<lot_id>"
+    }
+  ],
+  "tools": [
+    "add_stock",
+    "add_to_shopping_list",
+    "adjust_stock",
+    "bulk_add_stock",
+    "check_recipe",
+    "debug_diagnostics",
+    "debug_error_summary",
+    "debug_metrics",
+    "debug_recent_logs",
+    "delete_stock",
+    "describe_product",
+    "do_i_have",
+    "expiring_soon",
+    "food_insights",
+    "freeze_stock",
+    "freezer_inventory",
+    "grouped_stock",
+    "ingest_meal_plan",
+    "make_from",
+    "move_stock",
+    "open_stock",
+    "order_shortfall",
+    "plan_status",
+    "record_consumption",
+    "reorder_suggestions",
+    "runout_forecast",
+    "search_products",
+    "shopping_list",
+    "split_stock",
+    "thaw_stock",
+    "update_stock",
+    "use_stock",
+    "whats_in_stock",
+    "wine_cellar"
+  ],
+  "env_vars": [
+    "EDIBL_AI_CONFIDENCE_THRESHOLD",
+    "EDIBL_ALLOW_REGISTRATION",
+    "EDIBL_BARCODE_DB_KEY",
+    "EDIBL_BARCODE_DB_URL",
+    "EDIBL_BARCODE_LOOKUP",
+    "EDIBL_CORS_ORIGINS",
+    "EDIBL_CURRENCY",
+    "EDIBL_DATABASE_URL",
+    "EDIBL_DATA_DIR",
+    "EDIBL_DEBUG",
+    "EDIBL_DISABLE_AUTH",
+    "EDIBL_FRONTEND_DIST",
+    "EDIBL_HOMEHOARD_TOKEN",
+    "EDIBL_HOMEHOARD_URL",
+    "EDIBL_JWT_HOURS",
+    "EDIBL_LLM_AGENT_ID",
+    "EDIBL_LLM_API_KEY",
+    "EDIBL_LLM_BASE_URL",
+    "EDIBL_LLM_MAX_STEPS",
+    "EDIBL_LLM_MODEL",
+    "EDIBL_LLM_PROVIDER",
+    "EDIBL_LLM_TIMEOUT",
+    "EDIBL_LOG_LEVEL",
+    "EDIBL_MAX_UPLOAD_MB",
+    "EDIBL_MCP_API",
+    "EDIBL_MCP_API_TOKEN",
+    "EDIBL_MCP_DEBUG_TOOLS",
+    "EDIBL_MCP_ENABLED",
+    "EDIBL_MCP_EXPOSE_EXTERNAL",
+    "EDIBL_MCP_HOST",
+    "EDIBL_MCP_PORT",
+    "EDIBL_MCP_SERVER_TOKEN",
+    "EDIBL_MIGRATE_FROM_SQLITE",
+    "EDIBL_MIN_PASSWORD_LENGTH",
+    "EDIBL_MYMEAL_TOKEN",
+    "EDIBL_MYMEAL_URL",
+    "EDIBL_OLLAMA_SEARCH_KEY",
+    "EDIBL_PORT",
+    "EDIBL_POSTGRES_PROVISION_TOKEN",
+    "EDIBL_PROXY_HOPS",
+    "EDIBL_RATELIMIT_ENABLED",
+    "EDIBL_SECRET_KEY",
+    "EDIBL_SEED_DEFAULTS",
+    "EDIBL_SLOW_REQUEST_MS",
+    "EDIBL_USE_SHARED_POSTGRES",
+    "EDIBL_WORKER_ENABLED"
+  ]
+}

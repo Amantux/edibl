@@ -25,6 +25,10 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
+      - name: Trust boundaries manifest check
+        # docs/trust-boundaries.manifest is the machine-checkable checklist: a
+        # new Flask route / MCP tool / env var that is not listed fails here.
+        run: python3 tools/check_trust_boundaries.py
       - name: Install & test
         working-directory: backend
         run: |

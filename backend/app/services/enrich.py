@@ -18,6 +18,9 @@ from flask import current_app
 from .url_guard import GuardRejected
 
 _LOGGER = logging.getLogger("edibl.enrich")
+# Fixed public Ollama-hosted endpoint (no user-controlled host ever reaches this
+# URL), so there is no user-input SSRF surface at this call site; the user-influenced
+# synthesis path goes through assistant._complete → url_guard instead.
 _SEARCH_URL = "https://ollama.com/api/web_search"
 _TIMEOUT = 20.0
 # Barcode-aggregator/listing hosts — real product pages should rank ahead of these.

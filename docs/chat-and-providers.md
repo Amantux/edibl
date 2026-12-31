@@ -104,6 +104,43 @@ true streaming path.
   blocks link-local / cloud-metadata (169.254.x, IPv4-mapped, fe80::); allows
   loopback + LAN. Enforced on save and on the model-probe.
 
+### Residual risks & accepted limitations (outbound URL guard)
+
+The authoritative account of accepted residuals, and of the policy amendments
+that superseded the original 2026-11-27 text, is the threat-model ADR
+(`docs/url-guard-threat-model.md`, Revision 1). Every operator- or owner-supplied
+outbound URL — the LLM base URL, the connected-app URL, the MCP API URL, the
+barcode DB and the provisioning candidates — is decided by
+`url_guard.validate_url` under its call-site context. The operator-facing summary
+of what the guard deliberately leaves open:
+
+- **DNS rebinding** — every check resolves the host afresh via `socket.getaddrinfo`,
+  so a name re-pointed at a link-local / loopback address after a check is caught by
+  the next check. Accepted residual: a rebinding landing between one check and the
+  following request is not fully mitigated without resolver pinning.
+- **Unresolvable hosts** — a host that cannot be resolved passes validation (there is
+  nothing to refuse) and the real request simply fails, which callers already surface
+  as a friendly "provider unreachable" error.
+- **Redirect hops** — httpx follows a redirect chain, so the base-URL check alone
+  would not cover it. Redirects stay enabled for the LLM client (bar the Home
+  Assistant provider, which is pinned to the Supervisor origin) and every hop is
+  instead re-validated immediately before it is sent (`url_guard.llm_hop_hook`, an
+  httpx request event hook): a hop may not leave a public base URL for any private or
+  local address, may not land on loopback or the Home Assistant network unless the
+  base URL is local of that same kind, chains are capped at five hops, and every
+  credential-bearing header is dropped when a hop changes origin
+  (`same_origin` / `strip_credentials`).
+- **Userinfo** — userinfo in a stored base URL (`http://user@host/`) is not part of
+  the address policy: the guard judges the host like any other, and
+  credential-bearing headers are dropped from every hop that changes origin
+  (`strip_credentials`).
+- **IPv6** — IPv4-mapped IPv6 addresses (`::ffff:127.0.0.1`,
+  `::ffff:169.254.169.254`) are unwrapped before the loopback / link-local / private
+  checks run, so mapped forms are refused too.
+
+These are the deliberate, enumerated gaps in the guard's policy; no further case
+is intentionally left unfixed.
+
 ### The one variation to know
 
 - **HomeHoard: instance-global** config (an `AppSetting` KV store), editable only

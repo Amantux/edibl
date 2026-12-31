@@ -16,6 +16,8 @@ import os
 import socket
 from urllib.parse import urlsplit, urlparse
 
+import httpx
+
 # The ranges the owner opt-in (LLM_ALLOW_INSECURE_LAN) admits for plain HTTP:
 # the RFC1918 private LAN set. Deliberately not ipaddress.is_private, which is
 # too broad (it also covers 100.64/10 carrier-grade NAT and friends).
@@ -333,6 +335,14 @@ def sibling_url_ok(url, operator_set=False):
     return validate_url(url, context="sibling", operator_set=operator_set)
 
 
+def sibling_target_ok(url, operator_set=False):
+    """(ok, error) for one request target of a sibling call — the same policy as
+    :func:`sibling_url_ok`, but the URL is the one actually sent, so it may carry a
+    query string (``/api/v1/recipes?q=milk``); only a base URL may not."""
+    return validate_url(url, context="sibling", operator_set=operator_set,
+                        is_base=False)
+
+
 # --- Per-hop redirect policy -------------------------------------------------
 #
 # The base URL is validated at the point of USE (llm_url_ok above, plus
@@ -482,3 +492,50 @@ def llm_hop_hook(base_url: str, allow_insecure_lan: bool = False):
             strip_credentials(request)
 
     return _hook
+
+
+# --- Connect-time check ------------------------------------------------------
+#
+# The call-site checks above resolve a name once; the socket then resolves it
+# again, so a name re-bound between the two (DNS rebinding) would reach an
+# address no check ever saw (the residual validate_url documents). A client that
+# mounts :class:`GuardedTransport` closes that: the addresses are judged inside
+# the transport, on the way to the socket.
+
+
+class UrlBlockedError(GuardRejected):
+    """The target failed the guard at the moment of the request — it was never
+    sent. A :class:`GuardRejected`, so callers that curate refusals need no new
+    branch; the message names no path, query or userinfo."""
+
+
+class GuardedTransport(httpx.BaseTransport):
+    """Connect-time form of the guard: judge the address about to be used, then
+    hand the request to the real transport.
+
+    *validate* is the policy for the call site, in its request-target form —
+    ``sibling_target_ok`` / ``llm_target_ok`` (or a partial of one): the URL
+    judged is the one actually sent, so its query string is no base-URL error.
+    A refusal raises :class:`UrlBlockedError` before the socket is asked to
+    connect.
+
+    A failure AFTER the verdict (connection refused, TLS, connect timeout)
+    propagates as itself: nothing was refused, so it is not a refusal and the
+    caller reports it as unreachable — ``EndpointUnreachable`` in the assistant,
+    ``_curated_error`` for a sibling. Never a silent fallback.
+    """
+
+    def __init__(self, validate, inner=None):
+        self._validate = validate
+        # httpx>=0.28 HTTPTransport takes no `timeout` kwarg (the client owns it,
+        # via the per-request extensions) — pass only what it accepts.
+        self._inner = inner if inner is not None else httpx.HTTPTransport()
+
+    def handle_request(self, request):
+        ok, err = self._validate(str(request.url))
+        if not ok:
+            raise UrlBlockedError(f"refusing to reach that URL: {err}")
+        return self._inner.handle_request(request)
+
+    def close(self):
+        self._inner.close()

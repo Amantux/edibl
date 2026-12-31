@@ -40,9 +40,17 @@ def wire(monkeypatch):
             "choices": [{"message": {"content": "ok"}}],
             "message": {"content": "ok"}, "content": [{"type": "text", "text": "ok"}]})
 
+    # The mock answers at the socket: it is the client's transport, and also the
+    # inner of a guarded one (the connected-app client mounts GuardedTransport,
+    # which builds its inner from httpx.HTTPTransport), so the guard still runs.
+    mock = httpx.MockTransport(handler)
     real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda *a, **k: mock)
+
+    def client(**k):
+        k.setdefault("transport", mock)
+        return real(**k)
+    monkeypatch.setattr(httpx, "Client", client)
     return seen
 
 

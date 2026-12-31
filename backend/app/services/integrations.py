@@ -15,10 +15,20 @@ _TIMEOUT = 8.0        # real data fetches (recipes / plans)
 _PROBE_TIMEOUT = 1.5  # bounded probes during add-on discovery (matches myMeal)
 
 
-def _client(base_url, token):
+def _client(base_url, token, operator_set=False):
     import httpx
+
+    from .url_guard import GuardedTransport, sibling_target_ok
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return httpx.Client(base_url=base_url.rstrip("/"), headers=headers, timeout=_TIMEOUT)
+    # The guard rides on the transport, so the address is judged again at connect
+    # time (a name re-bound since the call-site check is refused, not reached) and
+    # the bearer token only ever rides a request the guard allowed. It judges the
+    # target actually sent (a query string is fine); redirects are not followed: a
+    # sibling answering 3xx is not a sibling call.
+    return httpx.Client(
+        base_url=base_url.rstrip("/"), headers=headers, timeout=_TIMEOUT,
+        transport=GuardedTransport(
+            lambda url: sibling_target_ok(url, operator_set=operator_set)))
 
 
 def _url_refusal(base_url, operator_set=False):
@@ -42,6 +52,12 @@ def _curated_error(exc, denied_hint=None):
     *denied_hint* replaces it when the app refused us for want of a credential
     we deliberately did not send (_mymeal_conn)."""
     import httpx
+
+    from .url_guard import GuardRejected
+    if isinstance(exc, GuardRejected):
+        # A refusal, not a failure to reach it: the guard's reason names no path,
+        # query, userinfo or address, so it is what the household is told.
+        return str(exc) or "connected app is not allowed"
     if isinstance(exc, httpx.HTTPStatusError):
         if denied_hint and exc.response.status_code in (401, 403):
             return denied_hint
@@ -56,7 +72,7 @@ def _get(base_url, token, path, params=None, operator_set=False, denied_hint=Non
     if refusal:
         return {"configured": True, "reachable": False, "error": refusal}
     try:
-        with _client(base_url, token) as c:
+        with _client(base_url, token, operator_set) as c:
             r = c.get(path, params=params or {})
             r.raise_for_status()
             return {"configured": True, "reachable": True, "data": r.json()}
@@ -76,7 +92,7 @@ def _write(method, base_url, token, path, payload=None, operator_set=False,
     if refusal:
         return {"configured": True, "reachable": False, "error": refusal}
     try:
-        with _client(base_url, token) as c:
+        with _client(base_url, token, operator_set) as c:
             r = c.request(method, path, json=payload)
             r.raise_for_status()
             return {"configured": True, "reachable": True,

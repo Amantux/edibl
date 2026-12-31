@@ -3,6 +3,164 @@
 All notable changes to the Edibl add-on. The patch version is **auto-bumped by
 CI** on every release push, so Home Assistant always sees an update.
 
+## Unreleased
+
+**Important if anyone in your home has an allergy or a diet: Edibl no longer takes one
+food for another.** Until now, "Milk" in your stock covered a recipe that asked for soya
+milk, "Butter" covered vegan butter, and "Oat Milk" covered milk. The meal plan said you
+had it, and cooking took it from your stock. (#161)
+
+Now there are three answers:
+
+- **Have it:** it is the same food. Size, cut, colour, grade, origin and well-known brands
+  make no difference: "Whole milk" is milk, and "Soy milk" is soya milk.
+- **Missing:** what you have is another food. Edibl names it: "You have Milk; the recipe
+  asks for soya milk." It goes on the shopping list with that note.
+- **Check:** Edibl does not know a word in the name, often a brand: "You have Moo Whole
+  Milk. Does it count as milk?" It is not counted, taken or put on the shopping list.
+
+**You answer each question once.** Tap "Yes" or "No" in the meal plan, or after cooking a
+recipe. Edibl remembers it for that product and that ingredient, for your whole household.
+
+- **It is only about that one product.** Another milk is asked about by itself.
+- **What you buy is still stored as what it is.** If gluten-free bread counts as white bread
+  for you, new white bread does not become gluten-free bread.
+- **You can change it.** Open the product in Stock: it says "Counts as milk" or "Not milk".
+- **If something important differs, Edibl says so and asks a second time**, for example
+  "Butter doesn’t say it is vegan". That second yes can only be given on Edibl's own screens,
+  not by the assistant or another app.
+- **An AI app that uses Edibl through MCP can save your answer too.** Edibl cannot check there
+  that it asked you, so the product then says "answered through MCP".
+- **Nobody's answer is replaced unseen.** If somebody answered while your page was open, Edibl
+  tells you instead of saving yours.
+- **If you change the product's name, brand, group or food, or its label's allergens change,**
+  Edibl asks again.
+
+**At first you will see questions you did not get before**, mostly for brands Edibl does not know.
+Filling in the product's brand answers many of them. The same rule applies when you cook or
+use something up, in the assistant, in MCP, in Home Assistant, and when myMeal asks Edibl
+whether you have something. (Using something up from myMeal's own assistant still picks by
+part of the name, until myMeal is updated.) A product's
+group no longer makes it that food: "Oat Milk" in the group "Milk" is not milk.
+
+Two things of one name are kept as two products when the brand or group says they differ:
+"Milk" by Oatly is no longer filed under your ordinary "Milk". Stock that was filed together
+before stays together, so check products like that once.
+
+**Edibl can only judge what you wrote down.** A plant drink saved as just "Milk", with no
+brand or group, still counts as milk. The same goes for any special version saved under an
+ordinary name. A brand helps, but Edibl knows only some makers of special foods. For foods
+that often have such a version (milk, butter, mince, bread, beer, wine, sugar, salt, coffee
+and others) it asks about a brand it does not know. For other foods, such as jam, cereal, tea
+or soup, it does not ask. So write what matters in the name: "Gluten-free cereal".
+
+**The add buttons on the Stock page open the form again.** Typing "add butter" there and
+pressing Enter now always shows the form first, and no longer adds butter by itself. Two
+quick taps on Add no longer add the item twice.
+
+**Allergy fix: a product could wrongly say that its label declares no allergens.** Barcodes
+that a shop prints itself, as on ham from the counter, are no longer looked up, because the
+answer was about another shop's item. A product that got its allergens that way now says that
+it has not been screened, so please read its label. Nutrition and serving size that came from
+another shop's item stay for now, even if you change the barcode. A label that is saved while
+Edibl looks up the same product is also kept now.
+
+**"Look it up" also offers a description** for a food you add yourself. It is a few plain words
+from the packet's category on Open Food Facts, and it goes into the form only when you choose it.
+
+**"Suggest a description" writes a fuller one**, if you have set up an AI provider: what the food
+is and what it is used for. It runs only when you press it and costs a little each time. It sends
+the name and brand, nothing else. Nobody has checked the text, so it says so. Edibl shows it only
+if it is made of plain food and cooking words. "Put my description back" returns your own text.
+
+**OpenAI shuts down `gpt-4o-mini` on 14 January 2027, so Edibl now uses `gpt-6-luna`.**
+OpenAI also shuts down `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` that day.
+
+- **You use OpenAI and never chose a model:** nothing to do. `gpt-6-luna` costs less per
+  token. If you entered token prices under AI usage, they are now $0.10 in and $0.50 out.
+- **You chose one of those models,** in Settings or in the add-on option `llm_model`:
+  Edibl keeps your choice. Settings shows a warning below it. Before that date,
+  select **Use gpt-6-luna** there, then **Save**.
+- **Your base URL is another server,** such as LiteLLM or Azure: nothing changes. Without
+  a chosen model, Edibl still asks it for `gpt-4o-mini`. If that server passes requests
+  on to OpenAI, see the documentation.
+- **When a provider says it has no such model,** Edibl now tells you so, and which setting
+  to change. **Update existing data** stops with that message.
+
+**Give the weight of one item or one pack.** Tell Edibl what one clove or one tin weighs,
+and it can use that when a recipe asks for grams and you count pieces, or the other way round.
+
+**"Look it up" finds a weight for you.** It is in the forms where you enter one. It checks
+the packet's text and Edibl's own list of foods first, which is free. If barcode lookup is on,
+that sends the barcode to Open Food Facts.
+
+- **"Search the web" and "Read a label photo" use your AI provider and cost a little each
+  time.** They run only when you press them. The search sends the name, brand and barcode;
+  the photo button sends only the photo.
+- Each number shows where it comes from. Nothing is saved until you choose it and save the
+  form, and it counts as an estimate until you type your own.
+
+**Allergy fix, for new scans.** If a label's allergen list says "200 grams flour", that is
+now read as wheat and gluten. It was read as "gram flour", which is made of chickpeas.
+Raisins, currants, sultanas and more dried fruit now say "May contain" sulfites. Labels rarely
+write their allergens this way, so you will probably notice nothing. Products that you scanned
+before keep what they say, and matched foods and their weights do not change.
+
+**AI keys now stay with the server they were saved for.** Edibl keeps one server and
+key per provider, for chat and for each background task. Switching provider and back
+no longer mixes them up, and a key you save from now on is sent only to the server
+you saved it for.
+
+**If you have only ever used one AI provider in Edibl, on one server, you have nothing
+to do.** That includes your own base URL. Otherwise, check these:
+
+- **You have ever switched provider or server, for chat or a background task.** Check
+  each key and base URL in Settings. Edibl cannot always tell that an older key belongs
+  elsewhere, and then keeps using it as before:
+  - you switched the provider but never gave it a new key;
+  - you switched away from your own server and back, and the base URL was lost. The key
+    is then used with the provider's default server;
+  - you used one key, then changed only the base URL.
+
+  Enter the right base URL and key together.
+- **You have used more than one provider.** Older versions did not record which server
+  a key was for. These keys are not used until you confirm them:
+  - a key for any provider other than the one chat uses now, including when a
+    background task relies on it;
+  - a background task's own key;
+  - chat's own key, if chat's provider comes from the add-on options, or if the key
+    dates from before Edibl kept one key per provider.
+- **Chat or a task is set to Home Assistant, and you used another provider before.**
+  The earlier keys and base URL are kept, but not used until you confirm them.
+- **A key is clearly from another provider**, such as an `sk-ant-…` key saved under
+  OpenAI. It is not used until you confirm it.
+
+  To confirm, open **Settings → Chat assistant** or **AI for background tasks**, select
+  the provider and check the base URL. If Edibl offers an address from an earlier
+  version, answer that first. Then press **Use it for …**, or enter the key again.
+- **A background task was set to "Same as chat" but still had its own server or key.**
+  It now really uses chat's.
+
+From now on, if you change a base URL to another server, enter the key again. Settings
+tells you when a key is not used, and which server it is for. If you save keys with a
+script, send `baseUrl` with `apiKey` when the provider uses a custom server. If the
+add-on's `llm_base_url` changed while Settings was open, reload the page before you
+enter a key.
+
+**Keys in the add-on options** (these already apply since 1.6.47):
+
+- **You typed a base URL or picked a provider in Edibl, but the key is in the
+  add-on options (`llm_api_key`).** That key is now sent only to the add-on's own
+  `llm_provider` and `llm_base_url`. Enter the key in **Settings → Chat assistant →
+  API key**, or set the provider and base URL in the add-on options too. A server
+  that needs no key keeps working.
+- **You typed the myMeal URL in Edibl, but its token comes from
+  `EDIBL_MYMEAL_TOKEN`.** Enter the token next to the URL in **Settings → myMeal**.
+
+New in this version: **if you picked a different provider in Edibl than the add-on's
+`llm_provider`**, the add-on's `llm_base_url` is no longer used for it. Enter the address
+in **Settings → Chat assistant → Base URL**.
+
 ## 1.6.0 — Stable release
 
 A stability milestone bringing this cycle's work together.

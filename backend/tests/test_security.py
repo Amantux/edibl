@@ -65,9 +65,8 @@ def test_whole_db_endpoints_require_instance_admin(app):
 
 
 def test_assistant_base_url_blocks_link_local_ssrf(app, auth_client):
-    """The user-supplied LLM base URL can't point at link-local (cloud metadata)
-    or at any internal address (loopback / private LAN) — only public hosts pass.
-    """
+    """The user-supplied LLM base URL can't point at link-local (cloud metadata),
+    but a local Ollama URL is still allowed."""
     for url in ("http://169.254.169.254/latest/meta-data/",   # plain metadata IP
                 "http://[::ffff:169.254.169.254]/",           # IPv4-mapped bypass
                 "ftp://169.254.169.254/",                     # non-http scheme
@@ -79,12 +78,7 @@ def test_assistant_base_url_blocks_link_local_ssrf(app, auth_client):
     assert auth_client.put("/api/v1/assistant/settings",
                            json={"baseUrl": "http://\x80host/"}).status_code in (200, 422)
 
-    # An internal address (loopback / private LAN) is refused too.
-    bad_local = auth_client.put("/api/v1/assistant/settings",
-                                json={"baseUrl": "http://127.0.0.1:11434"})
-    assert bad_local.status_code == 422
-
-    # A public provider URL is still allowed.
+    # A local Ollama URL is still allowed.
     good = auth_client.put("/api/v1/assistant/settings",
-                           json={"baseUrl": "https://api.openai.com/v1"})
+                           json={"provider": "ollama", "baseUrl": "http://127.0.0.1:11434"})
     assert good.status_code == 200

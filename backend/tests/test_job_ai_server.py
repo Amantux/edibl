@@ -26,14 +26,16 @@ def test_an_unset_area_still_means_same_as_chat(app, auth_client, monkeypatch, g
         assert cfg["base_url"] == "http://fast-box:11434"
 
 
-def test_a_job_can_point_at_its_own_server(app, auth_client, monkeypatch, gid):
+def test_a_job_can_point_at_its_own_server(app, auth_client, gid):
+    """A per-job LAN server is honoured — with the owner opt-in, since a
+    plain-HTTP LAN address is exactly the case the opt-in exists for."""
 
+    app.config["LLM_ALLOW_INSECURE_LAN"] = True
     with app.app_context():
         st.set_job_settings(gid, enrich={"provider": "ollama", "model": "qwen3:4b",
-                                         "baseUrl": "http://async-box:11434"})
-        _chat_cfg(monkeypatch)
+                                         "baseUrl": "http://192.168.1.50:11434"})
         cfg = assistant.job_cfg(gid, "enrich", {})
-        assert cfg["base_url"] == "http://async-box:11434"
+        assert cfg["base_url"] == "http://192.168.1.50:11434"
         assert cfg["model"] == "qwen3:4b"
 
 
@@ -97,26 +99,28 @@ def test_a_blank_apikey_on_resave_keeps_the_stored_one(app, auth_client, gid):
     """Sends apiKey="" explicitly, which is what a form does when the field is
     left empty — omitting it instead would never exercise the rule."""
     auth_client.put("/api/v1/assistant/job-settings",
-                    json={"enrich": {"apiKey": "sk-keep-me"}})
+                    json={"enrich": {"provider": "ollama", "apiKey": "sk-keep-me"}})
     auth_client.put("/api/v1/assistant/job-settings",
                     json={"enrich": {"model": "other", "apiKey": ""}})
 
     with app.app_context():
-        assert st.job_override(gid, "enrich")["api_key"] == "sk-keep-me"
+        assert assistant.job_cfg(gid, "enrich")["api_key"] == "sk-keep-me"
 
 
 def test_clearing_the_async_key_is_explicit(app, auth_client, gid):
-    auth_client.put("/api/v1/assistant/job-settings", json={"enrich": {"apiKey": "sk-gone"}})
+    auth_client.put("/api/v1/assistant/job-settings",
+                    json={"enrich": {"provider": "ollama", "apiKey": "sk-gone"}})
     auth_client.put("/api/v1/assistant/job-settings", json={"enrich": {"clearApiKey": True}})
 
     with app.app_context():
-        assert st.job_override(gid, "enrich")["api_key"] is None
+        assert assistant.job_cfg(gid, "enrich")["api_key"] == ""
 
 
 # --- the URL guard ----------------------------------------------------------
 
 @pytest.mark.parametrize("bad", [
     "http://169.254.169.254",          # cloud metadata
+    "http://8.8.8.8/v1",               # public host over plain HTTP
     "file:///etc/passwd",
     "not-a-url",
 ])
@@ -136,10 +140,49 @@ def test_an_unsafe_server_supplied_per_run_is_refused_at_use(app, auth_client, m
     assert "not allowed" in str(ei.value)
 
 
-def test_a_private_lan_server_is_refused(auth_client):
-    """Loopback / private LAN are internal addresses — refused under the
-    broadened guard, on save and at the point of use."""
+def test_a_private_lan_server_needs_the_opt_in(app, auth_client):
+    """Self-hosting on the LAN is the entire use case — behind the owner opt-in
+    (LLM_ALLOW_INSECURE_LAN). Default off: the save is refused with a message
+    that names the switch."""
     r = auth_client.put("/api/v1/assistant/job-settings",
                         json={"enrich": {"provider": "ollama",
                                          "baseUrl": "http://192.168.1.50:11434"}})
     assert r.status_code == 422
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in r.get_json()["error"]
+
+    app.config["LLM_ALLOW_INSECURE_LAN"] = True
+    r = auth_client.put("/api/v1/assistant/job-settings",
+                        json={"enrich": {"provider": "ollama",
+                                         "baseUrl": "http://192.168.1.50:11434"}})
+    assert r.status_code == 200
+    assert r.get_json()["enrich"]["baseUrl"] == "http://192.168.1.50:11434"
+
+
+def test_the_opt_in_never_admits_a_public_host(app, auth_client):
+    """The opt-in admits local networks only — a public http base URL stays a
+    422 even with it on. https is the only way to a public host."""
+    app.config["LLM_ALLOW_INSECURE_LAN"] = True
+    r = auth_client.put("/api/v1/assistant/job-settings",
+                        json={"enrich": {"provider": "ollama",
+                                         "baseUrl": "http://8.8.8.8/v1"}})
+    assert r.status_code == 422
+    # The opt-in would not change this verdict, so it is not suggested.
+    assert "use https://" in r.get_json()["error"]
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" not in r.get_json()["error"]
+
+
+def test_a_cgnat_tailscale_server_needs_the_opt_in_too(app, auth_client):
+    """100.64.0.0/10 is the peer space Tailscale assigns — plain HTTP there
+    rides the same owner opt-in as the RFC1918 LAN."""
+    r = auth_client.put("/api/v1/assistant/job-settings",
+                        json={"enrich": {"provider": "ollama",
+                                         "baseUrl": "http://100.64.0.1:11434"}})
+    assert r.status_code == 422
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in r.get_json()["error"]
+
+    app.config["LLM_ALLOW_INSECURE_LAN"] = True
+    r = auth_client.put("/api/v1/assistant/job-settings",
+                        json={"enrich": {"provider": "ollama",
+                                         "baseUrl": "http://100.64.0.1:11434"}})
+    assert r.status_code == 200
+    assert r.get_json()["enrich"]["baseUrl"] == "http://100.64.0.1:11434"

@@ -7,11 +7,11 @@ meat cut/weight, …) live in StockLot.attrs (JSON) so the schema stays flexible
 import hashlib
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import (String, Text, Float, Numeric, Boolean, DateTime, ForeignKey, JSON,
-                        Integer, Index, UniqueConstraint, text)
+from sqlalchemy import (String, Text, Float, Numeric, Boolean, Date, DateTime,
+                        ForeignKey, JSON, Integer, Index, UniqueConstraint, text)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..extensions import db
@@ -54,6 +54,7 @@ class Group(IDMixin, TimestampMixin, db.Model):
     events = relationship("InventoryEvent", back_populates="group", cascade="all, delete-orphan")
     acquisition_lots = relationship("AcquisitionLot", cascade="all, delete-orphan")
     concepts = relationship("FoodConcept", cascade="all, delete-orphan")
+    own_foods = relationship("OwnFood", cascade="all, delete-orphan")
     reservations = relationship("Reservation", cascade="all, delete-orphan")
     detections = relationship("Detection", cascade="all, delete-orphan")
     jobs = relationship("Job", back_populates="group", cascade="all, delete-orphan")
@@ -300,10 +301,129 @@ class Product(IDMixin, TimestampMixin, db.Model):
     # provider ids that a rebuild can legitimately re-point.
     food_key_dataset_version: Mapped[str] = mapped_column(
         String(64), default="", server_default="")
+    # When a person looked at the reference foods and said none of them is this
+    # product (gochujang is not in the dataset), so the "Match foods" screen stops
+    # asking. NULL = not answered. Never an identity: `food_key` stays "" and
+    # nothing that converts or matches reads this. Choosing or clearing resets it.
+    food_match_dismissed_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True)
     notes: Mapped[str] = mapped_column(Text, default="")
     group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
     group = relationship("Group", back_populates="products")
     stock = relationship("StockLot", back_populates="product", cascade="all, delete-orphan")
+    # The household's own food this product is, if it is one. Only ever within the
+    # product's household: a key of another's finds nothing.
+    own_food = relationship(
+        "OwnFood", viewonly=True, uselist=False,
+        primaryjoin="and_(foreign(Product.food_key) == OwnFood.food_key,"
+                    " Product.group_id == OwnFood.group_id)")
+
+
+    # What one tin (or jar, or bag) of this product weighs, as entered: `pack_unit` is
+    # which, "" for not given. Net and drained are different facts and stay apart.
+    pack_unit: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    pack_net: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+    pack_drained: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+    pack_weight_unit: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    # {"net"|"drained": {title, url, quote, caution}} for a weight accepted from a lookup, which
+    # is an estimate. One each, because they can come from different pages.
+    pack_found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # What one clove or slice of its food weighs, in this household only.
+    item_weights = relationship(
+        "FoodItemWeight", viewonly=True, order_by="FoodItemWeight.item",
+        primaryjoin="and_(foreign(FoodItemWeight.food_key) == Product.food_key,"
+                    " FoodItemWeight.group_id == Product.group_id)")
+    # The answers go with the product they are about.
+    same_food_answers = relationship("SameFoodAnswer", cascade="all, delete-orphan")
+
+
+OWN_FOOD_PREFIX = "own:"
+
+
+class OwnFood(TimestampMixin, db.Model):
+    """A food the household described because the reference dataset lacks it.
+
+    `food_key` is the primary key AND what `Product.food_key` stores. See
+    services.own_foods, the only writer."""
+    __tablename__ = "own_foods"
+    __table_args__ = (UniqueConstraint("group_id", "name_key",
+                                       name="uq_own_foods_group_name"),)
+    food_key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    name_key: Mapped[str] = mapped_column(String(255))    # own_foods.name_key
+    description: Mapped[str] = mapped_column(String(500), default="", server_default="")
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
+    measures = relationship("OwnFoodMeasure", cascade="all, delete-orphan",
+                            order_by="OwnFoodMeasure.kind")
+
+    @staticmethod
+    def new_key() -> str:
+        return OWN_FOOD_PREFIX + gen_uuid()
+
+
+class OwnFoodMeasure(IDMixin, db.Model):
+    """What an amount of an own food weighs, exactly as the person entered it.
+
+    One row per kind; only "volume" exists. What one clove weighs is in FoodItemWeight,
+    which listed foods have too, so `item` stays "". `amount` is text because a third of
+    a cup has no exact decimal."""
+    __tablename__ = "own_food_measures"
+    __table_args__ = (UniqueConstraint("food_key", "kind", "item",
+                                       name="uq_own_food_measures_kind_item"),)
+    food_key: Mapped[str] = mapped_column(String(40), ForeignKey("own_foods.food_key"))
+    kind: Mapped[str] = mapped_column(String(16))
+    item: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    amount: Mapped[str] = mapped_column(String(16))
+    unit: Mapped[str] = mapped_column(String(16))
+    weight: Mapped[Decimal] = mapped_column(Numeric(10, 3))
+    weight_unit: Mapped[str] = mapped_column(String(16))
+    # "person" typed it; "similar" copied it from the dataset food in `source_ref`;
+    # "found" was accepted from a lookup, and `found` says where it was read.
+    source: Mapped[str] = mapped_column(String(16))
+    source_ref: Mapped[str] = mapped_column(String(128), default="", server_default="")
+    found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+
+
+class FoodItemWeight(IDMixin, db.Model):
+    """What one counted item of a food weighs in this household: a clove, a slice.
+
+    `food_key` is what `Product.food_key` holds, a dataset key or an own food's, so
+    there is no foreign key. `item_key` is the item without plural or case. See
+    services.item_weights, the only writer."""
+    __tablename__ = "food_item_weights"
+    __table_args__ = (UniqueConstraint("group_id", "food_key", "item_key",
+                                       name="uq_food_item_weights_item"),)
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
+    food_key: Mapped[str] = mapped_column(String(128))
+    item: Mapped[str] = mapped_column(String(40))
+    item_key: Mapped[str] = mapped_column(String(40))
+    weight: Mapped[Decimal] = mapped_column(Numeric(10, 3))
+    weight_unit: Mapped[str] = mapped_column(String(16))
+    # "person" gave it. Two estimates: "listed" is FoodCore's usual weight, accepted;
+    # "found" was accepted from a lookup, and `found` is {title, url, quote, caution}.
+    source: Mapped[str] = mapped_column(String(16))
+    found: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+
+
+class SameFoodAnswer(IDMixin, db.Model):
+    """"Does Moo Whole Milk count as milk?", answered by a person.
+
+    About ONE product and the words that were asked for, never about its food or its
+    name. See services.food_answers, the only writer."""
+    __tablename__ = "same_food_answers"
+    __table_args__ = (UniqueConstraint("product_id", "need_key",
+                                       name="uq_same_food_answers_product_need"),)
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"))
+    product_id: Mapped[str] = mapped_column(String(36), ForeignKey("products.id"))
+    need: Mapped[str] = mapped_column(String(200))       # as it was asked, to show
+    need_key: Mapped[str] = mapped_column(String(255))
+    counts: Mapped[bool] = mapped_column(Boolean)
+    # The differences ("asked:vegan") the person was told of and said yes to all the same.
+    accepted: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # What the product was when they answered. Another state is asked about again.
+    state: Mapped[str] = mapped_column(String(64))
+    # "mcp" or "key" (another app): Edibl did not see a person answer. "" is Edibl itself.
+    via: Mapped[str] = mapped_column(String(16), default="", server_default="")
 
 
 # --------------------------------------------------------------------------- #
@@ -676,6 +796,32 @@ class AiSuggestion(IDMixin, TimestampMixin, db.Model):
     group = relationship("Group", back_populates="ai_suggestions")
 
 
+class AiUsageDaily(IDMixin, TimestampMixin, db.Model):
+    """Per-household daily AI usage ledger: one row per
+    (group, day, purpose, provider, model) whose calls / prompt_tokens /
+    completion_tokens are incremented on EVERY AI call — failures included —
+    so the budget gate and the usage view survive restarts (the chat-metrics
+    ring is in-process only). group_id is part of the unique key because
+    Edibl is multi-group: households meter separately, like Setting's
+    (group_id, key) uniqueness.
+    """
+    __tablename__ = "ai_usage_daily"
+    __table_args__ = (
+        UniqueConstraint("group_id", "day", "purpose", "provider", "model",
+                         name="uq_ai_usage_daily_key"),
+    )
+    day: Mapped[date] = mapped_column(Date)
+    purpose: Mapped[str] = mapped_column(String(32))    # chat/enrich/categorize/...
+    provider: Mapped[str] = mapped_column(String(32))   # LLM provider that served the call
+    # "" (not NULL) so the column participates in the unique key above: a NULL
+    # model would make the key distinct and let duplicate rows slip through.
+    model: Mapped[str] = mapped_column(String(128), default="")
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("groups.id"), index=True)
+
+
 __all__ = [
     "db", "gen_uuid", "utcnow",
     "Group", "User", "ApiToken", "TOKEN_PREFIX", "TOKEN_SCOPES",
@@ -686,5 +832,5 @@ __all__ = [
     "GOOD_OUTCOMES", "LOSS_OUTCOMES", "PACKAGE_STATES", "QUANTITY_KINDS", "EVENT_TYPES",
     "ShelfLifeProfile", "ShoppingItem", "ConsumptionEvent", "PlannedItem", "Setting",
     "InventoryEvent", "AcquisitionLot", "FoodConcept", "ITEM_TYPES", "Reservation",
-    "Detection", "Job", "AiSuggestion",
+    "Detection", "Job", "AiSuggestion", "AiUsageDaily",
 ]

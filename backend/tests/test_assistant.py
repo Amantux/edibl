@@ -1,10 +1,19 @@
 """The chat assistant now requires an LLM. These tests drive the provider tool
 loop with a mocked HTTP client to prove a tool call (e.g. add_stock) executes."""
 import httpx
+import socket
 
 from app.extensions import db
 from app.models import Group, StockLot, ConsumptionEvent
 from app.services import assistant
+
+
+def _fake_dns(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda host, port, family=0, type=0, proto=0, flags=0: [
+                            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
+                             ("127.0.0.1", port or 80))
+                        ])
 
 
 class _FakeResp:
@@ -55,6 +64,7 @@ def test_config_reports_enabled_when_provider_set(app):
 
 
 def test_ollama_tool_loop_executes_add_stock(app, monkeypatch):
+    _fake_dns(monkeypatch)
     _configure(app, "ollama")
     script = [
         # round 1: the model asks to call add_stock
@@ -128,6 +138,7 @@ def test_setup_message_points_to_in_app_settings(app):
 
 # --- receipt / order extraction ---------------------------------------------
 def test_extract_items_parses_llm_json(app, monkeypatch):
+    _fake_dns(monkeypatch)
     _configure(app, "ollama")
     reply = ("Sure!\n```json\n"
              '[{"name":"Organic Milk","quantity":2,"unit":"l","category":"dairy"},'
@@ -149,6 +160,7 @@ def test_extract_without_provider(app):
 
 
 def test_extract_photo_via_vision(app, monkeypatch):
+    _fake_dns(monkeypatch)
     _configure(app, "openai")
     app.config["LLM_MODEL"] = "gpt-4o"
     script = [{"choices": [{"message": {
@@ -173,6 +185,7 @@ def test_parse_items_handles_garbage(app):
 
 
 def test_extract_endpoint(auth_client, monkeypatch):
+    _fake_dns(monkeypatch)
     app = auth_client.application
     app.config["LLM_PROVIDER"] = "ollama"
     app.config["LLM_BASE_URL"] = "http://x"
@@ -196,6 +209,7 @@ def test_homeassistant_enabled_but_completion_only(app):
 
 
 def test_homeassistant_relay_chat(app, monkeypatch):
+    _fake_dns(monkeypatch)
     app.config["LLM_PROVIDER"] = "homeassistant"
     app.config["LLM_API_KEY"] = "supervisor-token"
     ha_response = {"response": {"speech": {"plain": {"speech": "You have 2 litres of milk."}}}}
@@ -279,7 +293,8 @@ def test_undo_endpoint_unknown_id_is_safe(auth_client):
 
 
 # --- persisted provider settings (UI or add-on) -----------------------------
-def test_settings_ui_overrides_addon_env(auth_client):
+def test_settings_ui_overrides_addon_env(auth_client, monkeypatch):
+    _fake_dns(monkeypatch)
     app = auth_client.application
     app.config["LLM_PROVIDER"] = "anthropic"
     app.config["LLM_API_KEY"] = "envkey"
@@ -334,6 +349,7 @@ def test_ollama_headers_include_key():
 
 
 def test_list_models_ollama(auth_client, monkeypatch):
+    _fake_dns(monkeypatch)
     monkeypatch.setattr(
         httpx, "Client",
         lambda *a, **k: _FakeGetClient({"models": [{"name": "llama3.1"}, {"name": "mistral"}]}))
@@ -648,7 +664,8 @@ def test_agent_id_from_addon_option_reaches_cfg_and_settings(app):
         assert assistant.settings_public()["agentId"] == "conversation.ollama"
 
 
-def test_reset_settings_clears_ui_override(auth_client, app):
+def test_reset_settings_clears_ui_override(auth_client, app, monkeypatch):
+    _fake_dns(monkeypatch)
     app.config["LLM_PROVIDER"] = ""  # no add-on provider configured
     auth_client.put("/api/v1/assistant/settings",
                     json={"provider": "ollama", "baseUrl": "http://ollama.test"})

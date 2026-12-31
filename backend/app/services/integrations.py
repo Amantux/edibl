@@ -10,6 +10,8 @@ import os
 
 from flask import current_app
 
+from .metrics import record
+
 _LOGGER = logging.getLogger("edibl.integrations")
 _TIMEOUT = 8.0        # real data fetches (recipes / plans)
 _PROBE_TIMEOUT = 1.5  # bounded probes during add-on discovery (matches myMeal)
@@ -32,7 +34,15 @@ def _url_refusal(base_url, operator_set=False):
     """
     from .url_guard import sibling_url_ok
     ok, err = sibling_url_ok(base_url or "", operator_set=operator_set)
-    return None if ok else (err or "connected-app URL is not allowed")
+    if ok:
+        return None
+    # A refused sibling endpoint is a security-relevant event, so it leaves the
+    # structured metric trail (log line + ring) before refusing.
+    try:
+        record("url_guard", ok=False, reason=err)
+    except Exception:  # noqa: BLE001 - metrics must never mask the guard's verdict
+        pass
+    return err or "connected-app URL is not allowed"
 
 
 def _curated_error(exc, denied_hint=None):

@@ -5,11 +5,11 @@ frontend (`npm --prefix frontend run build`). Chromium comes from Playwright.
 These cover the user-facing flows the unit/API tests can't: the browser actually
 clicking through add→classify, consume→undo, mark-low, reconcile, and review.
 
-The suite needs a provisioned environment: the backend's Python dependencies on
-the interpreter's path and a Playwright Chromium install. Where either is
-missing the affected tests SKIP with the fix in the reason — an unprovisioned
-sandbox is not a product failure, and CI (which provisions both) runs them for
-real."""
+The suite needs a provisioned environment: the built SPA (frontend/dist), the
+backend's Python dependencies on the interpreter's path and a Playwright Chromium
+install. Where any of them is missing the affected tests SKIP with the fix in the
+reason — an unprovisioned sandbox is not a product failure, and CI (which
+provisions all three) runs them for real."""
 import contextlib
 import os
 import shutil
@@ -25,6 +25,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKEND = os.path.join(ROOT, "backend")
+DIST = os.path.join(ROOT, "frontend", "dist")
 
 
 def _free_port():
@@ -33,6 +34,25 @@ def _free_port():
     port = s.getsockname()[1]
     s.close()
     return port
+
+
+def _opener():
+    """A url opener that never routes a 127.0.0.1 call through an ambient
+    HTTP(S)_PROXY (the app under test is on this machine)."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def built_spa():
+    """The journeys drive the BUILT SPA; without frontend/dist every page the
+    browser opens is a 404. When the build step hasn't run, skip the suite —
+    naming the exact command — instead of failing: an environment that simply
+    hasn't provisioned the frontend must not read as a broken suite. Autouse +
+    session scope so the skip fires before the browser/app_url fixtures, which
+    would otherwise attempt a playwright launch first."""
+    if not os.path.isfile(os.path.join(DIST, "index.html")):
+        pytest.skip("frontend/dist is missing — build the SPA first: "
+                    "npm --prefix frontend run build (see e2e/README.md)")
 
 
 def _backend_python():
@@ -84,7 +104,7 @@ def serve(before=None, **extra_env):
     errpath = os.path.join(tmpdir, "backend.err")
     env = {**os.environ, "EDIBL_DISABLE_AUTH": "1", "EDIBL_SEED_DEFAULTS": "1",
            "EDIBL_PORT": str(port), "EDIBL_DATABASE_URL": f"sqlite:///{db}",
-           "EDIBL_FRONTEND_DIST": os.path.join(ROOT, "frontend", "dist"), **extra_env}
+           "EDIBL_FRONTEND_DIST": DIST, **extra_env}
     if before:
         before(py, env)
     errfh = open(errpath, "wb")
@@ -92,6 +112,9 @@ def serve(before=None, **extra_env):
     # can import the app in this exact environment.
     proc = subprocess.Popen([py, "run.py"], cwd=BACKEND, env=env,
                             stdout=subprocess.DEVNULL, stderr=errfh)
+    # A health check of 127.0.0.1 must never be routed through an ambient
+    # HTTP(S)_PROXY, so poll with a proxy-free opener.
+    health = _opener()
     base = f"http://127.0.0.1:{port}"
     up = False
     try:
@@ -102,7 +125,7 @@ def serve(before=None, **extra_env):
             if proc.poll() is not None:
                 break
             try:
-                urllib.request.urlopen(base + "/api/v1/meta", timeout=1)
+                health.open(base + "/api/v1/meta", timeout=1)
                 up = True
                 break
             except Exception:  # noqa: BLE001

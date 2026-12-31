@@ -1364,26 +1364,27 @@ def _assert_base_url_ok(cfg, base_url=None,
                         refused="refusing to reach that base URL") -> None:
     """SSRF guard at the point of USE for the LLM base URL.
 
-    The decision itself lives in url_guard.llm_url_ok; this helper applies it and
-    raises when the host is refused. llm_url_ok runs at save-time, in list_models
-    and in job opts — but the chat and completion paths built cfg via _cfg()
-    (which reads LLM_BASE_URL / add-on options directly) and posted to it with
-    the API key attached, never checking. An env/options link-local value
-    therefore bypassed every other guard. Runs on every outbound call. Empty
-    base_url (the homeassistant provider uses the Supervisor) is allowed by
-    llm_url_ok.
+    The decision itself lives in :mod:`app.services.url_policy`
+    (:func:`resolve_and_pin`, the same call every other guard site makes); this
+    helper applies it and raises when the host is refused. resolve_and_pin runs
+    at save-time, in list_models and in job opts — but the chat and completion
+    paths built cfg via _cfg() (which reads LLM_BASE_URL / add-on options
+    directly) and posted to it with the API key attached, never checking. An
+    env/options link-local value therefore bypassed every other guard. Runs on
+    every outbound call. Empty base_url (the homeassistant provider uses the
+    Supervisor) is allowed by resolve_and_pin.
 
     ``base_url`` overrides ``cfg["base_url"]`` (the async per-run AI server opt);
     ``refused`` names the refused target in the error, for that context.
     """
-    from .url_guard import llm_url_ok
+    from .url_policy import resolve_and_pin
     url = base_url if base_url is not None else (cfg.get("base_url") or "")
     # A blank value falls back to the provider's default base URL, so check
     # that default rather than waving the blank through (from #107).
     url = url or _DEFAULTS.get(cfg.get("provider") or "", ("", ""))[0]
-    ok, err = llm_url_ok(url,
-                         allow_insecure_lan=cfg.get("allow_insecure_lan", False))
-    if not ok:
+    _host, _ip, err = resolve_and_pin(
+        url, allow_insecure_lan=cfg.get("allow_insecure_lan", False))
+    if err is not None:
         raise GuardRejected(f"{refused}: {err}")
 
 
@@ -1430,7 +1431,7 @@ def _llm_client(timeout, cfg):
 
     Redirects are followed (a provider may answer with a 3xx to another path or
     host), and the policy hook re-runs the URL guard + drops credential headers on
-    every hop — see app/services/url_guard.llm_hop_hook. The initial hop is the
+    every hop — see app/services/url_policy.llm_hop_hook. The initial hop is the
     configured base URL; each followed hop is re-validated against it. The owner
     opt-in the base URL was checked with is carried through, so an allowed
     plain-HTTP LAN base URL is not refused by its own hop check.
@@ -1446,7 +1447,7 @@ def _llm_client(timeout, cfg):
     """
     import httpx
 
-    from .url_guard import EndpointUnreachable, llm_hop_hook
+    from .url_policy import EndpointUnreachable, llm_hop_hook
 
     def _explain_withheld_key(response):
         if response.status_code in (401, 403) and _unused_key(cfg):
@@ -1549,8 +1550,9 @@ def job_cfg(gid, kind, opts=None):
         cfg["model"] = ((provider == base["provider"] and _chosen_model(ov))
                         or _default_model(provider, cfg["base_url"]))
     # Validated at the point of USE: a URL can also arrive through per-run opts,
-    # which never pass the settings endpoint's guard. The owner opt-in comes from
-    # the chat cfg (_cfg()), not from the per-run opts.
+    # which never pass the settings endpoint's guard. The single consolidated
+    # policy lives in url_policy.resolve_and_pin; the owner opt-in comes from the
+    # chat cfg (_cfg()), not from the per-run opts.
     _assert_base_url_ok(cfg, refused="the async AI server URL is not allowed")
     return _finish_cfg(cfg)
 
@@ -1695,7 +1697,9 @@ def _fetch_models(cfg):
     # environment or the add-on options never passes through there. HTTPS stays
     # the secure default; loopback is the single-box install; a plain-HTTP
     # private-LAN server (the common self-hosted Ollama case) needs the owner
-    # opt-in; link-local — the cloud metadata endpoint — is always refused.
+    # opt-in; link-local — the cloud metadata endpoint — is always refused. The
+    # same consolidated policy (url_policy.resolve_and_pin) backs the per-hop
+    # redirect re-check.
     _assert_base_url_ok(cfg)
 
     with _llm_client(min(cfg["timeout"], 15), cfg) as client:

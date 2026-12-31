@@ -25,8 +25,7 @@ from ..services.settings import (
 # The guard now lives in services/ so the point of USE (_fetch_models) shares the
 # one implementation with this save path — a base URL from env/add-on options
 # never passes through here, so validating only on save left it unchecked.
-from ..services.url_guard import HA_CORE_URL, GuardRejected
-from ..services.url_guard import llm_url_ok as _llm_url_ok
+from ..services.url_policy import HA_CORE_URL, GuardRejected, llm_url_ok as _llm_url_ok
 
 bp = Blueprint("assistant", __name__)
 

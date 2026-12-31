@@ -25,7 +25,8 @@ def _url_refusal(base_url, operator_set=False):
     """SSRF guard at the point of USE for a sibling URL: the curated refusal
     reason, or None when the URL may be reached.
 
-    Policy: url_guard.sibling_url_ok (the LLM opt-in does not apply). The URL is
+    Policy: url_guard.sibling_url_ok (the LLM opt-in does not apply) — the single
+    policy in :mod:`app.services.url_policy`, context ``sibling``. The URL is
     set by a household owner (UI override) or the operator (env), and the env
     path bypasses any save-time check, so it is validated here — right before the
     bearer token is attached. *operator_set* says which one is in effect.

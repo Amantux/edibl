@@ -82,10 +82,13 @@ def _parse_and_resolve(url, label):
     """Shared front half of every URL check: (error, parsed, host, addrs).
 
     ``error`` is set for a URL that must be refused outright (bad scheme, no
-    host). ``addrs`` is None when there is nothing to check — a blank URL (falls
-    back to the configured default) or an unresolvable host (the real request
-    fails later rather than a validation 500) — and otherwise the resolved
-    addresses, with IPv4-mapped IPv6 unwrapped to the IPv4 it connects to.
+    host, a host spelled with non-ASCII characters or percent-escapes — each
+    layer decodes that name differently, so the guard cannot judge the name that
+    is actually contacted). ``addrs`` is None when there is nothing to check — a
+    blank URL (falls back to the configured default) or an unresolvable host (the
+    real request fails later rather than a validation 500) — and otherwise the
+    resolved addresses, with IPv4-mapped IPv6 unwrapped to the IPv4 it connects
+    to.
     """
     if not url:
         return None, None, None, None
@@ -100,6 +103,13 @@ def _parse_and_resolve(url, label):
         return f"{label} must be http or https", parsed, None, None
     if not host:
         return f"{label} has no host", parsed, None, None
+    if "%" in host or not host.isascii():
+        # A percent-encoded or non-ASCII host is spelled differently by each layer
+        # (httpx IDNA-encodes it, a server percent-decodes it), so the name the
+        # guard would resolve is not provably the name that gets contacted: refuse
+        # it outright instead of letting an unresolvable spelling pass to the
+        # request (the failure-matrix unicode/percent-encoded redirect case).
+        return f"{label} host is not a plain ASCII name", parsed, host, None
     try:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError):

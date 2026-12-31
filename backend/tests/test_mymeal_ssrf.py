@@ -76,7 +76,7 @@ def _capture(monkeypatch, status=200, body=None):
 
     real = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+        **{**k, "transport": httpx.MockTransport(handler)}))
     return seen
 
 
@@ -232,7 +232,7 @@ def test_connection_errors_are_curated(addon, monkeypatch):
 
     real = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+        **{**k, "transport": httpx.MockTransport(handler)}))
     res = integrations._get("http://local-mymeal:8080", "t", "/have")
     assert res["error"] == "connected app is unreachable"
 

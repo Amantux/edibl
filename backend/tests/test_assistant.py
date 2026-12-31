@@ -1,6 +1,9 @@
 """The chat assistant now requires an LLM. These tests drive the provider tool
 loop with a mocked HTTP client to prove a tool call (e.g. add_stock) executes."""
+import socket
+
 import httpx
+import pytest
 
 from app.extensions import db
 from app.models import Group, StockLot, ConsumptionEvent
@@ -35,6 +38,26 @@ class _FakeClient:
         resp = self._script[self._i]
         self._i += 1
         return _FakeResp(resp)
+
+
+@pytest.fixture(autouse=True)
+def _resolve_fake_host(monkeypatch):
+    """Resolve the fake base-URL hosts to loopback.
+
+    The outbound client is pinned: its transport resolves the configured host
+    before the (faked) httpx.Client is built, and it fails closed on an
+    unresolvable host. The hosts these tests configure are not real
+    (``llm.test``, ``x``, the Supervisor proxy ``supervisor``), so they are
+    mapped here; nothing connects anywhere, because httpx.Client itself is
+    replaced in every test that reaches the network.
+    """
+    real = socket.getaddrinfo
+    fake_hosts = {"llm.test", "x", "supervisor"}
+
+    def fake(host, port, *a, **k):
+        return real("127.0.0.1" if host in fake_hosts else host, port, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
 
 
 def _configure(app, provider="ollama"):
@@ -338,7 +361,7 @@ def test_list_models_ollama(auth_client, monkeypatch):
         httpx, "Client",
         lambda *a, **k: _FakeGetClient({"models": [{"name": "llama3.1"}, {"name": "mistral"}]}))
     auth_client.put("/api/v1/assistant/settings",
-                    json={"provider": "ollama", "baseUrl": "http://ha:11434"})
+                    json={"provider": "ollama", "baseUrl": "http://127.0.0.1:11434"})
     r = auth_client.post("/api/v1/assistant/models", json={})
     body = r.get_json()
     assert body["provider"] == "ollama" and body["models"] == ["llama3.1", "mistral"]

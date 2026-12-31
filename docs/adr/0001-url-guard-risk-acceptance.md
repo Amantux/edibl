@@ -56,6 +56,11 @@ the Decision sections above, with regression tests asserting on the *guard* (e.g
 client is even built for a blocked URL) rather than on swallowed error text — the pattern later
 formalised here as the "no vacuous self-check" gate described in the Gate section.
 
+The LLM base URL also reached the outbound client without a TLS identity bound to the
+configured host at the one point where trust is actually established. The pinned-IP egress
+transport (`backend/app/services/pinned_transport.py`) closes that gap; the egress posture it
+establishes is recorded under Decision below.
+
 ## Decision
 
 ### In scope — threat classes defended by the guard today
@@ -78,6 +83,20 @@ formalised here as the "no vacuous self-check" gate described in the Gate sectio
   headers (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-Api-Key`-style) are dropped when
   the hop changes origin (`same_origin` at `:119`, `strip_credentials` at `:133`). A hop to a
   blocked host raises, failing the turn closed.
+
+### Outbound egress decision — pinned transport + fail closed
+
+- Outbound LLM traffic routes through the pinned transport
+  (`backend/app/services/pinned_transport.py`, built by
+  `backend/app/services/assistant.py::_llm_client`): the transport connects to the address the
+  configured host resolves to, so a later DNS change cannot move the request.
+- **TLS verification happens against the original URL's hostname at connect time, never against
+  the pinned IP.** A certificate-chain mismatch against the original hostname refuses the
+  connection (**fail closed**); an unresolvable host fails closed at connect time rather than
+  being authorized by the guard.
+- The guard's fail-open verdict `(True, None)` on an unresolvable host is **not** an
+  authorization of the outbound connection. The connect-time pinned transport is the **sole
+  point of enforcement** and fails closed there.
 
 ### Callsite inventory — every outbound user-influenced URL path
 
@@ -201,11 +220,16 @@ formalised here as the "no vacuous self-check" gate described in the Gate sectio
    check and the request is not re-validated. Documented in `backend/app/services/url_guard.py`
    as an acceptable residual for a semi-trusted owner configuring their own endpoint. The same
    applies per hop: each redirect target is resolved when the hook runs, not at connect time.
+   The connect-time pinned transport narrows it for LLM egress: the connection dials an address
+   resolved once, so re-binding the name between the guard's check and the connect cannot move
+   that leg.
 2. **Unresolvable hosts fail open** — a host that does not resolve is allowed through the guard
    (`backend/app/services/url_guard.py:57-59`) so the real request fails with the provider's
    error rather than the settings save returning a 500/422. An unresolvable name cannot reach an
    address the guard blocks; the residual is only that a transient DNS failure is reported by
-   the provider call instead of the guard.
+   the provider call instead of the guard. There is no address to pin in that case, so the pinned
+   transport does not build and the request fails at connect (still fail closed: nothing is
+   dialled) rather than being authorized by the guard.
 3. **IPv6 / IPv4-mapped address handling** — the guard resolves via `getaddrinfo` and unwraps
    IPv4-mapped IPv6 before applying its tests; handling of resolution timing and address-set
    breadth is the residual under acceptance.
@@ -228,12 +252,18 @@ formalised here as the "no vacuous self-check" gate described in the Gate sectio
 
 ## References
 
-- `backend/app/services/url_guard.py` · `backend/app/services/assistant.py` ·
+- Threat model: `docs/url-guard-threat-model.md` (ADR-0007)
+- Pinned-IP egress transport: `backend/app/services/pinned_transport.py` · built by
+  `backend/app/services/assistant.py::_llm_client`
+- Guard: `backend/app/services/url_guard.py` → `backend/app/services/assistant.py` ·
   `backend/app/services/integrations.py` · `backend/app/api/assistant.py` ·
   `backend/app/api/integrations.py` · `backend/app/api/stock.py` ·
   `backend/app/services/disambiguation.py` · `backend/app/services/enrich.py` ·
   `backend/app/services/placement.py` · `backend/app/services/tooling.py` ·
   `backend/app/services/jobs.py` · `backend/app/services/barcode.py` ·
-  `backend/app/services/ha.py` · `backend/edibl_mcp.py` ·
-  `frontend/src/views/Data.vue` · `frontend/src/views/HomeAssistant.vue` ·
-  `frontend/src/components/ChatAssistant.vue` · `frontend/src/utils/bugReport.js`.
+  `backend/app/services/ha.py` · `backend/edibl_mcp.py`
+- Frontend entry points: `frontend/src/views/Data.vue` ·
+  `frontend/src/views/HomeAssistant.vue` · `frontend/src/components/ChatAssistant.vue` ·
+  `frontend/src/utils/bugReport.js`
+- Tests: `backend/tests/test_pinned_tls.py`, `backend/tests/test_url_guard.py`,
+  `backend/tests/test_security_hardening.py`

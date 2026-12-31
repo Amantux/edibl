@@ -51,7 +51,7 @@ def _capture(monkeypatch):
 
     real = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+        **{**k, "transport": httpx.MockTransport(handler)}))
     return seen
 
 
@@ -190,7 +190,7 @@ def test_a_supervisor_request_follows_no_redirect(app, addon, monkeypatch, targe
 
     real = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+        **{**k, "transport": httpx.MockTransport(handler)}))
     app.config.update(LLM_PROVIDER="homeassistant", LLM_ALLOW_INSECURE_LAN=True)
     with app.app_context(), pytest.raises(httpx.HTTPStatusError):
         assistant._complete(assistant._cfg(), "s", "u", purpose="chat")

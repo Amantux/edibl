@@ -74,7 +74,7 @@ def one_product(app, gid, monkeypatch):
 def _answer(monkeypatch, status, **kw):
     real = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(lambda r: httpx.Response(status, **kw)), **k))
+        **{**k, "transport": httpx.MockTransport(lambda r: httpx.Response(status, **kw))}))
 
 
 @pytest.mark.parametrize("kind", JOBS)

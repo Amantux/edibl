@@ -42,7 +42,7 @@ def wire(monkeypatch):
 
     real = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+        **{**k, "transport": httpx.MockTransport(handler)}))
     return seen
 
 

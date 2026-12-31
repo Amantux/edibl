@@ -143,7 +143,7 @@ def test_a_redirect_to_link_local_aborts_the_completion(monkeypatch):
 
     real_client = httpx.Client
     monkeypatch.setattr(httpx, "Client",
-                        lambda *a, **k: real_client(*a, transport=httpx.MockTransport(handler), **k))
+                        lambda *a, **k: real_client(*a, **{**k, "transport": httpx.MockTransport(handler)}))
     cfg = {"provider": "openai", "base_url": "https://api.openai.com/v1",
            "api_key": "k", "model": "x", "timeout": 5}
 

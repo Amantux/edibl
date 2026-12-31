@@ -52,8 +52,10 @@ def wire(monkeypatch):
             "response": {"speech": {"plain": {"speech": "ok"}}}})
 
     real = httpx.Client
+    # The client under test carries its own (pinned) transport; the in-memory one
+    # replaces it, so the fake still sees every request.
     monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+        **{**k, "transport": httpx.MockTransport(handler)}))
     monkeypatch.setenv("SUPERVISOR_TOKEN", SUPERVISOR)
     return seen
 

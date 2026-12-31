@@ -61,7 +61,7 @@ def test_a_followed_redirect_with_a_query_string_works(monkeypatch):
 
     real = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **k: real(
-        transport=httpx.MockTransport(handler), **k))
+        **{**k, "transport": httpx.MockTransport(handler)}))
     cfg = {"provider": "ollama", "base_url": "http://127.0.0.1:11434", "api_key": "",
            "model": "m", "timeout": 5}
     assert assistant._complete(cfg, "s", "u", purpose="chat") == "ok"

@@ -62,8 +62,10 @@ def _run(monkeypatch, base, redirects, opt_in=False):
         return httpx.Response(200, json={"message": {"content": "ok"}})
 
     real_client = httpx.Client
+    # The client under test carries its own (pinned) transport; the in-memory one
+    # replaces it, so a followed redirect still flows through the real hook.
     monkeypatch.setattr(httpx, "Client", lambda **k: real_client(
-        transport=httpx.MockTransport(handler), **k))
+        **{**k, "transport": httpx.MockTransport(handler)}))
     cfg = {"provider": "ollama", "base_url": base, "api_key": "tok", "model": "m",
            "timeout": 5, "allow_insecure_lan": opt_in}
     monkeypatch.setattr(assistant, "_ollama_headers",

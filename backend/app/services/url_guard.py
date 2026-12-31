@@ -7,6 +7,15 @@ job options, Supervisor discovery),
 so this module is the single implementation every save path and point of use
 calls: validate_url decides, per call-site context (the table above it), and
 llm_url_ok / llm_target_ok / sibling_url_ok / assert_url_ok are thin wrappers.
+
+This is a pre-flight check only. A verdict of ``(True, None)`` — allowed — is NOT
+an authorization of the outbound connection, including when the host could not
+be resolved: the guard fails open on an unresolvable host so the real request can
+surface a clean error rather than a 500. The connect-time pinned transport
+(:mod:`app.services.pinned_transport`), which the LLM client is built on, is the
+SOLE point of enforcement for the TCP leg and fails closed there (it refuses to
+connect on an unresolvable host), so a guard-time ``(True, None)`` never
+authorizes a pinned connection.
 """
 from __future__ import annotations
 
@@ -86,6 +95,11 @@ def _parse_and_resolve(url, label):
     back to the configured default) or an unresolvable host (the real request
     fails later rather than a validation 500) — and otherwise the resolved
     addresses, with IPv4-mapped IPv6 unwrapped to the IPv4 it connects to.
+
+    The unresolvable-host outcome fails open by design, and is NOT an
+    authorization of the connection: the connect-time pinned transport
+    (:mod:`app.services.pinned_transport`) is the sole enforcement point and
+    refuses to connect to a host it cannot resolve.
     """
     if not url:
         return None, None, None, None
@@ -104,6 +118,8 @@ def _parse_and_resolve(url, label):
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError):
         # Unresolvable / malformed host: let the real request fail rather than 500.
+        # This is NOT an authorization of the connection — the connect-time pinned
+        # transport refuses it (fail closed).
         return None, parsed, host, None
     addrs = []
     for info in infos:

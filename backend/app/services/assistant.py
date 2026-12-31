@@ -1426,7 +1426,13 @@ _LLM_MAX_REDIRECTS = 5
 
 @contextmanager
 def _llm_client(timeout, cfg):
-    """httpx client for the LLM endpoints, under the consolidated redirect policy.
+    """httpx client for the LLM endpoints: PINNED egress under the per-hop policy.
+
+    The transport connects to the address ``cfg["base_url"]``'s host resolves to
+    (pinned) and TLS still verifies the ORIGINAL hostname, so a later DNS change
+    cannot move the request and a certificate mismatch refuses the connection.
+    A host that does not resolve has no address to pin, so the request is left
+    to fail at connect (see app/services/pinned_transport).
 
     Redirects are followed (a provider may answer with a 3xx to another path or
     host), and the policy hook re-runs the URL guard + drops credential headers on
@@ -1446,6 +1452,7 @@ def _llm_client(timeout, cfg):
     """
     import httpx
 
+    from .pinned_transport import pinned_client
     from .url_guard import EndpointUnreachable, llm_hop_hook
 
     def _explain_withheld_key(response):
@@ -1457,7 +1464,7 @@ def _llm_client(timeout, cfg):
             raise ModelNotFound(_no_such_model(cfg))
 
     extra = cfg.get("event_hooks") or {}     # a caller's own (services/food_web_search)
-    with httpx.Client(
+    client_kwargs = dict(
         timeout=timeout,
         follow_redirects=cfg["provider"] != "homeassistant",
         max_redirects=_LLM_MAX_REDIRECTS,
@@ -1466,8 +1473,17 @@ def _llm_client(timeout, cfg):
                          allow_insecure_lan=cfg.get("allow_insecure_lan", False)),
                          *extra.get("request", ())],
                      "response": [_explain_withheld_key, *extra.get("response", ()),
-                                  _explain_missing_model]},     # reads the body: last
-    ) as client:
+                                  _explain_missing_model]},   # reads the body: last
+    )
+    try:
+        client = pinned_client(cfg["base_url"], **client_kwargs)
+    except ValueError:
+        # The host does not resolve, so there is no address to pin: the guard's
+        # fail-open verdict on an unresolvable host (url_guard._parse_and_resolve)
+        # leaves the request to fail at connect, where the provider's error is
+        # reported instead of a settings-time 500.
+        client = httpx.Client(base_url=cfg["base_url"], **client_kwargs)
+    with client:
         try:
             yield client
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:

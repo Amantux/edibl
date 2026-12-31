@@ -27,7 +27,7 @@ def _cfg(url="http://127.0.0.1:11434"):
 def _inject(monkeypatch, handler):
     real_client = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **k: real_client(
-        transport=httpx.MockTransport(handler), **k))
+        **{**k, "transport": httpx.MockTransport(handler)}))
 
 
 def test_a_refused_base_url_is_a_typed_blocked_rejection():

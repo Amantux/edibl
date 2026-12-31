@@ -86,6 +86,8 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
     cfg = _cfg("http://192.168.1.50:11434")
     cfg["allow_insecure_lan"] = True
     assert svc._fetch_models(cfg) == ["llama3", "mistral"]
+    # The URL is built from the configured base URL; the transport (not the
+    # caller) substitutes the pinned address, so the path prefix survives.
     assert called["url"] == "http://192.168.1.50:11434/api/tags"
 
 

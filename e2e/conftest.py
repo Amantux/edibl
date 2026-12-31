@@ -2,6 +2,12 @@
 with a headless browser. Run with `pytest e2e` from the repo root AFTER building the
 frontend (`npm --prefix frontend run build`). Chromium comes from Playwright.
 
+Both are environment prerequisites, not product behaviour: when one is missing the
+suite SKIPS with an actionable message instead of failing (CI's e2e job builds the
+frontend and installs Chromium first, so the journeys run for real there). A bare
+`pytest` on a fresh checkout — where `frontend/dist` is gitignored and Playwright
+browsers were never downloaded — stays green on infrastructure it was never given.
+
 These cover the user-facing flows the unit/API tests can't: the browser actually
 clicking through add→classify, consume→undo, mark-low, reconcile, and review.
 
@@ -25,6 +31,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKEND = os.path.join(ROOT, "backend")
+DIST_INDEX = os.path.join(ROOT, "frontend", "dist", "index.html")
 
 
 def _free_port():
@@ -120,6 +127,16 @@ def serve(before=None, **extra_env):
             proc.wait(timeout=5)
         except Exception:  # noqa: BLE001
             proc.kill()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _frontend_built():
+    # `frontend/dist` is gitignored, so a fresh checkout has no built SPA and the
+    # journeys would have nothing real to drive. Skip — a documented prerequisite
+    # is missing, not a regression.
+    if not os.path.isfile(DIST_INDEX):
+        pytest.skip("frontend not built — run `npm --prefix frontend run build` "
+                    "before `pytest e2e` (see the e2e/conftest docstring)")
 
 
 @pytest.fixture(scope="session")

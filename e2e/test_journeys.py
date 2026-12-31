@@ -33,9 +33,12 @@ def test_dashboard_adds_in_place_without_navigating(app_url, page):
     page.wait_for_timeout(300)
     page.locator('input[placeholder^="e.g. Organic"]').fill("Sourdough")
     page.get_by_role("button", name="Add", exact=True).click()
-    # the modal closed and we're STILL on the dashboard (no route change to
-    # /stock) — the close is async, so wait for the detach instead of a sleep
-    page.wait_for_selector(".modal", state="detached", timeout=10000)
+    # The in-place add classifies the item during save (no pre-classify via a
+    # change event here), so the modal close is asynchronous and can take well
+    # over a second on slow boxes — wait for the state, not a fixed sleep.
+    # The modal closed and we're STILL on the dashboard (no route change to
+    # /stock).
+    page.wait_for_selector(".modal", state="detached", timeout=15000)
     assert page.url.endswith("#/")
 
 

@@ -41,6 +41,7 @@ side effect of importing a module.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -325,9 +326,25 @@ FIELDS: tuple[Field, ...] = (
           ha_option="llm_provider"),
     Field("LLM_BASE_URL", as_str, "",
           "Base URL of the LLM server (local Ollama, an OpenAI-compatible "
-          "gateway, or blank for the provider default).",
+          "gateway, or blank for the provider default). "
+          "Only used for EDIBL_LLM_PROVIDER when that is set.",
           ha_option="llm_base_url"),
-    Field("LLM_API_KEY", as_str, "", "API key for the configured LLM provider.",
+    Field("LLM_ALLOW_INSECURE_LAN", parse_bool, False,
+          "Owner opt-in: allow a plain-HTTP LLM base URL on the private LAN "
+          "(10/8, 172.16/12, 192.168/16, fc00::/7) or the 100.64/10 CGNAT space "
+          "Tailscale uses. Off by default — HTTPS is required for public "
+          "hosts, and link-local (cloud metadata) is always refused.",
+          ha_option="llm_allow_insecure_lan"),
+    Field("ALLOW_INSECURE_HTTP", parse_bool, False,
+          "Operator override for the SSRF guard: accept a plain-HTTP LLM base "
+          "URL for any host, including a publicly reachable one (e.g. an "
+          "endpoint behind a TLS-terminating proxy). Off by default — with it "
+          "on, prompts and the API key travel unencrypted. Link-local (cloud "
+          "metadata) addresses stay refused; the narrower LAN opt-in "
+          "EDIBL_LLM_ALLOW_INSECURE_LAN is separate."),
+    Field("LLM_API_KEY", as_str, "", "API key for the configured LLM provider. "
+          "Only sent to EDIBL_LLM_BASE_URL, or that provider's default when "
+          "blank; a base URL set in the UI needs its own key.",
           secret=True, supports_file=True, ha_option="llm_api_key"),
     Field("LLM_MODEL", as_str, "", "Model name for the configured LLM provider.",
           ha_option="llm_model"),
@@ -363,7 +380,8 @@ FIELDS: tuple[Field, ...] = (
           "Base URL of a companion myMeal instance. Blank disables the "
           "integration. Also settable in the UI, which is remembered."),
     Field("MYMEAL_TOKEN", as_str, "",
-          "API token Edibl presents to myMeal.", secret=True, supports_file=True),
+          "API token Edibl presents to myMeal. Only sent to EDIBL_MYMEAL_URL; "
+          "a URL set in the UI needs its own token.", secret=True, supports_file=True),
     Field("HOMEHOARD_URL", as_str, "",
           "Base URL of a companion HomeHoard instance. Blank disables it."),
     Field("HOMEHOARD_TOKEN", as_str, "",
@@ -375,6 +393,11 @@ FIELDS: tuple[Field, ...] = (
           ha_option="mcp_enabled"),
     Field("MCP_HOST", as_str, "0.0.0.0", "Bind address for the MCP server."),
     Field("MCP_PORT", int_between(1, 65535), 7767, "Port for the MCP server (SSE)."),
+    Field("MCP_BIND", as_str, "",
+          "Host address the MCP port is published on (docker-compose.yml maps it; "
+          "blank there = 127.0.0.1, this host only). With any other address and "
+          "DISABLE_AUTH on, the MCP server does not start without a credential: set "
+          "EDIBL_MCP_SERVER_TOKEN or create a Full- or MCP-scoped API key."),
     Field("MCP_API", as_str, "",
           "Backend API URL the MCP server calls. Blank = derived from PORT."),
     Field("MCP_API_TOKEN", as_str, "",
@@ -763,6 +786,26 @@ def _validate_semantics(values, sources, in_ha, errors, warnings) -> None:
             "MCP_EXPOSE_EXTERNAL is on but MCP_ENABLED is off, so no MCP server "
             "runs and the setting is inert."
         )
+    if (values["MCP_ENABLED"] and values["DISABLE_AUTH"]
+            and published_beyond_host(values["MCP_BIND"])
+            and not values["MCP_SERVER_TOKEN"]):
+        warnings.append(
+            "EDIBL_MCP_BIND publishes the MCP port beyond this host while "
+            "DISABLE_AUTH is on. The MCP server will not start unless you set "
+            "EDIBL_MCP_SERVER_TOKEN or a Full- or MCP-scoped API key exists."
+        )
+
+
+def published_beyond_host(bind: str) -> bool:
+    """Is a port published on `bind` reachable from other machines? Blank means
+    nobody said it is published. Anything not certainly loopback counts."""
+    host = bind.strip().strip("[]").lower()
+    if not host or host == "localhost":
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True     # a hostname
 
 
 # --------------------------------------------------------------------------

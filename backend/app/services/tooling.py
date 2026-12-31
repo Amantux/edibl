@@ -38,21 +38,28 @@ def _confidence(value) -> float:
 def _job_cfg_or_raise(gid, kind, opts):
     """Config for an organize job, honouring per-run opts > the stored "Background"
     async preference > the chat provider (see assistant.job_cfg)."""
-    from .jobs import JobError
-    cfg = assistant.job_cfg(gid, kind, opts)
+    from .jobs import JobError, guarded_job_cfg
+    cfg = guarded_job_cfg(gid, kind, opts)
     if cfg["provider"] not in assistant._PROVIDERS:
         raise JobError("No LLM provider configured (set one in Settings).")
     return cfg
 
 
-def _complete_obj(cfg, system, user) -> dict:
-    """One completion → parsed JSON object, or {} on any failure."""
+def _complete_obj(cfg, system, user, purpose) -> dict:
+    """One completion → parsed JSON object, or {} on a model failure. A guard
+    refusal (a refused redirect hop, a withheld key) is not one: every item would
+    hit it, so it fails the job with its reason. ``purpose`` labels the call in
+    the household's usage ledger."""
+    from .jobs import JobError
+    from .url_guard import GuardRejected
     try:
-        reply = assistant._complete(cfg, system, user)
+        reply = assistant._complete(cfg, system, user, purpose)
         s, e = reply.find("{"), reply.rfind("}")
         if s != -1 and e > s:
             data = json.loads(reply[s:e + 1])
             return data if isinstance(data, dict) else {}
+    except GuardRejected as exc:
+        raise JobError(exc.reason) from exc
     except Exception as exc:  # noqa: BLE001 - best-effort
         _LOGGER.info("completion failed: %s", exc)
     return {}
@@ -112,7 +119,7 @@ def run_categorize(job) -> dict:
                   + f"Product: {p.name}. Brand: {p.brand or '—'}.\n"
                   'Respond ONLY as JSON: {"category": "<one of the list>", '
                   '"confidence": 0.0-1.0, "rationale": "<short>"}.')
-        out = _complete_obj(cfg, _CATEGORIZE_SYSTEM, prompt)
+        out = _complete_obj(cfg, _CATEGORIZE_SYSTEM, prompt, purpose="categorize")
         # Normalize "dry goods" → "dry_goods" so canonical multi-word categories match.
         name = (out.get("category") or "").strip().lower().replace(" ", "_")[:64]
         # "other" is the uncategorized sentinel, NOT a real categorization — skip it,
@@ -159,7 +166,7 @@ def run_cluster(job) -> dict:
               + f"Products (index: name):\n{listing}\n"
               'Respond ONLY as JSON: {"clusters": [{"name": "...", "indices": [0,3], '
               '"confidence": 0.0-1.0, "rationale": "<short>"}]}.')
-    data = _complete_obj(cfg, _CLUSTER_SYSTEM, prompt)
+    data = _complete_obj(cfg, _CLUSTER_SYSTEM, prompt, purpose="cluster")
     valid = {p.id for p in products}
     proposed = 0
     for c in (data.get("clusters") or []):

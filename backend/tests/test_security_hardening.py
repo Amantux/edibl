@@ -54,7 +54,9 @@ def test_link_local_base_url_is_refused_without_a_request(monkeypatch):
 
 
 def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
-    """The guard must NOT break a self-hosted Ollama on the LAN/loopback."""
+    """The guard must NOT break a self-hosted Ollama on the LAN/loopback —
+    plain HTTP on the LAN now requires the owner opt-in (LLM_ALLOW_INSECURE_LAN);
+    the flag-off refusal is pinned in test_url_guard_lan.py."""
     from app.services import assistant as svc
 
     called = {}
@@ -84,18 +86,28 @@ def test_private_lan_base_url_still_reaches_the_provider(monkeypatch):
     monkeypatch.setattr(httpx, "Client", _Client)
     monkeypatch.setattr(svc, "_ollama_headers", lambda cfg: {})
 
-    assert svc._fetch_models(_cfg("http://192.168.1.50:11434")) == ["llama3", "mistral"]
+    cfg = _cfg("http://192.168.1.50:11434")
+    cfg["allow_insecure_lan"] = True
+    assert svc._fetch_models(cfg) == ["llama3", "mistral"]
     assert called["url"] == "http://192.168.1.50:11434/api/tags"
 
 
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:11434",        # loopback — the single-box install
-    "http://192.168.1.50:11434",     # private LAN — a NAS running Ollama
     "https://api.openai.com/v1",     # public provider
 ])
 def test_guard_allows_legitimate_hosts(url):
     ok, err = llm_url_ok(url)
     assert ok, err
+
+
+def test_guard_allows_plain_http_lan_only_with_the_opt_in():
+    # A NAS running Ollama on the private LAN: refused by default, allowed once
+    # the owner opts in. The refusal names the switch so a 422 is actionable.
+    ok, err = llm_url_ok("http://192.168.1.50:11434")
+    assert not ok
+    assert "EDIBL_LLM_ALLOW_INSECURE_LAN" in err
+    assert llm_url_ok("http://192.168.1.50:11434", allow_insecure_lan=True) == (True, None)
 
 
 @pytest.mark.parametrize("url", [
@@ -123,17 +135,28 @@ def _resolve_to(monkeypatch, ip):
 
 @pytest.mark.parametrize("url, ip, expected_ok, expected_err", [
     # Public host over plain http -> refused: https is required for public hosts.
-    ("http://public-llm.example.com:11434", "93.184.216.34", False, "base URL must be https for non-local hosts"),
+    ("http://public-llm.example.com:11434", "93.184.216.34", False,
+     "plain HTTP base URLs are not allowed for a public host; use https://"),
     # Public host over https -> allowed (https is the required scheme for public hosts).
     ("https://public-llm.example.com:11434", "93.184.216.34", True, None),
     # Loopback over plain http -> allowed (the single-box self-hosted Ollama).
     ("http://127.0.0.1:11434", "127.0.0.1", True, None),
-    # Private LAN over plain http -> allowed (self-hosted Ollama on the LAN).
-    ("http://192.168.1.50:11434", "192.168.1.50", True, None),
+    # Private LAN over plain http -> refused by default: the owner opt-in
+    # (EDIBL_LLM_ALLOW_INSECURE_LAN) is what admits it — allowed-with-opt-in
+    # and the default refusal are both pinned in
+    # test_guard_allows_plain_http_lan_only_with_the_opt_in.
+    ("http://192.168.1.50:11434", "192.168.1.50", False,
+     "plain HTTP base URLs are only allowed on loopback/private LAN networks; "
+     "enable the owner option EDIBL_LLM_ALLOW_INSECURE_LAN (add-on option "
+     "llm_allow_insecure_lan) to allow plain HTTP on your local network"),
     # Link-local (cloud metadata) over plain http -> refused, existing message.
-    ("http://169.254.169.254/latest/meta-data/", "169.254.169.254", False, "base URL host is not allowed"),
+    ("http://169.254.169.254/latest/meta-data/", "169.254.169.254", False,
+     "base URL host is not allowed"),
 ])
 def test_llm_url_ok_failure_matrix(url, ip, expected_ok, expected_err, monkeypatch):
+    # Hermetic: the operator override below must not be inherited from the
+    # environment this test runs in.
+    monkeypatch.delenv("EDIBL_ALLOW_INSECURE_HTTP", raising=False)
     _resolve_to(monkeypatch, ip)
     ok, err = llm_url_ok(url)
     assert ok is expected_ok
@@ -149,6 +172,17 @@ def test_llm_url_ok_allows_public_http_with_operator_override(monkeypatch, caplo
     assert ok is True
     assert err is None
     assert "EDIBL_ALLOW_INSECURE_HTTP=1" in caplog.text
+
+
+def test_operator_override_never_reopens_link_local(monkeypatch):
+    """The override relaxes the plain-HTTP policy, not the never-allowed floor:
+    the cloud-metadata endpoint stays refused with it on (as with the LAN
+    opt-in — see docs/url-guard-threat-model.md)."""
+    _resolve_to(monkeypatch, "169.254.169.254")
+    monkeypatch.setenv("EDIBL_ALLOW_INSECURE_HTTP", "1")
+    ok, err = llm_url_ok("http://169.254.169.254/latest/meta-data/")
+    assert ok is False
+    assert err == "base URL host is not allowed"
 
 
 # --- SPA path traversal ------------------------------------------------------
@@ -231,7 +265,7 @@ def test_safe_upstream_detail_truncates_a_long_response_body():
     assert out.endswith("…")
 
 
-def test_list_models_error_is_sanitised(monkeypatch):
+def test_list_models_error_is_sanitised(app, monkeypatch):
     """The client-facing error from the model picker must not carry a key."""
     from app.services import assistant as svc
 
@@ -243,6 +277,7 @@ def test_list_models_error_is_sanitised(monkeypatch):
         raise RuntimeError("401 unauthorized for key sk-abcdef1234567890")
 
     monkeypatch.setattr(svc, "_fetch_models", boom)
-    out = svc.list_models(provider="openai")
+    with app.app_context():
+        out = svc.list_models(provider="openai")
     assert "sk-abcdef1234567890" not in out["error"]
     assert "[redacted]" in out["error"]

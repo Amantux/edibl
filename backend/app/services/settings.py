@@ -4,30 +4,37 @@ Used for the chat LLM provider: values set here override the add-on / env
 defaults, so a provider can be configured in Home Assistant *or* in the Edibl UI
 and is remembered either way.
 """
+import json
+
 from flask import current_app
 
 from ..extensions import db
 from ..models import Setting
+from . import ai_connections
 
-# Per-provider API keys — one slot per vendor so switching providers (for chat OR a
-# background job) keeps each key separate and never sends one vendor's key to
-# another's endpoint. Home Assistant uses its Supervisor token (no stored key).
-# `llm_api_key` is the legacy single slot, kept as a read fallback for back-compat.
-PROVIDER_KEY_KEYS = ("openai_api_key", "anthropic_api_key", "ollama_api_key")
-LLM_KEYS = ("llm_provider", "llm_base_url", "llm_api_key", "llm_model",
-            "llm_agent_id") + PROVIDER_KEY_KEYS
+# The provider choice. The keys and base URLs are in services/ai_connections.py.
+LLM_KEYS = ("llm_provider", "llm_model", "llm_agent_id")
 MYMEAL_KEYS = ("mymeal_url", "mymeal_token")
 
 
 def _all(gid):
-    return {s.key: s.value for s in
-            db.session.query(Setting).filter_by(group_id=gid).all()}
+    """The household's rows, with any AI rows of an earlier version upgraded."""
+    return ai_connections.upgraded(ai_connections.all_rows(gid))
 
 
 def get_llm_overrides(gid):
-    """Only the LLM keys the household has explicitly set (may be '')."""
-    d = _all(gid)
-    return {k: d[k] for k in LLM_KEYS if k in d}
+    """The household's rows, for LLM_KEYS and ai_connections.resolve. Holds keys."""
+    return _all(gid)
+
+
+def saving_provider(gid, area, provider):
+    """The provider a save for ``area`` is about: the one sent (blank = the default),
+    or the area's stored one when the save does not name one (None). For a job area
+    blank means "same as chat", which has nothing of its own to save."""
+    if provider is None:
+        provider = _all(gid).get("llm_provider" if area == "chat" else f"{area}_provider")
+    provider = str(provider or "").strip()
+    return provider or (current_app.config.get("LLM_PROVIDER") or "" if area == "chat" else "")
 
 
 def _set(gid, key, value):
@@ -38,22 +45,30 @@ def _set(gid, key, value):
         db.session.add(Setting(group_id=gid, key=key, value=value))
 
 
-def set_llm(gid, provider=None, base_url=None, api_key=None, model=None, agent_id=None):
+def _save(gid, rows):
+    """Upsert rows and commit. Locked, or two first saves would both insert."""
+    ai_connections.lock(gid)
+    for key, value in rows.items():
+        _set(gid, key, value)
+    db.session.commit()
+
+
+def set_llm(gid, provider=None, base_url=None, api_key=None, model=None, agent_id=None,
+            confirm_key=False):
     """Upsert LLM settings. Any arg left as None is untouched; a string (incl. '')
-    is stored. Empty strings fall back to the env default at read time."""
+    is stored. Empty strings fall back to the env default at read time.
+
+    base_url / api_key / confirm_key edit the connection of the provider this save
+    is for (ai_connections.save); choosing a provider edits none."""
+    ai_connections.migrate(gid)
+    target = saving_provider(gid, "chat", provider)
+    ai_connections.save(gid, "chat", target, base_url, api_key, confirm_key=confirm_key)
     if provider is not None:
         _set(gid, "llm_provider", provider.strip())
-    if base_url is not None:
-        _set(gid, "llm_base_url", base_url.strip())
     if model is not None:
         _set(gid, "llm_model", model.strip())
     if agent_id is not None:
         _set(gid, "llm_agent_id", agent_id.strip())
-    if api_key is not None:
-        # Store the key under the provider it belongs to, so each vendor's key stays
-        # separate. Fall back to the legacy single slot only when no provider is known.
-        target = (provider.strip() if provider is not None else "") or _all(gid).get("llm_provider", "")
-        _set(gid, f"{target}_api_key" if target else "llm_api_key", api_key)
     db.session.commit()
 
 
@@ -72,8 +87,7 @@ def get_currency(gid):
 
 
 def set_currency(gid, code):
-    _set(gid, CURRENCY_KEY, (code or "").strip().upper()[:8])
-    db.session.commit()
+    _save(gid, {CURRENCY_KEY: (code or "").strip().upper()[:8]})
 
 
 CHAT_STREAM_KEY = "chat_streaming"
@@ -88,87 +102,192 @@ def get_chat_stream(gid):
 
 
 def set_chat_stream(gid, on):
-    _set(gid, CHAT_STREAM_KEY, "true" if on else "false")
-    db.session.commit()
+    _save(gid, {CHAT_STREAM_KEY: "true" if on else "false"})
 
 
 # --- Async-job AI preference (background work, separate from chat) ----------
 # "enrich" = product-description jobs; "organize" = categorize + cluster. Blank
 # provider = same as the chat provider.
-JOB_KEYS = ("enrich_provider", "enrich_model", "organize_provider", "organize_model")
-
-
-JOB_AREAS = ("enrich", "organize")
-_BLANK_JOB = {"provider": None, "model": None, "base_url": None, "api_key": None}
+JOB_AREAS = ai_connections.JOB_AREAS
 
 
 def job_override(gid, kind):
-    """Stored async override for a background job: provider/model/base_url/api_key.
-
-    ``enrich`` has its own; the organize jobs (``categorize``/``cluster``) share
-    ``organize``. Blank fields mean "same as chat", so an unset area behaves
-    exactly as before.
-
-    The base URL matters on its own: the usual setup is a fast hosted model for
-    chat and a small local model on your own box for the slow async work. Without
-    a per-area host that is only possible when the two are different PROVIDERS —
-    two Ollama servers would both resolve the single shared base URL.
-    """
-    prefix = "enrich" if kind == "enrich" else "organize"
+    """Stored async choice for a background job: its ``area`` and that area's
+    provider/model, None when blank ("same as chat"). ``enrich`` has its own; the
+    organize jobs (``categorize``/``cluster``) share ``organize``. The server and
+    key are the area's connection for the provider (ai_connections.resolve)."""
+    area = "enrich" if kind == "enrich" else "organize"
     try:
         d = _all(gid)
     except Exception:  # noqa: BLE001 — best-effort; never break a job
-        return dict(_BLANK_JOB)
-    return {
-        "provider": d.get(f"{prefix}_provider") or None,
-        "model": d.get(f"{prefix}_model") or None,
-        "base_url": d.get(f"{prefix}_base_url") or None,
-        "api_key": d.get(f"{prefix}_api_key") or None,
-    }
+        d = {}
+    return {"area": area, "provider": d.get(f"{area}_provider") or None,
+            "model": d.get(f"{area}_model") or None}
 
 
 def get_job_settings(gid):
-    """UI view. Never includes the API key value — only whether one is stored."""
+    """UI view of what each area uses now, plus ``connections``: what it has saved
+    for every provider, so the form can show it as soon as one is selected. Never
+    includes an API key value."""
     d = _all(gid)
-    return {area: {"provider": d.get(f"{area}_provider", ""),
-                   "model": d.get(f"{area}_model", ""),
-                   "baseUrl": d.get(f"{area}_base_url", ""),
-                   "apiKeySet": bool(d.get(f"{area}_api_key", ""))}
-            for area in JOB_AREAS}
+    connections = {area: {p: ai_connections.view(d, area, p) for p in ai_connections.VENDORS}
+                   for area in JOB_AREAS}
+    out = {}
+    for area in JOB_AREAS:
+        provider = d.get(f"{area}_provider", "")
+        conn = connections[area].get(provider, {})
+        out[area] = {"provider": provider, "model": d.get(f"{area}_model", ""),
+                     "baseUrl": conn.get("baseUrl", ""),
+                     "apiKeySet": conn.get("ownKey", False)}
+    return {**out, "connections": connections}
 
 
 def set_job_settings(gid, enrich=None, organize=None):
     """Upsert the async-job AI preference. Each area is
-    {provider, model, baseUrl, apiKey?, clearApiKey?}; a field left out is
-    untouched, '' clears it (falls back to the chat provider).
+    {provider, model, baseUrl, apiKey?, clearApiKey?, confirmKey?}; a field left out
+    is untouched. A blank provider is "same as chat".
 
-    The key follows the same rule as the chat provider's: a blank apiKey leaves
-    the stored one alone, because the form never receives it back and treating
-    blank as a clear would wipe it on every unrelated save. Clearing is explicit.
+    The server and key belong to the area's connection for its provider. A blank
+    apiKey leaves the stored one alone, because the form never receives it back and
+    treating blank as a clear would wipe it on every unrelated save. Clearing is
+    explicit. Raises NotSaved, saving nothing, when a key's provider or server is
+    not clear.
     """
+    ai_connections.migrate(gid)
     for area, blk in (("enrich", enrich), ("organize", organize)):
         if not isinstance(blk, dict):
             continue
+        ai_connections.save(
+            gid, area, saving_provider(gid, area, blk.get("provider")),
+            str(blk["baseUrl"] or "")[:300] if "baseUrl" in blk else None,
+            str(blk.get("apiKey") or ""), clear_key=bool(blk.get("clearApiKey")),
+            confirm_key=bool(blk.get("confirmKey")))
         if "provider" in blk:
             _set(gid, f"{area}_provider", str(blk.get("provider") or "").strip())
         if "model" in blk:
             _set(gid, f"{area}_model", str(blk.get("model") or "").strip()[:100])
-        if "baseUrl" in blk:
-            _set(gid, f"{area}_base_url", str(blk.get("baseUrl") or "").strip()[:300])
-        if blk.get("clearApiKey"):
-            _set(gid, f"{area}_api_key", "")
-        elif blk.get("apiKey"):
-            _set(gid, f"{area}_api_key", str(blk["apiKey"]))
     db.session.commit()
 
 
 def clear_llm(gid):
-    """Drop all LLM overrides so the effective config falls back to the add-on /
-    env defaults (the 'reset to add-on default' action)."""
+    """Drop the chat provider choice and its saved connections, so the effective
+    config falls back to the add-on / env defaults (the 'reset to add-on default'
+    action). A background task's own connections stay."""
+    ai_connections.migrate(gid)
+    ai_connections.reset(gid, "chat")
     (db.session.query(Setting)
      .filter(Setting.group_id == gid, Setting.key.in_(LLM_KEYS))
      .delete(synchronize_session=False))
     db.session.commit()
+
+
+# --- AI usage: daily token budget + per-provider price table ------------------
+# Budget: str(int) tokens per day; missing or empty means no budget. Prices: a
+# JSON object {provider: {"in": $/1M prompt tokens, "out": $/1M completion
+# tokens}}; a missing provider or rate means unknown, so consumers show tokens
+# only and never a fabricated $0 (ai_usage.estimate_cost enforces that).
+# Neither value is ever a secret — the settings API accepts numbers only.
+AI_BUDGET_KEY = "ai_budget"
+AI_PRICES_KEY = "ai_prices"
+
+
+def get_ai_budget(gid):
+    """This household's daily AI token budget, or None when unset. A corrupt or
+    negative stored value also reads as no budget: the enqueue gate must never
+    be poisoned by hand-edited data (a negative budget would block everything)."""
+    try:
+        raw = (_all(gid).get(AI_BUDGET_KEY) or "").strip()
+        n = int(raw) if raw else None
+    except Exception:  # noqa: BLE001 — best-effort read, never break the caller
+        return None
+    return n if n is not None and n >= 0 else None
+
+
+def set_ai_budget(gid, n):
+    """Set the daily AI token budget, or clear it with None. The API layer
+    validates the value (whole number >= 0) before it gets here."""
+    _save(gid, {AI_BUDGET_KEY: "" if n is None else str(int(n))})
+
+
+def get_ai_prices(gid):
+    """The household's per-provider AI token price table:
+    {provider: {"in": x, "out": y}} in $/1M tokens. A missing provider or rate
+    means unknown. Absent or corrupt row -> {} (best-effort read)."""
+    try:
+        raw = (_all(gid).get(AI_PRICES_KEY) or "").strip()
+        data = json.loads(raw) if raw else {}
+    except Exception:  # noqa: BLE001 — best-effort read, never break the caller
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def set_ai_prices(gid, prices):
+    """Store the price table ({} clears). The API layer validates the shape
+    (object of non-negative numeric in/out rates) before it gets here."""
+    _save(gid, {AI_PRICES_KEY: json.dumps(prices or {}, sort_keys=True)})
+
+
+# Retention for the usage ledger (ai_usage_daily): how many days of rows
+# record() keeps per household. There is no scheduler — record() purges as
+# part of metering (see services/ai_usage.py), so the ledger cannot grow
+# without bound even on an instance that never opens the usage panel.
+AI_USAGE_KEEP_DAYS_KEY = "ai_usage_keep_days"
+AI_USAGE_KEEP_DAYS_DEFAULT = 365
+
+
+def get_ai_usage_keep_days(gid, session=None):
+    """Days of AI-usage ledger history to keep for ``gid``; 0 = keep forever.
+
+    A missing row (never configured) or a corrupt/negative stored value reads
+    as the default (``AI_USAGE_KEEP_DAYS_DEFAULT``); a stored empty string or
+    '0' is an explicit keep-forever. ``ai_usage.record`` runs its purge inside
+    its OWN transaction, so it passes that ``session`` here — reading through
+    the request-scoped ``db.session`` instead would let metering autoflush the
+    caller's pending work. Best-effort like ``get_currency``: never raises
+    into an AI call.
+    """
+    sess = db.session if session is None else session
+    try:
+        row = (sess.query(Setting)
+               .filter_by(group_id=gid, key=AI_USAGE_KEEP_DAYS_KEY)
+               .first())
+        stored = row.value if row is not None else None
+    except Exception:  # noqa: BLE001 — best-effort read, never break metering
+        return AI_USAGE_KEEP_DAYS_DEFAULT
+    if stored is None:
+        return AI_USAGE_KEEP_DAYS_DEFAULT      # never configured
+    raw = (stored or "").strip()
+    if not raw:
+        return 0                               # explicitly cleared: keep forever
+    try:
+        n = int(raw)
+    except ValueError:
+        return AI_USAGE_KEEP_DAYS_DEFAULT      # garbage -> default, never raise
+    return n if n >= 0 else AI_USAGE_KEEP_DAYS_DEFAULT
+
+
+def set_ai_usage_keep_days(gid, value):
+    """Set the ledger retention in days; blank/None means 0 = keep forever.
+
+    Anything else must be a non-negative whole number (bools and fractional
+    floats are refused — they would silently truncate or mean something
+    else); ValueError otherwise, which the API turns into a 422. Stores the
+    canonical int as a string (" 45 " -> "45") and returns it.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        n = 0
+    else:
+        if isinstance(value, bool) or (isinstance(value, float)
+                                       and not value.is_integer()):
+            raise ValueError("ai_usage_keep_days must be a whole number >= 0")
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            raise ValueError("ai_usage_keep_days must be a whole number >= 0") from None
+        if n < 0:
+            raise ValueError("ai_usage_keep_days must be a whole number >= 0")
+    _save(gid, {AI_USAGE_KEEP_DAYS_KEY: str(n)})
+    return n
 
 
 def get_mymeal_overrides(gid):
@@ -177,8 +296,5 @@ def get_mymeal_overrides(gid):
 
 
 def set_mymeal(gid, url=None, token=None):
-    if url is not None:
-        _set(gid, "mymeal_url", url.strip())
-    if token is not None:
-        _set(gid, "mymeal_token", token)
-    db.session.commit()
+    rows = {"mymeal_url": url if url is None else url.strip(), "mymeal_token": token}
+    _save(gid, {k: v for k, v in rows.items() if v is not None})

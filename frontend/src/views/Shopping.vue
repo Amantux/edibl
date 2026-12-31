@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { api } from '../api'
 import { ui } from '../ui'
 import { useLiveRefresh } from '../live'
@@ -11,7 +11,9 @@ const loading = ref(true)
 
 async function load(silent = false) {
   if (!silent) loading.value = true
-  try { items.value = await api.get('/shopping') }
+  // status=all: the list must also carry purchased rows — the move-to-stock
+  // banner and row button render from them (the API default is "needed" only).
+  try { items.value = await api.get('/shopping?status=all') }
   catch (e) { if (!silent) ui.error(e.message || 'Could not load the shopping list.') }
   finally { if (!silent) loading.value = false }
 }
@@ -34,6 +36,30 @@ async function remove(i) {
 async function purchased(i) {
   try { await api.put('/shopping/' + i.id, { status: 'purchased' }); await load() }
   catch (e) { ui.error(e.message || 'Could not update.') }
+}
+
+// One-tap move of purchased items into stock. One shared flow guards both
+// triggers (banner + row button) against double-submits; the backend is
+// idempotent per item, but the UI shouldn't offer a racing double-tap either.
+const moving = ref(false)
+const purchasedItems = computed(() => items.value.filter(i => i.status === 'purchased'))
+
+async function doMove(body) {
+  if (moving.value) return
+  moving.value = true
+  try {
+    const res = await api.post('/shopping/move-to-stock', body)
+    await load()
+    // Offer a one-tap Undo — replays the exact move entries, not a guess.
+    ui.toast(`Moved ${res.count} to stock`, { action: { label: 'Undo', run: () => undoMove(res.moves) } })
+  } catch (e) { ui.error(e.message || 'Could not move to stock.') }
+  finally { moving.value = false }
+}
+function moveAll() { return doMove({ all_purchased: true }) }
+function moveOne(i) { return doMove({ item_ids: [i.id] }) }
+async function undoMove(moves) {
+  try { await api.post('/shopping/move-to-stock/undo', { moves }); await load(); ui.success('Move undone.') }
+  catch (e) { ui.error(e.message || 'Undo failed.') }
 }
 async function suggest() {
   try {
@@ -58,6 +84,10 @@ async function copyForDelivery() {
     <button class="secondary" @click="suggest">✨ Suggest from low stock</button>
     <button class="secondary" @click="copyForDelivery">{{ copied ? '✓ Copied!' : '📋 Copy for delivery' }}</button></div>
 
+  <div v-if="purchasedItems.length" class="card row">
+    <span class="grow">{{ purchasedItems.length }} purchased — move to stock</span>
+    <button :disabled="moving" @click="moveAll">📦 Move to stock</button></div>
+
   <div class="card">
     <form class="row" style="margin-bottom:14px" @submit.prevent="add">
       <label class="sr-only" for="sl-add">Add an item</label>
@@ -75,6 +105,7 @@ async function copyForDelivery() {
             <span v-if="i.note" class="muted" style="font-size:.78rem"> · {{ i.note }}</span></td>
           <td style="text-align:right;white-space:nowrap">
             <button class="secondary sm" @click="purchased(i)">Got it</button>
+            <button v-if="i.status === 'purchased'" class="secondary sm" :disabled="moving" @click="moveOne(i)">Move to stock</button>
             <button class="ghost sm" :aria-label="`Remove ${i.name} from list`" @click="remove(i)">✕</button></td>
         </tr>
       </tbody>

@@ -32,6 +32,7 @@ from urllib.parse import quote
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+from app.services.outbound import OutboundRefused, client_for, resolve_and_guard
 from app.services.url_guard import assert_url_ok
 from app.settings import load_settings, published_beyond_host
 
@@ -47,7 +48,43 @@ _HEADERS = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
 # The API base is operator-configurable (EDIBL_MCP_API) and every tool call
 # carries the token to it: refuse a disallowed target loudly at start-up.
 assert_url_ok(API, context="mcp")
-_HTTP = httpx.Client(base_url=API, headers=_HEADERS, timeout=10)
+try:
+    _API_TARGET = resolve_and_guard(API, kind="mcp")
+except OutboundRefused as e:
+    raise SystemExit(f"refusing to reach that MCP API URL: {e}")
+
+
+# Idea 84's connect gate: the one MCP client is built from the RESOLVED +
+# GUARDED start-up target (never the raw operator URL), so a refusal raises
+# before any token-carrying client exists. It stays a module-level attribute
+# because master's tests monkeypatch ``edibl_mcp._HTTP``.
+_HTTP = client_for(_API_TARGET, headers=_HEADERS, timeout=10)
+
+# The URL the shared client was resolved from, with its target. The verbs
+# re-check the CURRENT ``API`` against the guard before every request, so a
+# URL that became blocked is refused before anything is sent; caching per URL
+# value keeps the unchanged (normal) configuration at one string compare
+# instead of a DNS lookup per call.
+_RESOLVED = (API, _API_TARGET)
+
+
+def _resolve_api():
+    """Idea 84's gate at request time: re-resolve ``API`` only when it changed
+    and refuse (OutboundRefused) a URL the guard does not allow."""
+    global _RESOLVED
+    url, target = _RESOLVED
+    if url != API:
+        target = resolve_and_guard(API, kind="mcp")
+        _RESOLVED = (API, target)
+    return target
+
+
+def _client():
+    """The one MCP→REST client, built from a ResolvedTarget. A factory so a
+    test can patch it; it looks ``_HTTP`` up at call time, so the tests that
+    patch ``_HTTP`` itself intercept too."""
+    return _HTTP
+
 
 _fastmcp_kwargs = {}
 try:  # relax DNS-rebinding host check so HA/myMeal can reach us by hostname
@@ -61,25 +98,29 @@ mcp = FastMCP("Edibl", **_fastmcp_kwargs)
 
 
 def _get(path, params=None, timeout=httpx.USE_CLIENT_DEFAULT):
-    r = _HTTP.get(path, params=params or {}, timeout=timeout)
+    _resolve_api()
+    r = _client().get(path, params=params or {}, timeout=timeout)
     r.raise_for_status()
     return r.json()
 
 
 def _post(path, json=None):
-    r = _HTTP.post(path, json=json or {})
+    _resolve_api()
+    r = _client().post(path, json=json or {})
     r.raise_for_status()
     return r.json()
 
 
 def _put(path, json=None):
-    r = _HTTP.put(path, json=json or {})
+    _resolve_api()
+    r = _client().put(path, json=json or {})
     r.raise_for_status()
     return r.json()
 
 
 def _delete(path):
-    r = _HTTP.delete(path)
+    _resolve_api()
+    r = _client().delete(path)
     r.raise_for_status()
     return True
 

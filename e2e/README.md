@@ -23,5 +23,10 @@ the journeys need the built SPA, and a runner that hasn't executed the build ste
 shouldn't read as a broken suite; CI builds the SPA first, so there the journeys
 always run.
 
+If the chromium binary is not installed (the `playwright install` step was skipped —
+e.g. a fresh sandbox provisioned from requirements alone), the journeys are **skipped**
+with a message naming the missing piece; the rest of the test suite is unaffected.
+Where the binary is installed, the journeys run in full.
+
 Add a new journey by dropping a `test_*` function in `e2e/test_journeys.py` — each
 gets a fresh browser `page` and the shared `app_url`.

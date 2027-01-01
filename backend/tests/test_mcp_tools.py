@@ -2,6 +2,10 @@
 that surface the AI product descriptions), and doesn't expose admin surfaces."""
 import asyncio
 
+import pytest
+
+from app.services.outbound import OutboundRefused
+
 
 def test_expected_tools_registered():
     import edibl_mcp
@@ -51,3 +55,22 @@ def test_use_stock_unknown_name_returns_friendly_message(monkeypatch):
     monkeypatch.setattr(m, "_resolve_lot", lambda name: (None, []))
 
     assert "No stock matching" in m.use_stock("Nope", 1)
+
+
+def test_mcp_client_refuses_a_blocked_api_url_without_building_one(monkeypatch):
+    """The MCP → Edibl REST client must be built from a RESOLVED + GUARDED target:
+    a refused Edibl API URL raises before any httpx client is constructed."""
+    import edibl_mcp as m
+    import httpx
+
+    monkeypatch.setattr(m, "API", "http://169.254.169.254")
+    opened = {"n": 0}
+
+    def spy(*a, **k):
+        opened["n"] += 1
+        raise AssertionError("client built for a blocked URL")
+
+    monkeypatch.setattr(httpx, "Client", spy)
+    with pytest.raises(OutboundRefused):
+        m._get("/have")
+    assert opened["n"] == 0

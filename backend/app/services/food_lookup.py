@@ -23,7 +23,7 @@ import struct
 import time
 from urllib.parse import urlsplit
 
-import httpx
+from .outbound import client_for, resolve_and_guard
 
 from . import assistant, food_description, food_reference
 from .ai_usage import today_tokens
@@ -204,16 +204,18 @@ def _apart(a, b) -> float:
 
 
 def _off_answer(url, keep):
-    """The JSON at ``url``, also put in ``keep``. Bounded: httpx's own timeout starts
-    again with every byte."""
+    """The JSON at ``url``, also put in ``keep``. Bounded: the client timeout
+    starts again with every byte."""
+    target = resolve_and_guard(url, kind="barcode")
     end, body = time.monotonic() + _OFF_SECONDS, bytearray()
-    with httpx.stream("GET", url, timeout=6, headers={"User-Agent": "Edibl/1.0"}) as r:
-        r.raise_for_status()
-        # Unpacked bytes: this server compresses even when asked not to.
-        for chunk in r.iter_bytes():
-            body += chunk
-            if len(body) > _OFF_MAX or time.monotonic() > end:
-                raise ValueError("answer too large or too slow")
+    with client_for(target, timeout=6, headers={"User-Agent": "Edibl/1.0"}) as client:
+        with client.stream("GET", target.url) as r:
+            r.raise_for_status()
+            # Unpacked bytes: this server compresses even when asked not to.
+            for chunk in r.iter_bytes():
+                body += chunk
+                if len(body) > _OFF_MAX or time.monotonic() > end:
+                    raise ValueError("answer too large or too slow")
     keep.update(json.loads(body))
     return keep
 

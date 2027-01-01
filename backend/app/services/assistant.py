@@ -55,6 +55,7 @@ from .ai_connections import VENDOR_URLS, VENDORS, default_url, resolve, server_n
 from .ai_connections import view as connection_view
 from .metrics import record
 from .sanitize import safe_upstream_detail
+from .outbound import OutboundRefused, client_for, resolve_and_guard
 from .url_guard import HA_CORE_URL, GuardRejected, same_base_url
 
 _LOGGER = logging.getLogger("edibl.assistant")
@@ -1432,6 +1433,21 @@ def _meter(cfg, purpose, prompt_tokens, completion_tokens):
 _LLM_MAX_REDIRECTS = 5
 
 
+def _llm_target(cfg):
+    """Resolve + guard the LLM base URL into a connectable :class:`ResolvedTarget`.
+
+    The single producer behind ``_llm_client``: the policy decision is
+    ``url_guard.llm_url_ok`` (enforced on every entry point via
+    ``_assert_base_url_ok``), and this gate resolves the host and strips
+    credentials so the client is built only from what the guard approved. A
+    refusal here means no client — and no API key — is ever constructed.
+    """
+    try:
+        return resolve_and_guard(cfg.get("base_url") or "", kind="llm")
+    except OutboundRefused as e:
+        raise ValueError(f"refusing to reach that base URL: {e}") from e
+
+
 @contextmanager
 def _llm_client(timeout, cfg):
     """httpx client for the LLM endpoints, under the consolidated redirect policy.
@@ -1467,7 +1483,11 @@ def _llm_client(timeout, cfg):
             raise ModelNotFound(_no_such_model(cfg))
 
     extra = cfg.get("event_hooks") or {}     # a caller's own (services/food_web_search)
-    with httpx.Client(
+    # Connect gate: the base URL becomes a ResolvedTarget (policy-checked, host
+    # resolved, credentials stripped) before any client that carries the API key.
+    target = _llm_target(cfg)
+    with client_for(
+        target,
         timeout=timeout,
         follow_redirects=cfg["provider"] != "homeassistant",
         max_redirects=_LLM_MAX_REDIRECTS,

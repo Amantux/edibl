@@ -11,6 +11,7 @@ import os
 from ..extensions import db
 from ..models import StockLot
 from ..schemas.serializers import expiry_status, _days_to_expiry
+from .outbound import client_for, resolve_and_guard
 from .stock_loading import stock_load_opts
 from .reorder import reorder_suggestions
 
@@ -89,10 +90,12 @@ def push_notification(gid, *, title="Edibl kitchen"):
     msg = notification_message(snap)
     if not msg:
         return {"sent": False, "reason": "nothing to report"}
-    import httpx
     try:
-        with httpx.Client(base_url="http://supervisor", timeout=8.0,
-                          headers={"Authorization": f"Bearer {token}"}) as c:
+        # The Supervisor-proxied HA API is an outbound call like any other: resolve +
+        # guard the fixed internal supervisor origin before any client (that would
+        # carry the supervisor bearer token) is built.
+        target = resolve_and_guard("http://supervisor", kind="supervisor")
+        with client_for(target, headers={"Authorization": f"Bearer {token}"}, timeout=8.0) as c:
             r = c.post("/core/api/services/persistent_notification/create",
                        json={"title": title, "message": msg, "notification_id": "edibl_kitchen"})
             r.raise_for_status()

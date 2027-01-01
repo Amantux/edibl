@@ -13,6 +13,7 @@ import math
 import re
 
 from flask import current_app
+from .outbound import client_for, resolve_and_guard
 
 _LOGGER = logging.getLogger("edibl.barcode")
 
@@ -152,7 +153,8 @@ def _from_off(code, fetch=None):
         if fetch:
             data = fetch(url)
         else:
-            r = httpx.get(url, timeout=6, headers={"User-Agent": "Edibl/1.0"})
+            target = resolve_and_guard(url, kind="barcode")
+            r = httpx.get(target.url, timeout=6, headers={"User-Agent": "Edibl/1.0"})
             r.raise_for_status()
             data = r.json()
     except Exception as exc:  # noqa: BLE001 — best-effort
@@ -173,8 +175,6 @@ def _from_off(code, fetch=None):
 
 def _from_product_db(code):
     """General product barcode DB (UPCitemdb-style). {name,brand,...} or None."""
-    import httpx
-
     base = current_app.config.get("BARCODE_DB_URL")
     if not base:
         return None
@@ -188,7 +188,9 @@ def _from_product_db(code):
     key = current_app.config.get("BARCODE_DB_KEY")
     headers = {"user_key": key, "key_type": "3scale"} if key else {}
     try:
-        r = httpx.get(base, params={"upc": code}, headers=headers, timeout=6)
+        import httpx
+        target = resolve_and_guard(base, kind="barcode")
+        r = httpx.get(target.url, params={"upc": code}, timeout=6, headers=headers)
         r.raise_for_status()
         items = (r.json() or {}).get("items") or []
     except Exception as exc:  # noqa: BLE001 — best-effort

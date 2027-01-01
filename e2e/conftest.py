@@ -1,6 +1,12 @@
 """End-to-end journey tests: boot the real backend serving the built SPA, drive it
 with a headless browser. Run with `pytest e2e` from the repo root AFTER building the
-frontend (`npm --prefix frontend run build`). Chromium comes from Playwright.
+frontend (`npm --prefix frontend run build`). Chromium comes from Playwright;
+install the test dependencies with `pip install -r e2e/requirements.txt` — it
+includes the backend requirements, because the journeys boot the real backend.
+
+If the checkout cannot carry a built bundle (CI sandboxes where the checkout sits
+on a noexec filesystem, or a fresh clone), point EDIBL_FRONTEND_DIST at a
+pre-built dist directory instead — see `_frontend_dist()`.
 
 These cover the user-facing flows the unit/API tests can't: the browser actually
 clicking through add→classify, consume→undo, mark-low, reconcile, and review.
@@ -21,11 +27,65 @@ import time
 import urllib.request
 
 import pytest
-from playwright.sync_api import sync_playwright
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:  # playwright not provisioned: the journeys skip, not error
+    sync_playwright = None
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKEND = os.path.join(ROOT, "backend")
-DIST = os.path.join(ROOT, "frontend", "dist")
+DIST = os.environ.get("EDIBL_FRONTEND_DIST") or os.path.join(ROOT, "frontend", "dist")
+
+
+def _frontend_dist():
+    """Absolute path of the built SPA bundle the journeys will drive.
+
+    Resolution order:
+    1. EDIBL_FRONTEND_DIST from the environment, when it points at a built
+       bundle. A fresh clone never carries frontend/dist (gitignored), and a
+       checkout on a noexec filesystem cannot build it in place (the bundler's
+       native modules will not load); operators/CI in that situation point the
+       suite at a pre-built copy.
+    2. The repository's own frontend/dist, when it has been built.
+    3. Neither: fail fast with the build command. Without this the backend
+       serves its "Frontend not built" placeholder and every journey times out
+       on a selector that can never appear.
+    """
+    candidates = (os.environ.get("EDIBL_FRONTEND_DIST", ""),
+                  os.path.join(ROOT, "frontend", "dist"))
+    for cand in candidates:
+        if cand and os.path.isfile(os.path.join(cand, "index.html")):
+            return cand
+    raise RuntimeError(
+        "e2e needs the built SPA bundle: frontend/dist is not built and "
+        "EDIBL_FRONTEND_DIST does not point at one. Build it with "
+        "`npm --prefix frontend ci && npm --prefix frontend run build`, or "
+        "set EDIBL_FRONTEND_DIST to a pre-built dist directory."
+    )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def built_spa():
+    """The journeys drive the BUILT SPA; without a bundle every page the
+    browser opens is a placeholder no selector ever appears on. When no built
+    bundle is available, SKIP the suite — naming the fix — instead of erroring:
+    an environment that has not built the frontend must not read as a broken
+    suite. Autouse + session scope so the skip fires before the browser/app_url
+    fixtures, which would otherwise attempt a playwright launch or raise on the
+    missing bundle. Resolution mirrors ``_frontend_dist()``: an explicit
+    EDIBL_FRONTEND_DIST bundle counts, else the repo's own frontend/dist."""
+    candidates = (os.environ.get("EDIBL_FRONTEND_DIST", ""),
+                  os.path.join(ROOT, "frontend", "dist"))
+    for cand in candidates:
+        if cand and os.path.isfile(os.path.join(cand, "index.html")):
+            return
+    pytest.skip(
+        "e2e needs the built SPA bundle: frontend/dist is not built and "
+        "EDIBL_FRONTEND_DIST does not point at one. Build it with "
+        "`npm --prefix frontend ci && npm --prefix frontend run build`, or "
+        "set EDIBL_FRONTEND_DIST to a pre-built dist directory."
+    )
 
 
 def _free_port():
@@ -40,19 +100,6 @@ def _opener():
     """A url opener that never routes a 127.0.0.1 call through an ambient
     HTTP(S)_PROXY (the app under test is on this machine)."""
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-@pytest.fixture(scope="session", autouse=True)
-def built_spa():
-    """The journeys drive the BUILT SPA; without frontend/dist every page the
-    browser opens is a 404. When the build step hasn't run, skip the suite —
-    naming the exact command — instead of failing: an environment that simply
-    hasn't provisioned the frontend must not read as a broken suite. Autouse +
-    session scope so the skip fires before the browser/app_url fixtures, which
-    would otherwise attempt a playwright launch first."""
-    if not os.path.isfile(os.path.join(DIST, "index.html")):
-        pytest.skip("frontend/dist is missing — build the SPA first: "
-                    "npm --prefix frontend run build (see e2e/README.md)")
 
 
 def _backend_python():
@@ -153,6 +200,12 @@ def app_url():
 
 @pytest.fixture(scope="session")
 def browser():
+    if sync_playwright is None:
+        pytest.skip(
+            "playwright is not installed, so the e2e journeys cannot run. "
+            "Install the test dependencies with "
+            "`pip install -r e2e/requirements.txt`."
+        )
     with sync_playwright() as p:
         try:
             b = p.chromium.launch()

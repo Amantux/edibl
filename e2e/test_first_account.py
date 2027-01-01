@@ -2,7 +2,10 @@
 integration key minted before the server starts, as the container does."""
 import subprocess
 
-from playwright.sync_api import expect
+try:
+    from playwright.sync_api import expect
+except ImportError:  # playwright not provisioned: the journey skips, not errors
+    expect = None
 
 from conftest import BACKEND, serve
 

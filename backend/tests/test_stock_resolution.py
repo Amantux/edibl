@@ -35,13 +35,17 @@ def mcp_api(app, monkeypatch):
                 json={"email": "r@t.com", "password": "password", "name": "R"})
     token = client.post("/api/v1/users/login",
                         json={"email": "r@t.com", "password": "password"}).get_json()["token"]
-    http = httpx.Client(transport=httpx.WSGITransport(app=app),
-                        base_url="http://testserver/api/v1",
-                        headers={"Authorization": token}, timeout=15)
-    monkeypatch.setattr(edibl_mcp, "_HTTP", http)
+
+    def _http_client():
+        # Fresh client per call: the MCP transport owns it via a context manager, and
+        # httpx clients can't be reused after being closed.
+        return httpx.Client(transport=httpx.WSGITransport(app=app),
+                            base_url="http://testserver/api/v1",
+                            headers={"Authorization": token}, timeout=15)
+
+    monkeypatch.setattr(edibl_mcp, "_client", _http_client)
     client.environ_base["HTTP_AUTHORIZATION"] = token
     yield client
-    http.close()
 
 
 def _add(client, name, **kw):

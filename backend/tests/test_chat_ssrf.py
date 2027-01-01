@@ -5,9 +5,12 @@ run_chat / _complete path, so an env/add-on-options base_url reached the actual
 LLM request with the API key attached. A link-local target must be refused
 before any outbound request.
 """
+import socket
+
 import pytest
 
 from app.services import assistant
+from app.services.outbound import ResolvedTarget
 
 
 def _cfg_linklocal(monkeypatch):
@@ -377,3 +380,41 @@ def test_assert_base_url_ok_allows_a_blank_url():
     assistant._assert_base_url_ok({"provider": "homeassistant", "base_url": ""})
     assistant._assert_base_url_ok({"provider": "homeassistant"})
 
+
+
+def test_llm_target_refuses_a_link_local_base_url(monkeypatch):
+    """Adapter boundary: assistant._llm_target is the single resolve-and-guard
+    producer for the chat / completion / model-list paths, so a blocked base URL
+    must refuse HERE — before any httpx client can ever be built for it."""
+    import httpx
+    opened = {"n": 0}
+
+    def spy(*a, **k):
+        opened["n"] += 1
+        raise AssertionError("client opened for blocked URL")
+
+    monkeypatch.setattr(httpx, "Client", spy)
+    with pytest.raises(ValueError, match="refusing to reach"):
+        assistant._llm_target({"base_url": "http://169.254.169.254", "api_key": "***"})
+    assert opened["n"] == 0, "the resolve_and_guard path built a client for a blocked URL"
+
+
+def test_empty_base_url_is_allowed():
+    """Empty base_url keeps the fallback semantics: allowed, empty target — the
+    Home Assistant relay (Supervisor) and unset-provider paths rely on it."""
+    dt = assistant._llm_target({"base_url": ""})
+    assert isinstance(dt, ResolvedTarget)
+    assert dt.url == "" and dt.host == "" and dt.resolved_ips == ()
+    assert dt.scheme == "" and dt.tls_hostname == "" and dt.credentials_stripped is True
+
+
+def test_unresolvable_host_is_allowed_to_fail_later(monkeypatch):
+    """An unresolvable host passes the guard and fails later, at request time —
+    not here. Same contract as url_guard.llm_url_ok / resolve_and_guard."""
+    def _gai(*a, **k):
+        raise socket.gaierror(-2, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _gai)
+    dt = assistant._llm_target({"base_url": "http://no-such-host.invalid"})
+    assert dt.host == "no-such-host.invalid"
+    assert dt.resolved_ips == ()

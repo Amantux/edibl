@@ -12,8 +12,8 @@ import json
 import logging
 from urllib.parse import urlparse
 
-import httpx
 from flask import current_app
+from .outbound import client_for, resolve_and_guard
 
 from .url_guard import GuardRejected
 
@@ -38,7 +38,8 @@ def enabled() -> bool:
 
 def fetch_results(query, *, key, max_results=3, timeout=_TIMEOUT, event_hooks=None):
     """The search itself; raises on failure, so a caller can say it failed."""
-    with httpx.Client(timeout=timeout, event_hooks=event_hooks) as client:
+    target = resolve_and_guard(_SEARCH_URL, kind="llm")
+    with client_for(target, timeout=timeout, event_hooks=event_hooks) as client:
         r = client.post(_SEARCH_URL, headers={"Authorization": f"Bearer {key}"},
                         json={"query": query, "max_results": max_results})
     r.raise_for_status()

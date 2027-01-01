@@ -61,6 +61,10 @@ def test_product_db_parses_response(app, monkeypatch):
             def json(self):
                 return {"items": [{"title": "DeWalt Drill", "brand": "DeWalt",
                                    "category": "Tools & Hardware"}]}
+
+        # _from_product_db resolves + guards first, then calls module-level
+        # httpx.get with the ResolvedTarget's URL (master's test_url_guard_contexts
+        # spies on httpx.get), so patch httpx.get — not the client builder.
         monkeypatch.setattr(httpx, "get", lambda *a, **k: _R())
         r = barcode._from_product_db("012345678905")
         assert r["name"] == "DeWalt Drill" and r["brand"] == "DeWalt"

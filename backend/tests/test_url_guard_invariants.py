@@ -4,7 +4,8 @@ Idea 11's invariant harness, extended: every outbound HTTP call site (httpx / re
 urllib) in backend *production* code must reach its target through the single SSRF policy in
 ``app.services.url_guard`` (``validate_url`` / ``llm_url_ok`` / ``assert_url_ok``, or one of
 the local policy wrappers that delegate into it, e.g. ``assistant._assert_base_url_ok`` or
-``integrations._url_blocked``).
+``integrations._url_blocked``), or idea 84's single connect gate
+``outbound.resolve_and_guard`` (which produces every ResolvedTarget from that same policy).
 
 This is a STATIC scan (AST over the backend source tree) that lists violations: an outbound
 call site whose URL can carry owner-controlled input (config / env / UI override / data) and
@@ -39,6 +40,11 @@ CANONICAL_GUARDS = {
     "llm_hop_hook",     # the per-hop redirect policy: a client built with it
                         # re-validates every hop, the initial one included
 }
+
+# Idea 84's single connect gate: every ResolvedTarget — and therefore every
+# httpx client and request — is produced by outbound.resolve_and_guard, which
+# delegates to the url_guard policy above. Routing through it IS the guard.
+GATE_GUARDS = {"resolve_and_guard"}
 
 
 def _dotted_name(func: ast.AST) -> str:
@@ -222,7 +228,7 @@ def _scan_file(path: Path, tree: ast.Module) -> list[str]:
         for node in ast.walk(scope):
             if isinstance(node, ast.Call):
                 key = resolved_guard_name(node)
-                if key in CANONICAL_GUARDS or key in wrappers:
+                if key in CANONICAL_GUARDS or key in GATE_GUARDS or key in wrappers:
                     return True
         return False
 
@@ -232,7 +238,7 @@ def _scan_file(path: Path, tree: ast.Module) -> list[str]:
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Call):
                     key = resolved_guard_name(sub)
-                    if key in CANONICAL_GUARDS:
+                    if key in CANONICAL_GUARDS or key in GATE_GUARDS:
                         guarded = True
             if guarded:
                 wrappers.add(node.name)
@@ -244,7 +250,7 @@ def _scan_file(path: Path, tree: ast.Module) -> list[str]:
         for sub in ast.walk(node):
             if isinstance(sub, ast.Call):
                 key = resolved_guard_name(sub)
-                if key in CANONICAL_GUARDS or key in wrappers:
+                if key in CANONICAL_GUARDS or key in GATE_GUARDS or key in wrappers:
                     module_guarded = True
         if isinstance(node, ast.Assign):
             for target in node.targets:

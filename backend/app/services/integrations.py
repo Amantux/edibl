@@ -5,6 +5,8 @@ not configured or unreachable, callers get a clear {configured/reachable:false}
 rather than an exception. Edibl is the source of truth for inventory; these are
 for pulling recipes/plans (myMeal) or cross-querying non-food items (HomeHoard).
 """
+from .outbound import OutboundRefused, client_for, resolve_and_guard
+from .sanitize import safe_upstream_detail
 import logging
 import os
 
@@ -17,10 +19,20 @@ _TIMEOUT = 8.0        # real data fetches (recipes / plans)
 _PROBE_TIMEOUT = 1.5  # bounded probes during add-on discovery (matches myMeal)
 
 
-def _client(base_url, token):
-    import httpx
+def _client(target, token, timeout=None):
+    """Build the sibling httpx client from a RESOLVED + GUARDED target.
+
+    Takes ONLY a :class:`~app.services.outbound.ResolvedTarget` — the single
+    producer ``resolve_and_guard`` hands back after resolving + guarding — so the
+    bearer token is only ever attached to a client that passed the guard. Callers
+    resolve first via ``resolve_and_guard``; refusal raises before a client exists.
+
+    Delegates to the single client producer, :func:`app.services.outbound.client_for`.
+    """
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return httpx.Client(base_url=base_url.rstrip("/"), headers=headers, timeout=_TIMEOUT)
+    # ResolvedTarget.url is the scheme://host[:port][/path] the guard approved
+    # (credentials stripped); relative paths join onto that resolved origin.
+    return client_for(target, headers=headers, timeout=timeout if timeout is not None else _TIMEOUT)
 
 
 def _url_refusal(base_url, operator_set=False):
@@ -66,7 +78,14 @@ def _get(base_url, token, path, params=None, operator_set=False, denied_hint=Non
     if refusal:
         return {"configured": True, "reachable": False, "error": refusal}
     try:
-        with _client(base_url, token) as c:
+        # The policy verdict above and this connect gate share one policy, so they
+        # agree; the gate additionally resolves the host and strips credentials.
+        target = resolve_and_guard(base_url, kind="sibling")
+    except OutboundRefused:
+        return {"configured": True, "reachable": False,
+                "error": "connected-app URL is not allowed"}
+    try:
+        with _client(target, token) as c:
             r = c.get(path, params=params or {})
             r.raise_for_status()
             return {"configured": True, "reachable": True, "data": r.json()}
@@ -86,7 +105,12 @@ def _write(method, base_url, token, path, payload=None, operator_set=False,
     if refusal:
         return {"configured": True, "reachable": False, "error": refusal}
     try:
-        with _client(base_url, token) as c:
+        target = resolve_and_guard(base_url, kind="sibling")
+    except OutboundRefused:
+        return {"configured": True, "reachable": False,
+                "error": "connected-app URL is not allowed"}
+    try:
+        with _client(target, token) as c:
             r = c.request(method, path, json=payload)
             r.raise_for_status()
             return {"configured": True, "reachable": True,
@@ -207,11 +231,12 @@ def _supervisor_get(path):
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
         return None
-    import httpx
     try:
-        with httpx.Client(base_url="http://supervisor",
-                          headers={"Authorization": f"Bearer {token}"},
-                          timeout=_PROBE_TIMEOUT) as c:
+        # The Supervisor API is an outbound call like any other: resolve + guard the
+        # fixed internal supervisor origin before any client (that would carry the
+        # supervisor bearer token) is built.
+        target = resolve_and_guard("http://supervisor", kind="supervisor")
+        with _client(target, token, timeout=_PROBE_TIMEOUT) as c:
             r = c.get(path)
             r.raise_for_status()
             return r.json()
@@ -247,7 +272,8 @@ def _probe_mymeal(host, port):
     if _url_refusal(url, operator_set=True):
         return {"reachable": False, "status": None, "error": "not allowed"}
     try:
-        r = httpx.get(url, timeout=_PROBE_TIMEOUT)
+        target = resolve_and_guard(url, kind="sibling")
+        r = httpx.get(target.url, timeout=_PROBE_TIMEOUT)
         return {"reachable": r.status_code < 500, "status": r.status_code, "error": None}
     except Exception as e:  # noqa: BLE001 — absence is the normal case, not an error
         return {"reachable": False, "status": None, "error": type(e).__name__}

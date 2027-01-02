@@ -16,7 +16,7 @@
 # shipped bundle is exactly package-lock.json.
 ARG BUILD_FROM=python:3.11-slim-bookworm
 
-FROM node:20-alpine AS frontend
+FROM node:26-alpine AS frontend
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
